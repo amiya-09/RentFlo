@@ -1,0 +1,10 @@
+// Empty on purpose: models are designed in Phase 0.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
