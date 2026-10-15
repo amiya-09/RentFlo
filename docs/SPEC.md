@@ -43,21 +43,22 @@ Tenant can:
 |---|---|
 | Tenancy model | Single Owner, single deployment, no data isolation layer |
 | Owner cardinality | Exactly one Owner row, seeded — no public signup |
-| Flat ↔ Tenant | Many-to-many via Lease |
+| Flat ↔ Tenant | Many-to-many via Lease; each lease has a roster (LeaseTenant) of one primary tenant + co-tenants (roommates) |
 | Tenant history | Mutable current state; historical accuracy preserved via immutable Lease/Invoice/Payment records |
 | Floor | Real entity |
 | Roles | Owner, Tenant only |
 | Tenant onboarding | Owner-invited |
 | Sessions | Redis refresh tokens, rotation, current-device logout, logout-all |
 | Billing | Fixed-day monthly invoicing, proration, no late fees — grace-period reminder engine instead |
-| Payments | Multiple partial payments per invoice, idempotent webhook handling, reconciliation polling |
+| Payments | Multiple partial payments per invoice, idempotent webhook handling, reconciliation polling. Online payments capped at the remaining balance; offline excess becomes lease credit |
+| Invoices | Immutable once issued, made of invoice lines; corrections via credit notes or supplementary invoices |
 | Documents | Private Cloudinary + backend-authorized signed URLs |
 | Maintenance | 5-state workflow with reopen path, Vendor as free text |
 | Notifications | Hybrid cron + event-triggered |
 | Analytics | Real-time Postgres + Redis cache-aside, event-based invalidation |
 | Deletion | Entity-specific archival/deactivation rules, financial records never deleted |
 | Audit | Lightweight audit log for financial/business-critical changes |
-| Extra entities | Deposit (own lifecycle), Announcement (building-scoped), Expense |
+| Extra entities | Deposit (own lifecycle), lease credit (ledger), Announcement (building-scoped), Expense |
 | Money | Stored as integer paise |
 | Payment gateway | Razorpay (test mode) |
 | Future | SMS and WhatsApp notifications |
@@ -78,12 +79,65 @@ Export formats: PDF, Excel.
 - Raise complaints (maintenance requests)
 - View announcements
 
-## Business rules — TO DECIDE (resolve in Phase 0)
-- Invoice generation day of month (e.g., 1st) and due date
-- Proration formula for mid-month move-in / move-out (e.g., daily rate = rent ÷ days in month)
-- Grace-period reminder schedule (e.g., D-3, D0, D+3, D+7)
-- Maintenance states and allowed transitions (e.g., Open → Assigned → In Progress → Resolved → Closed, with Resolved → Open as reopen)
-- Deposit lifecycle (collected → held → partially/fully refunded or adjusted)
-- Archival rules: when a building, floor, flat or tenant can be archived (e.g., not while an active lease exists)
-- Expense entity fields (category, amount, date, building/flat, receipt document)
-- Which actions are written to the audit log
+## Business rules — DECIDED (Phase 0)
+Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
+
+1. **Invoice generation and due date.** Rent invoices are generated on the **1st**, for the current month, and are **due on the 5th**. Both days live in `AppSettings` (allowed range 1–28, due ≥ generation day).
+   - A lease's first invoice is created at activation, prorated.
+   - Off-cycle invoices (activation, deposit, manual) are due `dueDay − generationDay` days (default 4) after issue.
+   - The billing job runs daily and catches up if a run was missed.
+2. **Proration.** `amount = round(monthlyRentPaise × daysBilled ÷ daysInMonth)`, using the actual days in that month.
+   - Days are inclusive: both the move-in and the move-out day are billed.
+   - A full month is exactly the rent.
+   - Invoices store `periodStart`, `periodEnd`, `daysBilled` and `daysInMonth`.
+   - A partial month is shown as two lines: the full `RENT` line, plus a negative `PRORATION_ADJUSTMENT` line equal to `prorated − rent`.
+3. **Reminder schedule (bounded, then manual).** Tenant emails go out at 09:00 IST: when the invoice is issued, on D0 (the due date), D+3, and D+7 (marked final).
+   - On D+7 the Owner also gets an overdue digest.
+   - After that, automatic reminders stop. The Owner can send a manual reminder, limited to 1 per invoice per day.
+   - Reminders go only while `balance > 0`.
+   - An invoice shows as overdue from D+1. Overdue is derived from the due date, not a stored status, and there's no fee.
+4. **Maintenance workflow.** States: `OPEN → IN_PROGRESS → RESOLVED → CLOSED`, plus `OPEN → RESOLVED` for quick fixes.
+   - `OPEN → CANCELLED`: the tenant withdraws, or the Owner rejects with a reason.
+   - `RESOLVED → OPEN`: the tenant reopens within 7 days.
+   - RESOLVED closes when the tenant confirms, or automatically after 7 days.
+   - Vendor name, phone and scheduled date are optional free text.
+5. **Deposit (ledger).** Each deposit has an append-only ledger: `COLLECTION`, `DEDUCTION`, `RENT_ADJUSTMENT`, `REFUND`, `TRANSFER_IN/OUT` (renewal), `CREDIT_TRANSFER` (unused lease credit brought into the move-out settlement) and `REVERSAL`.
+   - States: `PENDING → HELD → IN_SETTLEMENT → SETTLED`. The outcome (fully or partially refunded, forfeited) is derived from the ledger.
+   - Collection uses a DEPOSIT-type invoice, so it reuses the Razorpay and offline payment flow.
+   - Refunds are recorded manually with a UTR.
+   - The Owner may record **offline payments** (cash, direct UPI, bank transfer) against any invoice.
+6. **Archival (guarded cascade).** Archiving a Building or Floor archives everything under it in one transaction, but only if no flat underneath has an ACTIVE, NOTICE or DRAFT lease.
+   - A Tenant can be archived only with no live or draft lease, no unpaid invoice and no unsettled deposit. Archiving also disables login and revokes all sessions.
+   - Unarchive is per entity: a child can't be unarchived while its parent is archived.
+   - Hard delete is allowed only when no history references the row, which foreign keys with `Restrict` enforce.
+7. **Expense fields.**
+   - **Fields:** category (fixed enum: REPAIRS, MAINTENANCE, UTILITIES, PROPERTY_TAX, INSURANCE, CLEANING, SECURITY, LEGAL, OTHER), amount (paise), incurredOn (date), description, payee, payment method.
+   - **Optional links:** building, flat, maintenance request, receipt documents.
+   - **Edits and deletion:** edits are audited. Deleting is a *void* with a reason, and voided expenses are left out of reports.
+8. **Audit log (curated, same transaction).** Each entry is written in the same database transaction as the change. Logged actions:
+   - **Lease:** create, edit, activate, notice, withdraw notice, end, cancel
+   - **Invoice:** issue, credit note, void
+   - **Payment:** succeeded, failed, offline recorded, reversed, refunded
+   - **Deposit:** every ledger transaction and settlement
+   - **Lease credit:** every ledger transaction
+   - **Expense:** create, edit, void
+   - **Archival:** archive, unarchive, hard delete
+   - **Tenant and security:** tenant invite, login disable/enable, password reset, logout-all
+   - **Settings:** changes
+9. **Roommates.** A lease has one **primary** tenant and any number of **co-tenants**.
+   - The roster is editable in DRAFT and frozen once ACTIVE. A roommate change mid-term is a renewal.
+   - One invoice per period covers the full rent for the whole lease (joint liability).
+   - Any member can pay, and the payer is recorded on each payment.
+   - Reminders go to every member.
+   - All members have the same portal access to the lease, its invoices, payments, deposit, credit, lease documents and the flat's maintenance requests. Personal documents (ID proofs) stay private to their owner.
+10. **Overpayments and lease credit.** An invoice is never overpaid.
+    - **Online:** a payment can't exceed the remaining balance minus amounts reserved by other in-progress payments. This is checked under a row lock.
+    - **Offline:** excess on an Owner-recorded payment becomes **lease credit**, stored in an append-only ledger (`OVERPAYMENT`, `CREDIT_NOTE`, `APPLIED`, `REFUND`, `TRANSFER_IN/OUT`, `SETTLEMENT_TRANSFER`, `REVERSAL`).
+    - **Applying credit:** it's applied automatically to the lease's oldest unpaid invoice, otherwise to the next invoice issued.
+    - **At move-out:** credit is settled **together with the deposit**. Remaining credit first pays any unpaid invoices. The rest is moved into the deposit ledger (`CREDIT_TRANSFER`), where it can be offset against damages (`DEDUCTION`) or refunded (`REFUND`) as one balance. If the lease had no deposit, a settlement-only Deposit is created. Damages beyond deposit + credit are billed as a `CHARGE` invoice. On renewal, credit is transferred to the new lease instead.
+    - **Late online captures:** a capture that arrives after its order expired can't be refused. If the balance was paid meanwhile, its excess also becomes credit and the Owner is alerted.
+11. **Invoices are immutable once issued.**
+    - Each invoice is made of lines: `RENT`, `PRORATION_ADJUSTMENT`, `DEPOSIT`, `UTILITY` (future) and `OTHER`.
+    - A reduction is a **credit note** (lease credit linked to the invoice). An increase is a supplementary `CHARGE` invoice.
+    - An invoice can be voided only when nothing has been paid on it and no payment is in progress.
+12. **Documents** belong to exactly one parent: building, flat, tenant, lease, maintenance request or expense. This is enforced by a database CHECK.

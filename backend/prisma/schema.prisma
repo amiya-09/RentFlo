@@ -1,4 +1,16 @@
-// Empty on purpose: models are designed in Phase 0.
+// RentFlo database schema — designed in Phase 0. Rationale: docs/ARCHITECTURE.md.
+//
+// Conventions
+// - IDs: UUIDv7 (time-ordered, so inserts stay at the end of the B-tree index; not guessable).
+// - Money: Int paise, field names end in `Paise`. Never Float or Decimal.
+// - Calendar dates (lease start, due date): @db.Date — a day, no time, no timezone bugs.
+// - Moments (createdAt, paidAt): DateTime, stored in UTC.
+// - Every relation sets onDelete: Restrict explicitly. Prisma's default for optional
+//   relations is SetNull, which would silently orphan rows. Nothing is deleted as a side effect.
+// - Archival: `archivedAt` on non-financial rows, `voidedAt` on financial rows. Invoice, InvoiceLine,
+//   Payment, Lease, Deposit, DepositTransaction, CreditTransaction and Expense are never deleted.
+// - Rules Prisma cannot express (partial unique indexes, CHECK constraints) are added by hand
+//   to the first migration's SQL. See docs/ARCHITECTURE.md §2.5.
 
 generator client {
   provider = "prisma-client"
@@ -7,4 +19,788 @@ generator client {
 
 datasource db {
   provider = "postgresql"
+}
+
+// ───────────────────────────── Enums ─────────────────────────────
+
+enum Role {
+  OWNER
+  TENANT
+}
+
+enum ActorType {
+  OWNER
+  TENANT
+  SYSTEM // cron jobs and webhooks
+}
+
+enum AuthTokenType {
+  INVITE
+  PASSWORD_RESET
+}
+
+enum LeaseStatus {
+  DRAFT
+  ACTIVE
+  NOTICE // notice given, moveOutDate set
+  ENDED
+  CANCELLED // a DRAFT that never started
+}
+
+enum LeaseEndReason {
+  MOVED_OUT
+  RENEWED
+}
+
+enum LeaseTenantRole {
+  PRIMARY // contact of record, "bill to" on invoices; exactly one per lease
+  CO_TENANT // roommate: same portal access and liability
+}
+
+enum InvoiceType {
+  RENT
+  DEPOSIT
+  CHARGE // supplementary invoice raised by the Owner (e.g. a missed charge)
+}
+
+enum InvoiceLineKind {
+  RENT // full monthly rent
+  PRORATION_ADJUSTMENT // negative: days not occupied in a partial month
+  DEPOSIT
+  UTILITY // future: electricity, water
+  OTHER
+}
+
+// "Overdue" is deliberately not a status: it is derived from dueDate and balance at read time.
+enum InvoiceStatus {
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  VOID
+}
+
+enum PaymentMethod {
+  RAZORPAY
+  CASH
+  UPI_DIRECT
+  BANK_TRANSFER
+  DEPOSIT_ADJUSTMENT // deposit money applied to an unpaid invoice at settlement
+  CREDIT // lease credit applied to an invoice
+}
+
+enum PaymentStatus {
+  PENDING // Razorpay order created, money not yet received
+  SUCCEEDED
+  FAILED
+  REFUNDED // fully refunded through Razorpay
+  REVERSED // offline/internal entry undone by the Owner (bookkeeping correction)
+}
+
+// Money going out (expenses, deposit and credit refunds).
+enum OutgoingPaymentMethod {
+  CASH
+  UPI
+  BANK_TRANSFER
+  CHEQUE
+  CARD
+}
+
+enum DepositStatus {
+  PENDING // not yet fully collected
+  HELD
+  IN_SETTLEMENT // lease ended, deductions/refund being recorded
+  SETTLED // balance is zero; terminal
+}
+
+enum DepositTransactionType {
+  COLLECTION // + money received for the deposit
+  TRANSFER_IN // + balance carried over from the previous lease on renewal
+  CREDIT_TRANSFER // + unused lease credit brought into the move-out settlement
+  DEDUCTION // − kept for damages/cleaning, reason required
+  RENT_ADJUSTMENT // − used to pay an unpaid invoice
+  REFUND // − returned to a tenant
+  TRANSFER_OUT // − balance carried over to the renewal lease
+  REVERSAL // − a COLLECTION whose payment was reversed/refunded
+}
+
+enum CreditTransactionType {
+  OVERPAYMENT // + excess of a payment over the invoice balance
+  CREDIT_NOTE // + reduction of an already-issued invoice (invoices are immutable)
+  TRANSFER_IN // + balance carried over from the previous lease on renewal
+  APPLIED // − used on an invoice (creates a CREDIT payment)
+  REFUND // − returned to a tenant (only if credit appears after the deposit is SETTLED)
+  TRANSFER_OUT // − balance carried over to the renewal lease
+  SETTLEMENT_TRANSFER // − moved into the deposit ledger at move-out, settled there with the deposit
+  REVERSAL // − an OVERPAYMENT whose payment was reversed/refunded
+}
+
+enum MaintenanceStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+  CANCELLED
+}
+
+enum MaintenanceCategory {
+  PLUMBING
+  ELECTRICAL
+  CARPENTRY
+  APPLIANCE
+  PAINTING
+  PEST_CONTROL
+  CLEANING
+  STRUCTURAL
+  OTHER
+}
+
+enum MaintenancePriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum MaintenanceEventKind {
+  STATUS_CHANGE
+  COMMENT
+}
+
+enum ExpenseCategory {
+  REPAIRS
+  MAINTENANCE
+  UTILITIES
+  PROPERTY_TAX
+  INSURANCE
+  CLEANING
+  SECURITY
+  LEGAL
+  OTHER
+}
+
+enum DocumentCategory {
+  LEASE_AGREEMENT // generated PDF, frozen at activation
+  SIGNED_AGREEMENT // scanned signed copy
+  ID_PROOF
+  EXPENSE_RECEIPT
+  MAINTENANCE_PHOTO
+  OTHER
+}
+
+enum CloudinaryResourceType {
+  IMAGE
+  RAW // PDFs and other non-image files
+}
+
+enum NotificationType {
+  TENANT_INVITE
+  PASSWORD_RESET
+  INVOICE_ISSUED
+  PAYMENT_DUE_TODAY
+  PAYMENT_OVERDUE_3
+  PAYMENT_OVERDUE_7_FINAL
+  PAYMENT_REMINDER_MANUAL
+  PAYMENT_RECEIVED
+  OWNER_OVERDUE_DIGEST
+  MAINTENANCE_UPDATE
+  LEASE_EXPIRING
+  ANNOUNCEMENT
+}
+
+enum NotificationChannel {
+  EMAIL // SMS and WHATSAPP later
+}
+
+enum NotificationStatus {
+  QUEUED
+  SENT
+  FAILED
+}
+
+enum WebhookProvider {
+  RAZORPAY
+}
+
+// Curated list (business rule 8). Adding an action is a deliberate schema change.
+enum AuditAction {
+  LEASE_CREATED
+  LEASE_UPDATED
+  LEASE_ACTIVATED
+  LEASE_NOTICE_RECORDED
+  LEASE_NOTICE_WITHDRAWN
+  LEASE_ENDED
+  LEASE_CANCELLED
+  INVOICE_ISSUED
+  INVOICE_VOIDED
+  CREDIT_NOTE_ISSUED
+  PAYMENT_SUCCEEDED
+  PAYMENT_FAILED
+  PAYMENT_RECORDED_OFFLINE
+  PAYMENT_REVERSED
+  PAYMENT_REFUNDED
+  DEPOSIT_TRANSACTION_CREATED
+  DEPOSIT_SETTLED
+  CREDIT_TRANSACTION_CREATED
+  EXPENSE_CREATED
+  EXPENSE_UPDATED
+  EXPENSE_VOIDED
+  ENTITY_ARCHIVED
+  ENTITY_UNARCHIVED
+  ENTITY_DELETED
+  TENANT_INVITED
+  TENANT_LOGIN_DISABLED
+  TENANT_LOGIN_ENABLED
+  PASSWORD_RESET
+  LOGOUT_ALL
+  SETTINGS_UPDATED
+}
+
+enum AuditEntity {
+  SETTINGS
+  USER
+  BUILDING
+  FLOOR
+  FLAT
+  TENANT
+  LEASE
+  INVOICE
+  PAYMENT
+  DEPOSIT
+  EXPENSE
+  MAINTENANCE_REQUEST
+  ANNOUNCEMENT
+  DOCUMENT
+}
+
+// ───────────────────────────── Auth & settings ─────────────────────────────
+
+// One login table for both roles: one login endpoint, one session flow.
+model User {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  email        String    @unique // stored lowercased (Zod normalises), so the unique check is case-insensitive
+  passwordHash String? // null until a tenant accepts their invite
+  role         Role
+  name         String
+  phone        String?
+  loginEnabled Boolean   @default(true) // false → login refused (tenant disabled or archived)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  tenant            Tenant? // 1:1 — only TENANT users have a profile
+  authTokens        AuthToken[] // 1:N — invite and password-reset tokens
+  uploadedDocuments Document[] // 1:N — who uploaded each file
+  maintenanceEvents MaintenanceEvent[] // 1:N — who made each timeline entry
+  notifications     NotificationLog[] // 1:N — messages sent to this user
+}
+
+// Single-use invite and password-reset tokens. Refresh tokens live in Redis, not here.
+model AuthToken {
+  id        String        @id @default(uuid(7)) @db.Uuid
+  userId    String        @db.Uuid
+  type      AuthTokenType
+  tokenHash String        @unique // SHA-256 of the emailed token; the raw token is never stored
+  expiresAt DateTime
+  usedAt    DateTime? // set on use → token cannot be replayed
+  createdAt DateTime      @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId, type]) // invalidate a user's older tokens of the same type when a new one is issued
+}
+
+// Singleton row (id = 1, enforced by CHECK). One owner, one deployment.
+model AppSettings {
+  id                   Int      @id @default(1)
+  businessName         String // printed on receipts and agreements
+  businessAddress      String
+  invoiceGenerationDay Int      @default(1) // CHECK 1–28
+  invoiceDueDay        Int      @default(5) // CHECK 1–28 and >= invoiceGenerationDay
+  timezone             String   @default("Asia/Kolkata") // "today" for billing and reminders is computed here
+  updatedAt            DateTime @updatedAt
+}
+
+// ───────────────────────────── Property hierarchy ─────────────────────────────
+
+model Building {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  name         String
+  addressLine1 String
+  addressLine2 String?
+  city         String
+  state        String
+  pincode      String // an identifier, not a number we do maths on
+  archivedAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  floors              Floor[] // 1:N — a building has floors
+  announcements       Announcement[] // 1:N — building-scoped notices
+  expenses            Expense[] // 1:N — costs attributed to this building
+  maintenanceRequests MaintenanceRequest[] // 1:N — includes common-area requests with no flat
+  documents           Document[] // 1:N — property papers
+}
+
+model Floor {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  buildingId String    @db.Uuid
+  number     Int // 0 = ground, -1 = basement; used for sorting
+  label      String? // display name, e.g. "Ground", "Terrace"
+  archivedAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  building Building @relation(fields: [buildingId], references: [id], onDelete: Restrict) // N:1 — every floor is in one building
+  flats    Flat[] // 1:N — a floor has flats
+
+  @@unique([buildingId, number]) // no duplicate floor numbers in a building; also serves as the buildingId index
+}
+
+model Flat {
+  id                  String    @id @default(uuid(7)) @db.Uuid
+  floorId             String    @db.Uuid
+  number              String // "A-101" — labels are not always numeric
+  bedrooms            Int?
+  areaSqft            Int?
+  defaultRentPaise    Int? // pre-fills a new lease; the lease holds the real figure
+  defaultDepositPaise Int?
+  notes               String?
+  archivedAt          DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+  // No `isOccupied` column: occupancy is derived from whether a live (ACTIVE/NOTICE) lease exists.
+
+  floor               Floor                @relation(fields: [floorId], references: [id], onDelete: Restrict) // N:1 — every flat is on one floor
+  leases              Lease[] // 1:N — the flat's full rental history
+  expenses            Expense[] // 1:N — flat-specific costs
+  maintenanceRequests MaintenanceRequest[] // 1:N — complaints about this flat
+  documents           Document[] // 1:N — flat papers/photos
+
+  @@unique([floorId, number]) // no duplicate flat numbers on a floor; also serves as the floorId index
+}
+
+// ───────────────────────────── People & leases ─────────────────────────────
+
+// Tenant profile. Name, email and phone live on User. Mutable current state;
+// history is preserved by the immutable Lease/Invoice/Payment rows.
+model Tenant {
+  id                    String    @id @default(uuid(7)) @db.Uuid
+  userId                String    @unique @db.Uuid
+  alternatePhone        String?
+  permanentAddress      String?
+  occupation            String?
+  emergencyContactName  String?
+  emergencyContactPhone String?
+  notes                 String? // Owner-only, never sent to the tenant portal
+  archivedAt            DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  user                User                 @relation(fields: [userId], references: [id], onDelete: Restrict) // 1:1 — the tenant's login
+  leaseMemberships    LeaseTenant[] // 1:N — every lease this tenant is (or was) on
+  payments            Payment[] // 1:N — payments this tenant made (any lease member can pay)
+  depositRefunds      DepositTransaction[] // 1:N — deposit REFUND rows paid to this tenant
+  creditRefunds       CreditTransaction[] // 1:N — credit REFUND rows paid to this tenant
+  maintenanceRequests MaintenanceRequest[] // 1:N — complaints this tenant raised
+  documents           Document[] // 1:N — ID proofs etc.
+}
+
+model Lease {
+  id                 String          @id @default(uuid(7)) @db.Uuid
+  flatId             String          @db.Uuid
+  status             LeaseStatus     @default(DRAFT)
+  startDate          DateTime        @db.Date // first billable day (move-in)
+  endDate            DateTime        @db.Date // agreed term end (e.g. 11 months); the lease may run past it
+  moveOutDate        DateTime?       @db.Date // last billable day; set when notice is recorded
+  monthlyRentPaise   Int
+  depositPaise       Int             @default(0) // agreed deposit; Deposit tracks what was actually collected
+  creditBalancePaise Int             @default(0) // cached SUM(creditTransactions.amountPaise); CHECK >= 0
+  noticePeriodDays   Int             @default(30)
+  terms              String? // extra clauses printed in the agreement PDF
+  previousLeaseId    String?         @unique @db.Uuid // set on a renewal: the lease this one replaces
+  endReason          LeaseEndReason?
+  endNote            String?
+  activatedAt        DateTime?
+  endedAt            DateTime?
+  cancelledAt        DateTime?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+  // Tenants live in LeaseTenant. The roster, like rent and dates, is frozen once ACTIVE.
+
+  flat               Flat                @relation(fields: [flatId], references: [id], onDelete: Restrict) // N:1 — the flat being rented
+  previousLease      Lease?              @relation("LeaseRenewal", fields: [previousLeaseId], references: [id], onDelete: Restrict) // 1:1 self-relation — renewal chain
+  renewedBy          Lease?              @relation("LeaseRenewal") // back side of the renewal chain
+  tenants            LeaseTenant[] // 1:N — roster: one PRIMARY + any CO_TENANTs (Flat↔Tenant M:N goes through here)
+  invoices           Invoice[] // 1:N — everything billed under this lease
+  deposit            Deposit? // 1:1 — the deposit for this lease (absent when depositPaise = 0, unless created at move-out to settle credit)
+  creditTransactions CreditTransaction[] // 1:N — credit ledger (overpayments, credit notes)
+  documents          Document[] // 1:N — agreement PDF, signed copy
+  // + partial unique index (raw SQL): one ACTIVE/NOTICE lease per flat.
+
+  @@index([flatId, status]) // "current lease of this flat", occupancy, flat archival guard
+}
+
+// Join table: who is on a lease. Composite primary key → a tenant appears once per lease.
+model LeaseTenant {
+  leaseId  String          @db.Uuid
+  tenantId String          @db.Uuid
+  role     LeaseTenantRole
+  addedAt  DateTime        @default(now())
+
+  lease  Lease  @relation(fields: [leaseId], references: [id], onDelete: Restrict) // N:1
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict) // N:1
+  // + partial unique index (raw SQL): at most one PRIMARY per lease.
+
+  @@id([leaseId, tenantId]) // one row per tenant per lease; also serves as the leaseId index
+  @@index([tenantId]) // tenant portal: "which leases am I on?" — used by every /me query
+}
+
+// ───────────────────────────── Billing ─────────────────────────────
+
+// Immutable once issued: lines and total never change. Reductions are credit notes
+// (CreditTransaction CREDIT_NOTE); increases are a new CHARGE invoice.
+model Invoice {
+  id          String        @id @default(uuid(7)) @db.Uuid
+  number      String        @unique // "INV-2026-000123", no gaps (allocated from Counter)
+  leaseId     String        @db.Uuid
+  type        InvoiceType
+  status      InvoiceStatus @default(ISSUED)
+  periodStart DateTime?     @db.Date // RENT only: first billed day
+  periodEnd   DateTime?     @db.Date // RENT only: last billed day
+  daysBilled  Int? // RENT only: proration inputs, kept so the maths can be re-checked
+  daysInMonth Int?
+  totalPaise  Int // = SUM(lines.amountPaise), fixed at issue
+  paidPaise   Int           @default(0) // cached SUM(appliedPaise) of SUCCEEDED payments; CHECK <= totalPaise
+  issueDate   DateTime      @db.Date
+  dueDate     DateTime      @db.Date
+  voidedAt    DateTime?
+  voidReason  String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  lease         Lease               @relation(fields: [leaseId], references: [id], onDelete: Restrict) // N:1 — billed under one lease
+  lines         InvoiceLine[] // 1:N — what makes up the total
+  payments      Payment[] // 1:N — partial payments allowed
+  deposit       Deposit? // 1:1 back side — set only on a DEPOSIT invoice
+  creditNotes   CreditTransaction[] // 1:N — CREDIT_NOTE rows that reduced this invoice after issue
+  notifications NotificationLog[] // 1:N — reminders sent for this invoice
+
+  @@unique([leaseId, type, periodStart]) // cron idempotency: one RENT invoice per lease per period (NULL periodStart is not constrained)
+  @@index([status, dueDate]) // reminder cron + overdue list: unpaid invoices ordered by due date
+  @@index([periodStart]) // monthly collections report
+}
+
+// Created with the invoice, never updated or deleted.
+model InvoiceLine {
+  id          String          @id @default(uuid(7)) @db.Uuid
+  invoiceId   String          @db.Uuid
+  kind        InvoiceLineKind
+  description String // "Rent — October 2026", "Move-in 12 Oct: 20 of 31 days"
+  amountPaise Int // signed: PRORATION_ADJUSTMENT is negative
+  sortOrder   Int             @default(0)
+  createdAt   DateTime        @default(now())
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict) // N:1 — belongs to one invoice
+
+  @@index([invoiceId, sortOrder]) // print lines in order
+}
+
+model Payment {
+  id                String        @id @default(uuid(7)) @db.Uuid
+  invoiceId         String        @db.Uuid
+  paidByTenantId    String?       @db.Uuid // which lease member paid; null for internal methods (CREDIT, DEPOSIT_ADJUSTMENT)
+  method            PaymentMethod
+  status            PaymentStatus @default(PENDING)
+  amountPaise       Int // money received
+  appliedPaise      Int // part applied to the invoice; amountPaise − appliedPaise became lease credit. Set once.
+  receiptNumber     String?       @unique // "RCPT-2026-000045", assigned on SUCCEEDED for real money only, no gaps
+  razorpayOrderId   String?       @unique // one order per Payment row
+  razorpayPaymentId String?       @unique // the captured payment; unique → a replayed webhook cannot apply twice
+  reference         String? // offline: UTR / cheque number
+  failureReason     String?
+  reversalReason    String?
+  paidAt            DateTime? // when the money arrived (Owner-entered date for offline payments)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  invoice             Invoice              @relation(fields: [invoiceId], references: [id], onDelete: Restrict) // N:1 — pays one invoice
+  paidBy              Tenant?              @relation(fields: [paidByTenantId], references: [id], onDelete: Restrict) // N:1 optional — payer
+  depositTransactions DepositTransaction[] // 1:N — COLLECTION/REVERSAL/RENT_ADJUSTMENT rows this payment caused
+  creditTransactions  CreditTransaction[] // 1:N — OVERPAYMENT/APPLIED/REVERSAL rows this payment caused
+
+  @@index([invoiceId, status]) // invoice detail; recomputing paidPaise; summing PENDING reservations
+  @@index([paidByTenantId]) // "payments made by this tenant"
+  @@index([status, createdAt]) // reconciliation job: PENDING orders older than N minutes
+  @@index([paidAt]) // income and collections reports by date received
+}
+
+// ───────────────────────────── Deposit ledger ─────────────────────────────
+
+// Also the move-out settlement account: unused lease credit is swept in (CREDIT_TRANSFER),
+// so damages, unpaid rent and the final refund are all settled in this one ledger.
+model Deposit {
+  id           String        @id @default(uuid(7)) @db.Uuid
+  leaseId      String        @unique @db.Uuid
+  invoiceId    String?       @unique @db.Uuid // the DEPOSIT invoice used to collect it
+  balancePaise Int           @default(0) // cached SUM(transactions.amountPaise); CHECK >= 0
+  status       DepositStatus @default(PENDING)
+  settledAt    DateTime?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  // Amount required = lease.depositPaise (not copied here, so there is only one source of truth).
+
+  lease        Lease                @relation(fields: [leaseId], references: [id], onDelete: Restrict) // 1:1 — one deposit per lease
+  invoice      Invoice?             @relation(fields: [invoiceId], references: [id], onDelete: Restrict) // 1:1 — how it is collected
+  transactions DepositTransaction[] // 1:N — append-only ledger
+}
+
+// Append-only: rows are never updated or deleted. Corrections are new rows.
+model DepositTransaction {
+  id            String                 @id @default(uuid(7)) @db.Uuid
+  depositId     String                 @db.Uuid
+  type          DepositTransactionType
+  amountPaise   Int // signed: + into the deposit, − out of it (CHECK sign matches type)
+  reason        String? // required for DEDUCTION and REVERSAL (validated by Zod)
+  paymentId     String?                @db.Uuid // COLLECTION/REVERSAL: the payment; RENT_ADJUSTMENT: the DEPOSIT_ADJUSTMENT payment it created
+  payeeTenantId String?                @db.Uuid // REFUND only: which lease member received it
+  refundMethod  OutgoingPaymentMethod? // REFUND only
+  reference     String? // REFUND only: UTR / cheque number
+  occurredOn    DateTime               @db.Date
+  createdAt     DateTime               @default(now())
+
+  deposit Deposit  @relation(fields: [depositId], references: [id], onDelete: Restrict) // N:1 — belongs to one deposit
+  payment Payment? @relation(fields: [paymentId], references: [id], onDelete: Restrict) // N:1 — the payment behind a COLLECTION/REVERSAL/RENT_ADJUSTMENT
+  payee   Tenant?  @relation(fields: [payeeTenantId], references: [id], onDelete: Restrict) // N:1 optional — refund recipient
+
+  @@unique([paymentId, type]) // idempotency: a payment can be collected once and reversed once
+  @@index([depositId, createdAt]) // ledger statement in chronological order
+}
+
+// ───────────────────────────── Credit ledger ─────────────────────────────
+
+// Lease credit: money the tenants have paid in excess, or that the Owner has credited back.
+// Append-only, same pattern as DepositTransaction. Balance cached on Lease.creditBalancePaise.
+model CreditTransaction {
+  id            String                 @id @default(uuid(7)) @db.Uuid
+  leaseId       String                 @db.Uuid
+  type          CreditTransactionType
+  amountPaise   Int // signed: + into credit, − out of it (CHECK sign matches type)
+  reason        String? // required for CREDIT_NOTE and REVERSAL (validated by Zod)
+  paymentId     String?                @db.Uuid // OVERPAYMENT/REVERSAL: the source payment; APPLIED: the CREDIT payment it created
+  invoiceId     String?                @db.Uuid // CREDIT_NOTE only: the invoice being reduced
+  payeeTenantId String?                @db.Uuid // REFUND only
+  refundMethod  OutgoingPaymentMethod? // REFUND only
+  reference     String? // REFUND only: UTR / cheque number
+  occurredOn    DateTime               @db.Date
+  createdAt     DateTime               @default(now())
+
+  lease   Lease    @relation(fields: [leaseId], references: [id], onDelete: Restrict) // N:1 — credit belongs to a lease, not a person
+  payment Payment? @relation(fields: [paymentId], references: [id], onDelete: Restrict) // N:1 optional
+  invoice Invoice? @relation(fields: [invoiceId], references: [id], onDelete: Restrict) // N:1 optional — credit note target
+  payee   Tenant?  @relation(fields: [payeeTenantId], references: [id], onDelete: Restrict) // N:1 optional — refund recipient
+
+  @@unique([paymentId, type]) // idempotency: a payment creates at most one OVERPAYMENT / APPLIED / REVERSAL row
+  @@index([leaseId, createdAt]) // credit statement in chronological order
+  @@index([invoiceId]) // credit notes shown on the invoice page
+}
+
+// ───────────────────────────── Operations ─────────────────────────────
+
+model MaintenanceRequest {
+  id               String              @id @default(uuid(7)) @db.Uuid
+  number           Int                 @unique @default(autoincrement()) // friendly "#42"; gaps are fine (not financial)
+  buildingId       String              @db.Uuid // always set; for flat requests it is copied from the flat's building
+  flatId           String?             @db.Uuid // null = common area (lift, water tank)
+  raisedByTenantId String?             @db.Uuid // null = raised by the Owner
+  title            String
+  description      String
+  category         MaintenanceCategory
+  priority         MaintenancePriority @default(MEDIUM)
+  status           MaintenanceStatus   @default(OPEN)
+  vendorName       String? // free text by design
+  vendorPhone      String?
+  scheduledFor     DateTime?
+  resolvedAt       DateTime?
+  closedAt         DateTime?
+  cancelledAt      DateTime?
+  cancelReason     String?
+  reopenCount      Int                 @default(0)
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  building  Building           @relation(fields: [buildingId], references: [id], onDelete: Restrict) // N:1 — building it concerns
+  flat      Flat?              @relation(fields: [flatId], references: [id], onDelete: Restrict) // N:1 optional — flat it concerns
+  raisedBy  Tenant?            @relation(fields: [raisedByTenantId], references: [id], onDelete: Restrict) // N:1 optional — who complained
+  events    MaintenanceEvent[] // 1:N — timeline of status changes and comments
+  documents Document[] // 1:N — photos
+  expenses  Expense[] // 1:N — what fixing it cost
+
+  @@index([status, createdAt]) // Owner's queue and the auto-close cron
+  @@index([buildingId, status]) // per-building view
+  @@index([flatId]) // flat history page; tenant portal (requests for my flats)
+  @@index([raisedByTenantId, createdAt]) // "requests I raised"
+}
+
+model MaintenanceEvent {
+  id          String               @id @default(uuid(7)) @db.Uuid
+  requestId   String               @db.Uuid
+  kind        MaintenanceEventKind
+  fromStatus  MaintenanceStatus? // STATUS_CHANGE only; null on creation
+  toStatus    MaintenanceStatus? // STATUS_CHANGE only
+  note        String? // comment text, resolution note, reopen reason
+  actorType   ActorType
+  actorUserId String?              @db.Uuid // null when SYSTEM (auto-close)
+  createdAt   DateTime             @default(now())
+
+  request MaintenanceRequest @relation(fields: [requestId], references: [id], onDelete: Restrict) // N:1 — belongs to one request
+  actor   User?              @relation(fields: [actorUserId], references: [id], onDelete: Restrict) // N:1 optional — who did it
+
+  @@index([requestId, createdAt]) // render the timeline in order
+}
+
+model Expense {
+  id                   String                @id @default(uuid(7)) @db.Uuid
+  category             ExpenseCategory
+  amountPaise          Int
+  incurredOn           DateTime              @db.Date
+  description          String
+  payee                String? // e.g. "Sharma Plumbing"
+  paymentMethod        OutgoingPaymentMethod
+  buildingId           String?               @db.Uuid // null = portfolio-wide (accountant fee)
+  flatId               String?               @db.Uuid // if set, must belong to buildingId (checked in service)
+  maintenanceRequestId String?               @db.Uuid
+  voidedAt             DateTime?
+  voidReason           String?
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+  // Receipt files: Document.expenseId (one place for every file link).
+
+  building           Building?           @relation(fields: [buildingId], references: [id], onDelete: Restrict) // N:1 optional
+  flat               Flat?               @relation(fields: [flatId], references: [id], onDelete: Restrict) // N:1 optional
+  maintenanceRequest MaintenanceRequest? @relation(fields: [maintenanceRequestId], references: [id], onDelete: Restrict) // N:1 optional — "cost per complaint"
+  documents          Document[] // 1:N — receipt scans
+
+  @@index([incurredOn]) // expense report by date range
+  @@index([buildingId, incurredOn]) // per-building expense report
+  @@index([maintenanceRequestId]) // cost of a maintenance request
+}
+
+// Private Cloudinary file. Links use one nullable FK per parent type (not a polymorphic
+// entityType/entityId pair) so Postgres enforces every reference.
+// CHECK (raw SQL): exactly one of the six parent FKs is set.
+model Document {
+  id                   String                 @id @default(uuid(7)) @db.Uuid
+  cloudinaryPublicId   String                 @unique
+  resourceType         CloudinaryResourceType
+  originalFilename     String
+  mimeType             String
+  sizeBytes            Int
+  category             DocumentCategory
+  visibleToTenant      Boolean                @default(false) // tenant portal only shows true
+  uploadedByUserId     String                 @db.Uuid
+  buildingId           String?                @db.Uuid
+  flatId               String?                @db.Uuid
+  tenantId             String?                @db.Uuid
+  leaseId              String?                @db.Uuid
+  maintenanceRequestId String?                @db.Uuid
+  expenseId            String?                @db.Uuid
+  archivedAt           DateTime?
+  createdAt            DateTime               @default(now())
+
+  uploadedBy         User                @relation(fields: [uploadedByUserId], references: [id], onDelete: Restrict) // N:1 — uploader
+  building           Building?           @relation(fields: [buildingId], references: [id], onDelete: Restrict)
+  flat               Flat?               @relation(fields: [flatId], references: [id], onDelete: Restrict)
+  tenant             Tenant?             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  lease              Lease?              @relation(fields: [leaseId], references: [id], onDelete: Restrict)
+  maintenanceRequest MaintenanceRequest? @relation(fields: [maintenanceRequestId], references: [id], onDelete: Restrict)
+  expense            Expense?            @relation(fields: [expenseId], references: [id], onDelete: Restrict)
+
+  // One index per "list documents of X" screen (Postgres does not index foreign keys automatically).
+  @@index([buildingId])
+  @@index([flatId])
+  @@index([tenantId])
+  @@index([leaseId])
+  @@index([maintenanceRequestId])
+  @@index([expenseId])
+}
+
+model Announcement {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  buildingId  String?   @db.Uuid // null = all buildings
+  title       String
+  body        String
+  isPinned    Boolean   @default(false)
+  publishedAt DateTime? // null = draft
+  expiresAt   DateTime?
+  archivedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  building Building? @relation(fields: [buildingId], references: [id], onDelete: Restrict) // N:1 optional — scope
+
+  @@index([buildingId, publishedAt]) // tenant feed: my buildings' + global announcements, newest first
+}
+
+// ───────────────────────────── Infrastructure ─────────────────────────────
+
+// One row per message we intend to send. Inserting first (unique dedupeKey) means a
+// retried cron job can never send the same reminder twice.
+model NotificationLog {
+  id                String              @id @default(uuid(7)) @db.Uuid
+  userId            String              @db.Uuid
+  type              NotificationType
+  channel           NotificationChannel @default(EMAIL)
+  status            NotificationStatus  @default(QUEUED)
+  dedupeKey         String              @unique // e.g. "INVOICE:<id>:PAYMENT_DUE_TODAY:<userId>" — one per recipient
+  invoiceId         String?             @db.Uuid
+  providerMessageId String? // Resend message id
+  error             String?
+  createdAt         DateTime            @default(now())
+  sentAt            DateTime?
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Restrict) // N:1 — recipient
+  invoice Invoice? @relation(fields: [invoiceId], references: [id], onDelete: Restrict) // N:1 optional — which invoice it is about
+
+  @@index([userId, createdAt]) // "what did we send this person?"
+  @@index([invoiceId]) // reminder history on the invoice page
+}
+
+// Raw inbound webhooks. Insert-first on (provider, eventId) makes handling idempotent.
+model WebhookEvent {
+  id          String          @id @default(uuid(7)) @db.Uuid
+  provider    WebhookProvider
+  eventId     String // Razorpay's x-razorpay-event-id header
+  eventType   String // e.g. "payment.captured"
+  payload     Json
+  receivedAt  DateTime        @default(now())
+  processedAt DateTime?
+  error       String?
+
+  @@unique([provider, eventId]) // a replayed event hits this and is acknowledged without reprocessing
+}
+
+// Gapless counters for invoice and receipt numbers. Incremented with
+// UPDATE ... RETURNING inside the same transaction, so a rollback returns the number.
+model Counter {
+  key   String @id // "INVOICE:2026", "RECEIPT:2026"
+  value Int    @default(0)
+}
+
+// Append-only. Written via audit.record(tx, …) in the same transaction as the change.
+// actorUserId/entityId have no FK on purpose: the log must never block, or be blocked by, other tables.
+model AuditLog {
+  id          String      @id @default(uuid(7)) @db.Uuid
+  actorType   ActorType
+  actorUserId String?     @db.Uuid
+  action      AuditAction
+  entityType  AuditEntity
+  entityId    String // String, not Uuid: AppSettings has id 1
+  before      Json?
+  after       Json?
+  reason      String?
+  ip          String?
+  createdAt   DateTime    @default(now())
+
+  @@index([entityType, entityId, createdAt]) // history of one record
+  @@index([createdAt]) // Owner's audit feed, newest first
 }

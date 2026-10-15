@@ -1,0 +1,816 @@
+# RentFlo — Architecture (Phase 0)
+
+Status: **design approved, first migration pending**. Schema: [backend/prisma/schema.prisma](../backend/prisma/schema.prisma).
+Business rules referenced here as "Rule N" are recorded in [SPEC.md](SPEC.md#business-rules--decided-phase-0).
+
+Contents
+1. Conventions
+2. Data model — entities, relations, indexes, constraints, roommates, lease credit, invoice lines
+3. State machines — Lease, Invoice, Payment, Deposit, MaintenanceRequest
+4. Billing, reminders and background jobs
+5. REST API
+6. Edge cases and open questions
+7. Interview questions this design invites
+
+---
+
+## 1. Conventions
+
+| Topic | Decision | Why |
+|---|---|---|
+| IDs | UUIDv7 (`@default(uuid(7)) @db.Uuid`) | Time-ordered, so new rows append to the end of the B-tree (unlike random UUIDv4). Not sequential, so IDs don't reveal counts. |
+| Money | `Int` paise, every field named `…Paise` | Floats can't represent 0.1 exactly. Int32 max is ₹2.14 crore per value, which is plenty for one rent, deposit or expense. Sums are done in JS numbers (safe to 2^53). |
+| Calendar dates | `@db.Date` (lease start/end, due date, period, incurredOn) | A due date is a *day*, not an instant. Storing midnight UTC would show the wrong day in IST. |
+| "Today" | Computed in `AppSettings.timezone` (Asia/Kolkata) | Cron at 00:30 IST is still the previous day in UTC. |
+| Deletion | Every relation is `onDelete: Restrict` | Prisma's default for optional relations is `SetNull`, which would silently orphan an Expense when a Building is deleted. With Restrict, Postgres refuses instead. |
+| Archival | `archivedAt` on Building, Floor, Flat, Tenant, Document, Announcement. `voidedAt` + `voidReason` on Invoice, Expense. | Financial rows (Invoice, InvoiceLine, Payment, Lease, Deposit, DepositTransaction, CreditTransaction, Expense) are never deleted. |
+| Immutability | Issued invoices, invoice lines and ledger rows are never updated | Corrections are new rows: credit notes, reversals and supplementary invoices. This is how accounting systems keep an honest history. |
+| Who did it | No `createdById`/`archivedById` columns | With a single Owner, the actor is implied. The AuditLog records actor, before and after for the actions that matter. |
+| Derived vs stored | Occupancy and "overdue" are **derived**. `Invoice.paidPaise`, `Deposit.balancePaise` and `Lease.creditBalancePaise` are **cached sums**, updated in the same transaction as the rows they summarise. | Derive what is cheap to compute and could go stale. Cache sums that are read on every list page. CHECK constraints stop a cached sum going negative. |
+| Auth | One `User` table (role OWNER/TENANT). Access JWT (15 min) in memory. Refresh token in an httpOnly cookie, stored in Redis with rotation. | One login flow for both roles. `logout-all` deletes the user's Redis token set. |
+| Routing | Owner routes: `/api/v1/<module>` behind `requireRole('OWNER')`. Tenant routes: `/api/v1/me/...` behind `requireRole('TENANT')`, scoped by **lease membership** (§2.6). | Tenant routes never accept a tenantId from the client, which makes IDOR (reading another tenant's data by changing an ID) structurally impossible. |
+
+---
+
+## 2. Data model
+
+### 2.1 Entity map
+
+```mermaid
+erDiagram
+  User ||--o| Tenant : "has profile"
+  User ||--o{ AuthToken : ""
+  Building ||--o{ Floor : ""
+  Floor ||--o{ Flat : ""
+  Flat ||--o{ Lease : ""
+  Lease ||--|{ LeaseTenant : "roster"
+  Tenant ||--o{ LeaseTenant : "member of"
+  Lease |o--o| Lease : "renews"
+  Lease ||--o{ Invoice : ""
+  Invoice ||--|{ InvoiceLine : ""
+  Invoice ||--o{ Payment : ""
+  Tenant |o--o{ Payment : "paid by"
+  Lease ||--o| Deposit : ""
+  Invoice |o--o| Deposit : "collects"
+  Deposit ||--o{ DepositTransaction : "ledger"
+  Lease ||--o{ CreditTransaction : "credit ledger"
+  Payment |o--o{ DepositTransaction : ""
+  Payment |o--o{ CreditTransaction : ""
+  Invoice |o--o{ CreditTransaction : "credit notes"
+  Building ||--o{ MaintenanceRequest : ""
+  Flat |o--o{ MaintenanceRequest : ""
+  Tenant |o--o{ MaintenanceRequest : "raises"
+  MaintenanceRequest ||--o{ MaintenanceEvent : "timeline"
+  MaintenanceRequest |o--o{ Expense : "cost"
+  Building |o--o{ Expense : ""
+  Building |o--o{ Announcement : ""
+  Invoice |o--o{ NotificationLog : ""
+  User ||--o{ NotificationLog : ""
+```
+
+Standalone tables: `AppSettings` (singleton), `WebhookEvent`, `Counter`, `AuditLog`. A Document belongs to **exactly one** of Building, Flat, Tenant, Lease, MaintenanceRequest or Expense (enforced by a CHECK), plus its uploader (User).
+
+### 2.2 Relations (one line each)
+
+| Relation | Type | Meaning |
+|---|---|---|
+| User → Tenant | 1:1 optional | Only TENANT users have a profile. Name, email and phone stay on User, so login data lives in one place. |
+| User → AuthToken | 1:N | Invite and password-reset tokens (stored hashed, single-use). |
+| Building → Floor | 1:N | A building has floors. A floor belongs to exactly one building. |
+| Floor → Flat | 1:N | A floor has flats. There's no `buildingId` on Flat: Floor → Building can't change, and the extra join is negligible at this scale. |
+| Flat → Lease | 1:N | A flat's full rental history. At most one live lease at a time (partial unique index). |
+| Lease ↔ Tenant via LeaseTenant | M:N | The lease roster: exactly one PRIMARY and any number of CO_TENANTs. A tenant can be on many leases over time. |
+| Lease → Lease (`previousLeaseId`) | 1:1 self | Renewal chain. `@unique` means a lease can be renewed only once. |
+| Lease → Invoice | 1:N | Every invoice is billed under one lease (so to the whole roster), not to a person. |
+| Invoice → InvoiceLine | 1:N | What the total is made of (rent, proration adjustment, deposit, future utilities). |
+| Invoice → Payment | 1:N | Several partial payments per invoice. |
+| Tenant → Payment (`paidByTenantId`) | 1:N optional | Which roommate paid. Null for internal methods (CREDIT, DEPOSIT_ADJUSTMENT). |
+| Lease → Deposit | 1:1 optional | One deposit per lease. None if `depositPaise = 0`. |
+| Deposit → Invoice (`invoiceId`) | 1:1 optional | The DEPOSIT-type invoice used to collect it. This reuses the whole payment flow. |
+| Deposit → DepositTransaction | 1:N | Append-only deposit ledger. |
+| Lease → CreditTransaction | 1:N | Append-only credit ledger. Credit belongs to the lease, not a person (§2.7). |
+| Payment → DepositTransaction / CreditTransaction | 1:N | The payment behind a ledger row (collection, overpayment, application, reversal). |
+| Invoice → CreditTransaction | 1:N optional | Credit notes that reduced this invoice after it was issued. |
+| Tenant → DepositTransaction / CreditTransaction (`payeeTenantId`) | 1:N optional | Which roommate received a REFUND. |
+| Building → MaintenanceRequest | 1:N | Always set, so common-area requests (lift) have a home. |
+| Flat → MaintenanceRequest | 1:N optional | Null means a common area. |
+| Tenant → MaintenanceRequest | 1:N optional | Who raised it. Null means the Owner raised it. |
+| MaintenanceRequest → MaintenanceEvent | 1:N | Timeline of status changes and comments. |
+| User → MaintenanceEvent | 1:N optional | Who did it. Null means SYSTEM (auto-close). |
+| Building / Flat / MaintenanceRequest → Expense | 1:N optional | What the cost is attributed to. All null means a portfolio-wide cost. |
+| Building → Announcement | 1:N optional | Null means the announcement goes to all buildings. |
+| Document → Building / Flat / Tenant / Lease / MaintenanceRequest / Expense | N:1, exactly one | One nullable FK per parent type rather than a polymorphic `entityType + entityId`. Postgres enforces every link, and a CHECK enforces "exactly one". |
+| Document → User | N:1 | Uploader. |
+| NotificationLog → User / Invoice | N:1 / N:1 optional | Recipient, and the invoice a reminder is about. |
+| AuditLog → (nothing) | — | `actorUserId` and `entityId` are plain columns. The log must never block, or be blocked by, other tables. |
+
+### 2.3 Indexes (one line each)
+
+Postgres creates indexes for primary keys and `@unique` automatically, but **not** for foreign keys, so every FK used in a query gets an explicit index. Tiny tables (Building, Floor, AppSettings, Counter) get no extra indexes, because a sequential scan of 5 rows beats an index.
+
+| Index | Serves |
+|---|---|
+| `User.email` unique | Login lookup. Also stops two accounts sharing an email (emails stored lowercased). |
+| **Partial unique** `User(role) WHERE role = 'OWNER'` (raw SQL) | The database guarantees there's never a second Owner. |
+| `AuthToken.tokenHash` unique | Look up a token from the emailed link. |
+| `AuthToken(userId, type)` | Invalidate a user's older tokens of the same type when issuing a new one. |
+| `Floor(buildingId, number)` unique | No duplicate floor numbers in a building. Also covers "floors of building X". |
+| `Flat(floorId, number)` unique | No duplicate flat numbers on a floor. Also covers "flats on floor X". |
+| `Tenant.userId` unique | Enforces the 1:1 with User. |
+| `Lease(flatId, status)` | Current lease of a flat, occupancy report, flat archival guard. |
+| `Lease.previousLeaseId` unique | A lease can be renewed only once. |
+| **Partial unique** `Lease(flatId) WHERE status IN ('ACTIVE','NOTICE')` (raw SQL) | The database guarantees a flat never has two live leases, even with concurrent requests. |
+| `LeaseTenant` primary key `(leaseId, tenantId)` | A tenant appears once per lease. Also covers "roster of lease X". |
+| `LeaseTenant(tenantId)` | "Which leases am I on?", used by every `/me` query and the tenant archival guard. |
+| **Partial unique** `LeaseTenant(leaseId) WHERE role = 'PRIMARY'` (raw SQL) | At most one primary tenant per lease. |
+| `Invoice.number` unique | Human-readable invoice number. |
+| `Invoice(leaseId, type, periodStart)` unique | Billing-cron idempotency: re-running can't create a second October invoice. |
+| `Invoice(status, dueDate)` | Reminder cron and overdue list: unpaid invoices ordered by due date. |
+| `Invoice(periodStart)` | Monthly collections report. |
+| `InvoiceLine(invoiceId, sortOrder)` | Print an invoice's lines in order. |
+| `Payment.razorpayOrderId` unique | Map a webhook or checkout callback back to our row. |
+| `Payment.razorpayPaymentId` unique | A replayed `payment.captured` can't be applied twice. |
+| `Payment.receiptNumber` unique | Receipt lookup. Nullable (assigned on success). Postgres allows many NULLs. |
+| `Payment(invoiceId, status)` | Invoice detail, recomputing `paidPaise`, summing PENDING reservations (§2.7). |
+| `Payment(paidByTenantId)` | "Payments made by this tenant." |
+| `Payment(status, createdAt)` | Reconciliation job: PENDING orders older than N minutes. |
+| `Payment(paidAt)` | Income and collections reports by the date money arrived. |
+| `Deposit.leaseId` / `Deposit.invoiceId` unique | Enforce the 1:1 relations. |
+| `DepositTransaction(paymentId, type)` unique | Idempotency: a payment is collected into the deposit once and reversed at most once. |
+| `DepositTransaction(depositId, createdAt)` | Deposit statement in order. |
+| `CreditTransaction(paymentId, type)` unique | Idempotency: a payment creates at most one OVERPAYMENT, APPLIED or REVERSAL row. |
+| `CreditTransaction(leaseId, createdAt)` | Credit statement in order. |
+| `CreditTransaction(invoiceId)` | Credit notes on the invoice page. |
+| `MaintenanceRequest.number` unique | Friendly "#42" reference. |
+| `MaintenanceRequest(status, createdAt)` | Owner's queue and the auto-close cron. |
+| `MaintenanceRequest(buildingId, status)` | Per-building view. |
+| `MaintenanceRequest(flatId)` | Flat history page. Tenant portal: requests for the flats I live in. |
+| `MaintenanceRequest(raisedByTenantId, createdAt)` | "Requests I raised." |
+| `MaintenanceEvent(requestId, createdAt)` | Timeline in order. |
+| `Expense(incurredOn)` | Expense report by date range. |
+| `Expense(buildingId, incurredOn)` | Per-building expense report. |
+| `Expense(maintenanceRequestId)` | Cost of a request. |
+| `Document.cloudinaryPublicId` unique | One row per stored file. Prevents registering the same upload twice. |
+| `Document(buildingId)`, `(flatId)`, `(tenantId)`, `(leaseId)`, `(maintenanceRequestId)`, `(expenseId)` | One per "documents of X" screen. |
+| `Announcement(buildingId, publishedAt)` | Tenant feed: my buildings' and global announcements, newest first. |
+| `NotificationLog.dedupeKey` unique | A retried reminder job can't email twice. |
+| `NotificationLog(userId, createdAt)` | "What did we send this person?" |
+| `NotificationLog(invoiceId)` | Reminder history on the invoice page. |
+| `WebhookEvent(provider, eventId)` unique | Webhook idempotency. A duplicate delivery hits the constraint and is acknowledged without reprocessing. |
+| `AuditLog(entityType, entityId, createdAt)` | History of one record. |
+| `AuditLog(createdAt)` | Owner's audit feed. |
+
+### 2.4 Modelling decisions worth knowing
+
+- **Invoices are immutable once issued.** Lines and total are fixed at issue.
+  - To lower an invoice, issue a **credit note** (CreditTransaction `CREDIT_NOTE`).
+  - To raise one, issue a supplementary `CHARGE` invoice.
+  - An invoice can be voided only if nothing has been paid on it.
+- **Invoice status is recomputed, never hand-set.** One function, `computeInvoiceStatus(totalPaise, paidPaise, voidedAt)`, decides ISSUED, PARTIALLY_PAID, PAID or VOID.
+- **Overdue is derived:** `status IN (ISSUED, PARTIALLY_PAID) AND dueDate < today`. A stored OVERDUE status would need a cron to flip it, could go stale, and conflicts with PARTIALLY_PAID.
+- **Lease terms are frozen once ACTIVE: rent, dates and the roster.** A rent increase or a roommate change is a **renewal**, meaning a new lease with `previousLeaseId`.
+- **Generated agreements are stored; receipts are not.** The agreement PDF is frozen at activation. Receipts are rebuilt on demand from immutable Payment data.
+- **Ledger amounts are signed** (+ in, − out), so `balance = SUM(amountPaise)`. A CHECK makes the sign match the type.
+- **Invoice and receipt numbers come from `Counter`**, using `INSERT … ON CONFLICT (key) DO UPDATE SET value = "Counter".value + 1 RETURNING value` inside the transaction.
+  - The row lock serialises concurrent allocations, so two invoices can't get the same number.
+  - A rollback returns the number, so there are no gaps. Postgres sequences can leave gaps.
+  - The year's row is created on first use, so nothing needs seeding.
+- **Internal payments** (`CREDIT`, `DEPOSIT_ADJUSTMENT`) are Payment rows too, so `paidPaise = Σ appliedPaise` holds for every invoice. They get no receipt number. **Cash-collected reports exclude them**, because they move money between ledgers, not into the bank.
+
+### 2.5 Constraints added by hand to the first migration
+
+Prisma 7.10 can't express partial indexes or CHECK constraints. The migration is created with `prisma migrate dev --create-only`. The SQL below is then appended to its `migration.sql`, and only after that is the migration applied.
+
+```sql
+-- Exactly-one rules
+CREATE UNIQUE INDEX "User_single_owner"          ON "User"("role")          WHERE "role" = 'OWNER';
+CREATE UNIQUE INDEX "Lease_one_live_per_flat"    ON "Lease"("flatId")       WHERE "status" IN ('ACTIVE','NOTICE');
+CREATE UNIQUE INDEX "LeaseTenant_one_primary"    ON "LeaseTenant"("leaseId") WHERE "role" = 'PRIMARY';
+
+-- Settings singleton + sane billing days
+ALTER TABLE "AppSettings" ADD CONSTRAINT "AppSettings_singleton" CHECK ("id" = 1);
+ALTER TABLE "AppSettings" ADD CONSTRAINT "AppSettings_days" CHECK (
+  "invoiceGenerationDay" BETWEEN 1 AND 28 AND "invoiceDueDay" BETWEEN 1 AND 28
+  AND "invoiceDueDay" >= "invoiceGenerationDay");
+
+-- Leases
+ALTER TABLE "Lease" ADD CONSTRAINT "Lease_money" CHECK (
+  "monthlyRentPaise" > 0 AND "depositPaise" >= 0 AND "creditBalancePaise" >= 0);
+ALTER TABLE "Lease" ADD CONSTRAINT "Lease_dates" CHECK (
+  "endDate" >= "startDate" AND ("moveOutDate" IS NULL OR "moveOutDate" >= "startDate"));
+
+-- Invoices and payments
+ALTER TABLE "Invoice" ADD CONSTRAINT "Invoice_money" CHECK (
+  "totalPaise" >= 0 AND "paidPaise" BETWEEN 0 AND "totalPaise");
+ALTER TABLE "InvoiceLine" ADD CONSTRAINT "InvoiceLine_sign" CHECK (
+  ("kind" = 'PRORATION_ADJUSTMENT' AND "amountPaise" < 0) OR
+  ("kind" <> 'PRORATION_ADJUSTMENT' AND "amountPaise" > 0));
+ALTER TABLE "Payment" ADD CONSTRAINT "Payment_money" CHECK (
+  "amountPaise" > 0 AND "appliedPaise" BETWEEN 0 AND "amountPaise");
+
+-- Ledgers
+ALTER TABLE "Deposit" ADD CONSTRAINT "Deposit_balance" CHECK ("balancePaise" >= 0);
+ALTER TABLE "DepositTransaction" ADD CONSTRAINT "DepositTransaction_sign" CHECK (
+  ("type" IN ('COLLECTION','TRANSFER_IN','CREDIT_TRANSFER') AND "amountPaise" > 0) OR
+  ("type" NOT IN ('COLLECTION','TRANSFER_IN','CREDIT_TRANSFER') AND "amountPaise" < 0));
+ALTER TABLE "CreditTransaction" ADD CONSTRAINT "CreditTransaction_sign" CHECK (
+  ("type" IN ('OVERPAYMENT','CREDIT_NOTE','TRANSFER_IN') AND "amountPaise" > 0) OR
+  ("type" NOT IN ('OVERPAYMENT','CREDIT_NOTE','TRANSFER_IN') AND "amountPaise" < 0));
+
+-- Expenses
+ALTER TABLE "Expense" ADD CONSTRAINT "Expense_money" CHECK ("amountPaise" > 0);
+
+-- Documents: exactly one parent
+ALTER TABLE "Document" ADD CONSTRAINT "Document_exactly_one_parent" CHECK (
+  num_nonnulls("buildingId", "flatId", "tenantId", "leaseId", "maintenanceRequestId", "expenseId") = 1);
+```
+
+**Rules the database can't check, and how they're enforced**
+
+These rules span several rows, which a CHECK can't do (it only sees one row at a time). The service enforces them inside a transaction, and unit tests cover them:
+- `Invoice.totalPaise = Σ lines` (set once at issue)
+- a lease has **at least** one PRIMARY tenant (checked by `activateLease`)
+- each cached balance equals the sum of its ledger rows
+
+A trigger could enforce these in the database, but it would hide business logic from the TypeScript code.
+
+**Drift check:** after applying, Prisma must report no drift and must not generate a migration that drops any of the objects above.
+- Verified on 2026-10-15 for the init migration:
+  - `prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --script` printed an empty migration.
+  - `prisma migrate dev` printed "Already in sync".
+  - All 15 objects (3 partial indexes, 12 CHECKs) are present, and rolled-back test inserts were rejected by them.
+- Prisma 7.10 ignores CHECK constraints and partial indexes it didn't create, rather than trying to drop them.
+- **Use `migrate diff` for this check.** `migrate dev --create-only --name x` *always* writes a migration file, even an empty one, so an empty file is not a sign of drift.
+
+### 2.6 Roommates (LeaseTenant)
+
+A lease has a **roster**: one `PRIMARY` tenant and zero or more `CO_TENANT`s. The roster can be edited only while the lease is DRAFT. It's frozen at activation, just like rent and dates, because it's part of the contract and the agreement PDF lists everyone.
+
+What PRIMARY means: the contact of record. They're named first in "Bill to" and are the default payee for refunds. That's the only difference: **co-tenants have the same portal access and the same liability.**
+
+| Area | Effect |
+|---|---|
+| **Invoices** | Still one invoice per lease per period, for the **full** rent, billed to the lease. All members are jointly liable, which is the standard clause in Indian rental agreements. Splitting rent per person is not modelled; roommates settle shares among themselves. |
+| **Payments** | Any member can pay any amount up to the available balance. `Payment.paidByTenantId` records who, and the receipt names the payer. Roommates can pay their shares at the same time: the reservation rule (§2.7) stops them overpaying together. Owner-recorded offline payments ask which member paid (default: primary). |
+| **Reminders** | Sent to every member of the lease. `dedupeKey` includes the recipient (`INVOICE:<id>:PAYMENT_DUE_TODAY:<userId>`). |
+| **Deposit and credit** | Belong to the lease. Refunds can be split across members: each REFUND row records `payeeTenantId`. |
+| **Maintenance** | Any member of the flat's live lease can raise a request. All members see and can act on that flat's requests (confirm, reopen, cancel), because it's a shared home. |
+| **Documents** | Lease documents (`leaseId`, `visibleToTenant`) are visible to all members. Personal documents (`tenantId`, e.g. an ID proof) are visible only to that tenant. |
+| **Invites and archival** | Each member is a separate User with their own invite. The tenant archival guard checks every lease they're a member of. |
+| **Roommate changes** | Adding or removing someone mid-term is a renewal with a new roster. The deposit and credit are transferred to the new lease. |
+
+**Portal access and `/me` routes.** Ownership checks change from "row.tenantId = me" to "**the row's lease has me on its roster**". Every `/me` service builds its query from one helper:
+
+```ts
+// The Prisma filter "leases that the logged-in tenant is a member of".
+const myLeases = (tenantId: string) => ({ tenants: { some: { tenantId } } });
+
+// e.g. GET /me/invoices/:id
+prisma.invoice.findFirst({ where: { id, lease: myLeases(req.user.tenantId) } });
+```
+
+- A lookup by ID that fails the membership filter returns **404, not 403**, so a tenant can't even confirm another lease's invoice exists.
+- Members of an ENDED lease keep read-only access to its history (invoices, receipts, deposit settlement).
+- Write actions such as pay, raise request or reopen additionally require the lease to be live, where that matters.
+- `tenantId` is still never read from the request. It comes from the verified access token.
+
+### 2.7 Overpayments and lease credit
+
+**The rules**
+1. **Online payments can't exceed the remaining balance.**
+2. **Offline excess becomes lease credit**, which is applied to the lease's next unpaid invoice.
+
+Invariant (CHECK): `0 ≤ Invoice.paidPaise ≤ Invoice.totalPaise`. An invoice can never be overpaid. Excess money always ends up in the credit ledger instead.
+
+**Online payments: reservation under a row lock**
+```
+available = totalPaise − paidPaise − reservedPaise
+reservedPaise = Σ amountPaise of PENDING RAZORPAY payments on this invoice
+```
+- `POST /me/invoices/:id/pay` runs in a transaction with `SELECT … FOR UPDATE` on the invoice row. It requires `0 < amount ≤ available`, otherwise it returns 409.
+- Two roommates (or two browser tabs) paying at once are serialised by the lock. The second one sees the first one's reservation.
+- A reservation ends when its payment SUCCEEDS (the amount becomes `paidPaise`) or FAILS (the reconciliation job expires it after 30 min).
+- If the same tenant starts checkout again, their own older PENDING orders on that invoice are checked with Razorpay first. Any with nothing captured are marked FAILED, so an abandoned checkout doesn't lock the tenant out for 30 minutes.
+
+**Offline payments (Owner-recorded)** can be any amount:
+- `appliedPaise = min(amount, available)` goes to the invoice.
+- The remainder is a `CreditTransaction OVERPAYMENT (+)` linked to the payment.
+
+**The one online path to credit.** A capture can arrive for an order we already marked FAILED (late webhook), after someone else has paid the balance. We can't refuse money Razorpay has already captured, so the excess becomes OVERPAYMENT credit and the Owner is alerted. Preventing this completely would need Razorpay's authorise-then-capture mode (see trade-offs).
+
+**Applying credit.** `applyLeaseCredit(leaseId)` runs in the same transaction whenever credit is created **or** an invoice is issued for the lease.
+- Credit goes to the lease's oldest unpaid invoice first. If there's none, it waits for the next one issued.
+- Each application creates a `Payment(method CREDIT, amount = applied = min(credit, available))` and a `CreditTransaction APPLIED (−)`.
+- Typical case: ₹2,000 extra cash paid in October appears as "₹2,000 paid by credit" on November's invoice the moment it's issued.
+
+**Credit notes.** Because invoices are immutable, a reduction is a `CREDIT_NOTE (+)` with the invoice and a reason, followed by `applyLeaseCredit`.
+- **Example:** a move-out on 10 October is recorded after the full ₹31,000 October invoice was issued. A credit note of ₹21,000 (21 of 31 days) is created.
+- If the invoice was unpaid, the credit lands straight back on it, leaving ₹10,000 due.
+- If it was already paid, the ₹21,000 sits as credit and is refunded at settlement.
+
+**Settlement at move-out: credit and deposit are settled together, in one ledger.** Inside the `end` (move-out) transaction, in this order:
+1. **Credit note** for any billed days after `moveOutDate`.
+2. **`applyLeaseCredit`**: credit first pays the lease's unpaid invoices.
+3. **Sweep:** any remaining credit moves into the deposit ledger. That's `CreditTransaction SETTLEMENT_TRANSFER (−x)` and `DepositTransaction CREDIT_TRANSFER (+x)`, written in the same transaction, so the lease credit balance becomes 0.
+   - If the lease has no Deposit row (`depositPaise = 0`) but has credit to settle, a Deposit is created directly in `IN_SETTLEMENT`, with no invoice.
+4. **Deposit → IN_SETTLEMENT.** From here the Owner settles **one** balance (deposit + unused credit) with the existing deposit actions:
+   - `DEDUCTION` offsets damages or cleaning.
+   - `RENT_ADJUSTMENT` covers anything still unpaid.
+   - `REFUND` returns the rest, and can be split across roommates.
+   - `settle` requires the balance to be 0.
+
+The tenant sees a single statement, for example: "Deposit ₹60,000 + unused credit ₹2,000 − repainting ₹4,000 → refunded ₹58,000".
+
+- **Credit that appears later** (e.g. a late capture) while the deposit is IN_SETTLEMENT is swept in the same way, immediately.
+- **Credit that appears after the deposit is SETTLED** (rare) is refunded straight from the credit ledger (`REFUND`, `POST /leases/:id/credit/refunds`).
+- **Damages that exceed deposit + credit:** the Owner raises a `CHARGE` invoice on the ended lease for the shortfall. Deductions can't take the balance below 0 (CHECK).
+- **On renewal**, nothing is settled. Credit moves to the new lease with `TRANSFER_OUT`/`TRANSFER_IN`, as the deposit does.
+
+*Why sweep into the deposit instead of settling two balances side by side?* One balance, one set of deduction and refund actions, one statement for the tenant, and one "settled" condition. **Cost:** a Deposit row may exist for a lease that never had a deposit, and the deposit ledger now holds money that wasn't originally a deposit. The `CREDIT_TRANSFER` type keeps that visible.
+
+**Reversing an offline payment that created credit** requires that credit to still be unspent (CHECK `creditBalancePaise ≥ 0`). If it has already been applied, the API returns 409 listing the CREDIT payments to reverse first. This is deliberate: no silent cascade through someone's history.
+
+**Trade-offs**
+
+| Choice | Alternative | Why this way |
+|---|---|---|
+| Keep excess as credit | Refund every excess immediately | Matches what tenants expect ("take it off next month"). No outbound bank transfer for every small mistake. **Cost:** a second balance to settle at lease end. |
+| An explicit **ledger** (typed, reasoned, append-only rows) | "Unallocated payments": a `PaymentAllocation(payment, invoice, amount)` table, with credit derived as payments − allocations | The allocation model is the textbook accounts-receivable design and lets one payment spread across many invoices. But credit is *implicit* there, which makes it harder to audit and explain. With a ledger, every credit movement is a row with a type and reason. **Cost:** cached balance and ledger must be kept consistent (same transaction plus CHECK). |
+| Credit scoped to the **lease** | Credit scoped to the tenant (person) | With roommates, extra money pays the shared invoice. A tenant on two leases would make "next invoice" ambiguous. Who paid is still recorded on Payment. **Cost:** a roommate's personal overpayment benefits the whole lease until it's refunded. |
+| Credit application is a **Payment row** (method CREDIT) | Apply credit by changing invoice fields directly | `paidPaise = Σ appliedPaise` stays a single rule, and the invoice page lists everything that reduced the balance. **Cost:** reports must exclude internal methods from "cash collected". |
+| **Reservation** with a row lock | Razorpay authorise-then-capture: capture only if the balance still allows, otherwise release | Reservation needs no extra Razorpay calls in the webhook path and handles the common race (two roommates or tabs). **Cost:** an abandoned checkout holds its reservation until it's superseded or expires, plus the rare late-capture credit case. Authorise-then-capture would close that gap, at the price of capture API calls, authorisation expiry handling and more states. |
+| Separate `DepositTransaction` and `CreditTransaction` tables | One generic `LedgerEntry` table with an `account` column | Separate tables give simpler CHECKs, clearer enums and obvious queries. **Cost:** some duplicated service code (shared via a small helper). |
+
+### 2.8 Invoice lines
+
+Every invoice has one or more `InvoiceLine`s. `totalPaise` is their sum, fixed at issue.
+
+| Invoice | Lines |
+|---|---|
+| Full month of rent | `RENT +31,000` "Rent — October 2026" |
+| Partial month (move-in 12 Oct) | `RENT +31,000` and `PRORATION_ADJUSTMENT −11,000` "Moved in 12 Oct: 20 of 31 days billed" → total 20,000 |
+| Deposit | `DEPOSIT +60,000` "Security deposit" (or "Deposit top-up" on renewal) |
+| Supplementary charge | `OTHER` / `UTILITY` lines entered by the Owner (`CHARGE` invoice) |
+| Future: utilities | `UTILITY` lines added to the monthly RENT invoice (e.g. "Electricity: 120 units × ₹8"). Only the model exists; there's no meter-reading feature yet. |
+
+The proration adjustment is calculated as `prorated − rent`, where `prorated = round(rent × daysBilled ÷ daysInMonth)`. The total therefore equals the Rule 2 formula exactly, with no second rounding step. Showing the full rent plus a visible deduction is also easier for a tenant to check than a single odd number.
+
+---
+
+## 3. State machines
+
+Conventions for all five machines:
+- Each transition is a **named service function** (`activateLease`, `voidInvoice`, …) with its own API endpoint. There's no generic `PATCH {status}`.
+- Each function checks the current state with a conditional update, `UPDATE … WHERE id = $1 AND status = 'EXPECTED'`. If 0 rows change, someone else moved the record first, and the API returns 409 Conflict.
+- Side effects that touch the database (invoices, ledger rows, audit) run in the **same transaction**. Emails and cache invalidation run **after commit**, through BullMQ.
+
+### 3.1 Lease
+
+```mermaid
+stateDiagram-v2
+  [*] --> DRAFT: Owner creates
+  DRAFT --> ACTIVE: Owner activates
+  DRAFT --> CANCELLED: Owner cancels
+  ACTIVE --> NOTICE: notice recorded
+  NOTICE --> ACTIVE: notice withdrawn
+  ACTIVE --> ENDED: move-out / renewal activated
+  NOTICE --> ENDED: move-out / renewal activated
+  ENDED --> [*]
+  CANCELLED --> [*]
+```
+
+| From → To | Trigger | Guards | Side effects |
+|---|---|---|---|
+| — → DRAFT | Owner `POST /leases` (with roster) or `POST /leases/:id/renew` (copies the roster) | Flat and all tenants not archived. `endDate ≥ startDate`. | Audit LEASE_CREATED |
+| DRAFT → DRAFT | Owner edits terms or roster | Only in DRAFT | Audit LEASE_UPDATED |
+| DRAFT → ACTIVE | Owner `activate` | Exactly one PRIMARY. No other live lease on the flat (service check plus partial unique index). No tenant archived. | If `depositPaise > 0`: Deposit (PENDING) and a DEPOSIT invoice. If the billing period overlaps the current month: prorated RENT invoice now. Agreement PDF generated and stored. Invites sent to members without a password. **If it's a renewal**: the previous lease goes to ENDED/RENEWED (`moveOutDate = startDate − 1`). The deposit and credit balances move TRANSFER_OUT → TRANSFER_IN. Any deposit increase is billed as a top-up DEPOSIT invoice. Audit LEASE_ACTIVATED. |
+| DRAFT → CANCELLED | Owner `cancel` | Only in DRAFT | Audit LEASE_CANCELLED. No financial effects. |
+| ACTIVE → NOTICE | Owner `notice` with `moveOutDate` | `moveOutDate ≥ today`. Warn (don't block) if shorter than `noticePeriodDays`. | Billing will stop at `moveOutDate`. Audit LEASE_NOTICE_RECORDED. |
+| NOTICE → ACTIVE | Owner `withdraw-notice` | Not past `moveOutDate` | Clear `moveOutDate`. Audit. |
+| ACTIVE/NOTICE → ENDED (MOVED_OUT) | Owner `end` (move-out) | `moveOutDate` set (or given now) | If the move-out month's invoice billed days after `moveOutDate`, a **credit note** is issued for those days (§2.7). Remaining credit is applied to unpaid invoices, and the rest is swept into the deposit ledger (§2.7). Deposit → IN_SETTLEMENT (created if absent and credit > 0). The flat becomes vacant (derived). Members keep **read-only** portal access. Audit LEASE_ENDED. |
+| ACTIVE/NOTICE → ENDED (RENEWED) | System, inside the renewal's `activate` | — | As above, but the deposit and credit are transferred instead of settled. |
+
+Not automatic: passing `endDate` does nothing (the lease becomes a holdover, still billed monthly). The Owner gets a LEASE_EXPIRING email at `endDate − 30`. Passing `moveOutDate` also doesn't auto-end the lease, because move-out needs a human (keys, inspection, deposit). The Owner is reminded instead.
+
+### 3.2 Invoice
+
+```mermaid
+stateDiagram-v2
+  [*] --> ISSUED: cron / activation / manual
+  ISSUED --> PARTIALLY_PAID: payment, 0 < paid < total
+  ISSUED --> PAID: payment, paid = total
+  PARTIALLY_PAID --> PAID: payment, paid = total
+  PAID --> PARTIALLY_PAID: payment reversed/refunded
+  PAID --> ISSUED: payment reversed/refunded (paid = 0)
+  PARTIALLY_PAID --> ISSUED: payment reversed/refunded (paid = 0)
+  ISSUED --> VOID: Owner voids (paid = 0, nothing pending)
+  VOID --> [*]
+```
+
+| From → To | Trigger | Guards / notes |
+|---|---|---|
+| — → ISSUED (RENT) | Billing cron, lease activation, or Owner "generate for month". All three call the same idempotent `ensureRentInvoice(leaseId, month)`. | The unique `(leaseId, type, periodStart)` makes a duplicate a no-op. Lines and total are fixed. Number allocated from Counter. Then `applyLeaseCredit`. INVOICE_ISSUED email queued to every member. |
+| — → ISSUED (DEPOSIT / CHARGE) | Lease activation or renewal top-up / Owner `POST /invoices` | Same numbering, lines and credit application. |
+| ISSUED ↔ PARTIALLY_PAID ↔ PAID | Any change to its payments | Status is recomputed from `paidPaise` vs `totalPaise`, never set by hand. |
+| *(credit note)* | Owner `POST /invoices/:id/credit-notes {amountPaise, reason}`, or system on move-out | Not a state change: it creates credit, which `applyLeaseCredit` may apply back to this invoice. Amount ≤ `totalPaise` minus earlier credit notes on the same invoice. Audit CREDIT_NOTE_ISSUED. |
+| ISSUED → VOID | Owner `void` with reason | Only when `paidPaise = 0` and there are no PENDING payments. Otherwise, issue a credit note. Terminal. Audit INVOICE_VOIDED. |
+| *(overdue)* | Derived, not a state | `status IN (ISSUED, PARTIALLY_PAID) AND dueDate < today(IST)` |
+
+### 3.3 Payment
+
+```mermaid
+stateDiagram-v2
+  [*] --> PENDING: member starts Razorpay checkout
+  [*] --> SUCCEEDED: Owner records offline / CREDIT / DEPOSIT_ADJUSTMENT
+  PENDING --> SUCCEEDED: captured (webhook / poll / verified callback)
+  PENDING --> FAILED: expired after 30 min or superseded
+  FAILED --> SUCCEEDED: late capture arrives
+  SUCCEEDED --> REFUNDED: full Razorpay refund
+  SUCCEEDED --> REVERSED: Owner reverses offline/internal entry
+```
+
+| From → To | Trigger | Notes |
+|---|---|---|
+| — → PENDING | Lease member `POST /me/invoices/:id/pay {amountPaise}` | Under a row lock: `amount ≤ available` (§2.7). Creates a Razorpay order. Stores `razorpayOrderId` and `paidByTenantId`. The amount counts as reserved. |
+| PENDING → SUCCEEDED | `payment.captured` / `order.paid` webhook, the reconciliation poll, or the checkout success callback (signature verified) | All three call **one** idempotent function, `applyCapturedPayment(orderId, razorpayPaymentId, amount)`. In one transaction it: guards on status, sets `razorpayPaymentId` (unique), sets `appliedPaise = amount`, assigns the receipt number, increments `invoice.paidPaise`, recomputes the invoice status, writes a deposit COLLECTION if it's a DEPOSIT invoice, and audits PAYMENT_SUCCEEDED. After commit: receipt email and cache invalidation. |
+| PENDING (payment.failed webhook) | Razorpay reports a failed attempt | Only records `failureReason`. The tenant can retry on the same order, so this is **not** terminal. |
+| PENDING → FAILED | Reconciliation job (no capture after 30 min) or superseded by the same tenant's new checkout | Releases the reservation. Audit PAYMENT_FAILED. |
+| FAILED → SUCCEEDED | A capture webhook arrives after we expired the order | **Money received always wins.** `appliedPaise = min(amount, available)`. Any excess → OVERPAYMENT credit and an Owner alert. |
+| — → SUCCEEDED (offline) | Owner records CASH/UPI_DIRECT/BANK_TRANSFER with `paidAt`, `reference`, payer | `appliedPaise = min(amount, available)`. Excess → OVERPAYMENT credit, then `applyLeaseCredit`. Audit PAYMENT_RECORDED_OFFLINE. |
+| — → SUCCEEDED (internal) | `applyLeaseCredit` (CREDIT) or a deposit RENT_ADJUSTMENT (DEPOSIT_ADJUSTMENT) | `amount = applied`. No receipt number. |
+| SUCCEEDED → REFUNDED | Owner refunds a Razorpay payment in full (e.g. the wrong lease was paid) | Invoice recomputed. Deposit or credit REVERSAL row where relevant. Partial refunds aren't needed, because excess never stays on an invoice. |
+| SUCCEEDED → REVERSED | Owner `reverse` with reason | **Offline and internal payments only.** Razorpay money must be refunded. Invoice recomputed, plus a REVERSAL row in the deposit or credit ledger. Blocked (409) if the credit it created has already been spent. |
+
+### 3.4 Deposit
+
+```mermaid
+stateDiagram-v2
+  [*] --> PENDING: lease activated (depositPaise > 0)
+  [*] --> IN_SETTLEMENT: moved out, no deposit but credit > 0
+  PENDING --> HELD: balance ≥ lease.depositPaise
+  HELD --> PENDING: collection reversed (balance < required)
+  PENDING --> IN_SETTLEMENT: lease ended (moved out)
+  HELD --> IN_SETTLEMENT: lease ended (moved out)
+  HELD --> SETTLED: lease renewed (TRANSFER_OUT)
+  IN_SETTLEMENT --> SETTLED: Owner settles (balance = 0)
+  SETTLED --> [*]
+```
+
+| From → To | Trigger | Ledger rows |
+|---|---|---|
+| — → PENDING | Lease activation | none (the DEPOSIT invoice is issued) |
+| PENDING → HELD | A payment on the DEPOSIT invoice succeeds and the balance reaches the required amount | `COLLECTION +applied` per payment (partial collections allowed) |
+| HELD → PENDING | A collection payment is reversed or refunded | `REVERSAL −amount` |
+| PENDING/HELD → IN_SETTLEMENT | Lease ENDED (MOVED_OUT) | `CREDIT_TRANSFER +x` if the lease had unused credit |
+| — → IN_SETTLEMENT | Lease ENDED with no Deposit row but credit > 0 | `CREDIT_TRANSFER +x` |
+| *(within IN_SETTLEMENT)* | Owner records deductions, rent adjustments, refunds | `DEDUCTION −x` (reason required). `RENT_ADJUSTMENT −x` (also creates a DEPOSIT_ADJUSTMENT payment on the unpaid invoice). `REFUND −x` (payee member, method, UTR; may be split across roommates). The balance can never go below 0 (CHECK). |
+| IN_SETTLEMENT → SETTLED | Owner `settle` | Only when balance = 0. Terminal. Audit DEPOSIT_SETTLED. |
+| HELD → SETTLED | Renewal activation | `TRANSFER_OUT −balance` here, `TRANSFER_IN +balance` on the new lease's deposit |
+
+The outcome (fully refunded, partially refunded, forfeited) is **derived** from the ledger, not stored as a state. Lease credit has no state machine of its own. At move-out it's swept into this ledger, so `SETTLED` means both deposit and credit are fully settled.
+
+### 3.5 MaintenanceRequest
+
+```mermaid
+stateDiagram-v2
+  [*] --> OPEN: member or Owner raises
+  OPEN --> IN_PROGRESS: Owner starts
+  OPEN --> RESOLVED: Owner fixes directly
+  OPEN --> CANCELLED: member withdraws / Owner rejects
+  IN_PROGRESS --> RESOLVED: Owner resolves
+  RESOLVED --> CLOSED: member confirms / 7-day auto-close
+  RESOLVED --> OPEN: member reopens (≤ 7 days)
+  CLOSED --> [*]
+  CANCELLED --> [*]
+```
+
+| From → To | Actor | Guards / effects |
+|---|---|---|
+| — → OPEN | Any member of the flat's live lease, or the Owner (any flat or common area) | `buildingId` copied from the flat. MaintenanceEvent created. |
+| OPEN → IN_PROGRESS | Owner | Optional `vendorName`, `vendorPhone`, `scheduledFor`. Members notified. |
+| OPEN → RESOLVED | Owner | For quick fixes. Resolution note required. |
+| OPEN → CANCELLED | Member (withdraw) or Owner (reject) | Reason required when the Owner rejects. Only from OPEN, because work may have started after that. |
+| IN_PROGRESS → RESOLVED | Owner | Resolution note required. `resolvedAt` set. Members notified. |
+| RESOLVED → CLOSED | A member confirms; **or** SYSTEM cron when `resolvedAt + 7 days` has passed; **or** Owner closes an Owner-raised request | `closedAt` set. Terminal. |
+| RESOLVED → OPEN | Any member of the flat's live lease, within 7 days of `resolvedAt` | Reason required. `reopenCount++`. Owner notified. |
+
+Every transition and comment writes a MaintenanceEvent (`fromStatus`, `toStatus`, `note`, actor).
+
+---
+
+## 4. Billing, reminders and background jobs
+
+### 4.1 Rent invoice calculation (Rules 1 & 2)
+
+For lease L and calendar month M:
+```
+periodStart = max(firstDay(M), L.startDate)
+periodEnd   = min(lastDay(M), L.moveOutDate ?? lastDay(M))
+if periodStart > periodEnd → no invoice
+daysBilled  = periodEnd − periodStart + 1          (inclusive)
+daysInMonth = number of days in M                   (28–31)
+prorated    = Math.round(L.monthlyRentPaise × daysBilled ÷ daysInMonth)
+lines       = [RENT +rent] + (prorated < rent ? [PRORATION_ADJUSTMENT (prorated − rent)] : [])
+totalPaise  = prorated
+```
+- A full month gives `daysBilled = daysInMonth`, so the total is exactly the rent and there's a single line.
+- The multiplication happens before the division, so rounding happens only once.
+- `rent × 31` can exceed Int32 but is far below JS's 2^53, so the intermediate value is safe.
+- Due date: cron invoices are due on `invoiceDueDay` of M. Off-cycle invoices (activation, deposit, charge, manual) are due `issueDate + (invoiceDueDay − invoiceGenerationDay)` days, which is 4 by default.
+
+### 4.2 Jobs (BullMQ repeatable jobs, times in IST)
+
+| Job | Schedule | What it does | Idempotency |
+|---|---|---|---|
+| `billing.generate-month` | Daily 00:30 | If today ≥ `invoiceGenerationDay`, call `ensureRentInvoice` for every ACTIVE/NOTICE lease for the current month, then `applyLeaseCredit`. Running daily means a missed run on the 1st is caught up on the 2nd. | Unique `(leaseId, type, periodStart)` |
+| `reminders.send` | Daily 09:00 | For unpaid invoices with offsets Issued / D0 / D+3 / D+7: insert one NotificationLog **per lease member**, then enqueue the emails. On D+7, also send the Owner the overdue digest. | Unique `dedupeKey` (includes the recipient) |
+| `payments.reconcile` | Every 15 min | For PENDING Razorpay payments older than 10 min: fetch the order's payments from Razorpay. If captured → `applyCapturedPayment`. If older than 30 min with nothing captured → FAILED (reservation released). | Same function as the webhook |
+| `maintenance.auto-close` | Daily 02:00 | RESOLVED requests with `resolvedAt` more than 7 days ago → CLOSED (actor SYSTEM). | Conditional update on status |
+| `leases.expiry-alerts` | Daily 08:00 | Leases with `endDate` 30 days away, and NOTICE leases past `moveOutDate` → Owner email. | `dedupeKey` |
+| `email.send` | On demand (queue) | Sends through Resend with retries and backoff. Updates NotificationLog status. | NotificationLog row is already unique |
+
+### 4.3 Event-driven work (after commit)
+Payment succeeded → receipt email to the payer and analytics cache invalidation. Invoice issued → email to all members. Maintenance transition → email to the other party. Announcement published → email to tenants in scope.
+
+The analytics cache uses cache-aside keys like `analytics:summary:2026-10`, deleted on payment, invoice, credit, expense or lease events.
+
+### 4.4 Razorpay webhook handling
+1. The route is mounted with `express.raw()` **before** the global `express.json()`, because the HMAC signature is computed over the exact raw bytes.
+2. Verify `x-razorpay-signature` (HMAC-SHA256 with the webhook secret, constant-time compare). If invalid → 400.
+3. In **one transaction**: `INSERT INTO WebhookEvent (provider, eventId, …)`, then process the event (`applyCapturedPayment`, etc.) and set `processedAt`.
+   - If the insert hits the unique constraint, it's a duplicate delivery of an event already processed: return 200 and stop.
+   - If processing throws, the whole transaction rolls back, including the WebhookEvent row, and we return 500. Razorpay's retry then starts clean.
+4. Return 200 quickly. Slow follow-ups (emails, cache invalidation) are queued after commit.
+
+---
+
+## 5. REST API
+
+Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Tenant only (under `/me`, scoped by lease membership). **Any** = any logged-in user. **Public** = no auth.
+
+### Auth
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| POST | /auth/login | Public | Email + password → access token + refresh cookie |
+| POST | /auth/refresh | Public (cookie) | Rotate the refresh token, issue a new access token |
+| POST | /auth/logout | Any | Revoke the current device's refresh token |
+| POST | /auth/logout-all | Any | Revoke every refresh token for the user |
+| POST | /auth/invite/accept | Public | Token + new password → activates the tenant account |
+| POST | /auth/password/forgot | Public | Email a reset link (always 200, so it doesn't reveal which emails exist) |
+| POST | /auth/password/reset | Public | Token + new password. Revokes all sessions. |
+| GET | /auth/me | Any | Current user + role |
+| PATCH | /auth/me/password | Any | Change password (requires the current one) |
+
+### Settings
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| GET | /settings | O | Billing days, business name and address |
+| PATCH | /settings | O | Update (audited) |
+
+### Buildings, floors, flats
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| GET | /buildings | O | List (`?archived=true` to include archived) |
+| POST | /buildings | O | Create |
+| GET | /buildings/:id | O | Detail with floors, flats and occupancy |
+| PATCH | /buildings/:id | O | Update |
+| POST | /buildings/:id/archive | O | Guarded cascade archive (Rule 6) |
+| POST | /buildings/:id/unarchive | O | Unarchive (the building only) |
+| DELETE | /buildings/:id | O | Hard delete. Only works if there's no history (FK Restrict). |
+| GET | /buildings/:id/floors | O | Floors of a building |
+| POST | /buildings/:id/floors | O | Create a floor |
+| PATCH | /floors/:id | O | Update |
+| POST | /floors/:id/archive · /unarchive | O | Archive (cascades to flats) / unarchive |
+| DELETE | /floors/:id | O | Hard delete if no history |
+| GET | /flats | O | List (`?buildingId&floorId&occupancy=vacant\|occupied&archived`) |
+| POST | /floors/:id/flats | O | Create a flat |
+| GET | /flats/:id | O | Detail with current lease, lease history and requests |
+| PATCH | /flats/:id | O | Update |
+| POST | /flats/:id/archive · /unarchive | O | Archive / unarchive |
+| DELETE | /flats/:id | O | Hard delete if no history |
+
+### Tenants
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| GET | /tenants | O | List (`?search&archived`) |
+| POST | /tenants | O | Create User + Tenant (optionally send the invite) |
+| GET | /tenants/:id | O | Profile, lease memberships, payments made, documents |
+| PATCH | /tenants/:id | O | Update profile |
+| POST | /tenants/:id/invite | O | (Re)send the invite |
+| POST | /tenants/:id/disable-login · /enable-login | O | Toggle login (disabling revokes sessions) |
+| POST | /tenants/:id/archive · /unarchive | O | Guarded archive (Rule 6) |
+| GET | /me/profile | T | Own profile |
+| PATCH | /me/profile | T | Limited fields: phone, emergency contact |
+
+### Leases
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| GET | /leases | O | List (`?status&flatId&tenantId&expiringWithinDays`) — `tenantId` matches any roster member |
+| POST | /leases | O | Create a DRAFT `{flatId, primaryTenantId, coTenantIds[], …terms}` |
+| GET | /leases/:id | O | Detail with roster, invoices, deposit, credit |
+| PATCH | /leases/:id | O | Edit terms (DRAFT only) |
+| PUT | /leases/:id/tenants | O | Replace the roster `{primaryTenantId, coTenantIds[]}` (DRAFT only) |
+| POST | /leases/:id/activate | O | DRAFT → ACTIVE |
+| POST | /leases/:id/cancel | O | DRAFT → CANCELLED |
+| POST | /leases/:id/notice | O | ACTIVE → NOTICE `{moveOutDate}` |
+| POST | /leases/:id/withdraw-notice | O | NOTICE → ACTIVE |
+| POST | /leases/:id/end | O | → ENDED (move-out) |
+| POST | /leases/:id/renew | O | Create a DRAFT renewal with `previousLeaseId` (copies roster and terms) |
+| GET | /leases/:id/agreement | O | Signed URL for the agreement PDF |
+| GET | /leases/:id/credit | O | Credit balance + ledger |
+| POST | /leases/:id/credit/refunds | O | `{amountPaise, payeeTenantId, method, reference, occurredOn}` |
+| GET | /me/leases | T | Leases I'm on (current and past), with roster names |
+| GET | /me/leases/:id | T | Lease detail (member only) |
+| GET | /me/leases/:id/agreement | T | Signed URL for the agreement |
+| GET | /me/leases/:id/credit | T | Credit balance + ledger |
+
+### Invoices
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| GET | /invoices | O | List (`?status&overdue=true&month&buildingId&tenantId&type`) |
+| GET | /invoices/:id | O | Detail with lines, payments, credit notes, reminder history |
+| POST | /invoices/generate | O | `{leaseId, month}` — idempotent RENT generation |
+| POST | /invoices | O | Supplementary CHARGE invoice `{leaseId, lines[], dueDate}` |
+| POST | /invoices/:id/credit-notes | O | `{amountPaise, reason}` — reduce an issued invoice |
+| POST | /invoices/:id/void | O | `{reason}` (only if nothing paid or pending) |
+| POST | /invoices/:id/remind | O | Manual reminder to all members (max 1 per invoice per day) |
+| GET | /invoices/:id/pdf | O | Invoice PDF |
+| GET | /me/invoices | T | Invoices of my leases (`?status&leaseId`) |
+| GET | /me/invoices/:id | T | Detail (member only) |
+| GET | /me/invoices/:id/pdf | T | Invoice PDF |
+
+### Payments
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| GET | /payments | O | List (`?from&to&method&status&paidByTenantId`) |
+| POST | /invoices/:id/payments | O | Record an offline payment `{amountPaise, method, paidAt, reference, paidByTenantId}` — excess becomes credit |
+| POST | /payments/:id/reverse | O | Reverse an offline or internal entry `{reason}` |
+| POST | /payments/:id/refund | O | Full Razorpay refund `{reason}` |
+| GET | /payments/:id/receipt | O | Receipt PDF |
+| POST | /me/invoices/:id/pay | T | `{amountPaise}` (≤ available) → creates a Razorpay order, returns `orderId` and `keyId` |
+| POST | /me/payments/:id/verify | T | Checkout success callback: verify the signature, then `applyCapturedPayment` (fast UI feedback; the webhook remains the backstop) |
+| GET | /me/payments | T | Payments on my leases, with payer names (`?leaseId&mine=true`) |
+| GET | /me/payments/:id/receipt | T | Receipt PDF (member of the payment's lease) |
+| POST | /webhooks/razorpay | Public (HMAC-verified) | Razorpay events |
+
+### Deposits
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| GET | /deposits | O | List (`?status`) |
+| GET | /deposits/:id | O | Detail with ledger |
+| POST | /deposits/:id/deductions | O | `{amountPaise, reason}` (IN_SETTLEMENT) |
+| POST | /deposits/:id/rent-adjustments | O | `{invoiceId, amountPaise}` (IN_SETTLEMENT) |
+| POST | /deposits/:id/refunds | O | `{amountPaise, payeeTenantId, method, reference, occurredOn}` |
+| POST | /deposits/:id/settle | O | IN_SETTLEMENT → SETTLED (balance must be 0) |
+| GET | /me/deposits | T | Deposits of my leases with ledger (itemised deductions) |
+
+### Maintenance
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| GET | /maintenance | O | Queue (`?status&buildingId&priority`) |
+| POST | /maintenance | O | Raise (any flat or common area) |
+| GET | /maintenance/:id | O | Detail with timeline |
+| PATCH | /maintenance/:id | O | Vendor, schedule, priority, category |
+| POST | /maintenance/:id/start | O | OPEN → IN_PROGRESS |
+| POST | /maintenance/:id/resolve | O | → RESOLVED `{note}` |
+| POST | /maintenance/:id/cancel | O | OPEN → CANCELLED `{reason}` |
+| POST | /maintenance/:id/close | O | RESOLVED → CLOSED (Owner-raised requests) |
+| POST | /maintenance/:id/comments | O | Add a comment |
+| GET | /me/maintenance | T | Requests for the flats of my leases |
+| POST | /me/maintenance | T | Raise `{leaseId, …}` (must be a live lease I'm on) |
+| GET | /me/maintenance/:id | T | Detail with timeline |
+| POST | /me/maintenance/:id/cancel | T | Withdraw (OPEN only) |
+| POST | /me/maintenance/:id/confirm | T | RESOLVED → CLOSED |
+| POST | /me/maintenance/:id/reopen | T | RESOLVED → OPEN `{reason}` (≤ 7 days) |
+| POST | /me/maintenance/:id/comments | T | Add a comment |
+
+### Documents (direct-to-Cloudinary upload, so the file never passes through our server)
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| POST | /documents/upload-signature | O | Signed upload parameters (folder, timestamp, signature) |
+| POST | /documents | O | Register an uploaded file (verify the public_id exists in our folder) with **exactly one** parent ID |
+| GET | /documents | O | List (`?buildingId&flatId&tenantId&leaseId&maintenanceRequestId&expenseId&category`) |
+| GET | /documents/:id/url | O | Short-lived signed URL |
+| PATCH | /documents/:id | O | `visibleToTenant`, category |
+| POST | /documents/:id/archive | O | Archive |
+| POST | /me/documents/upload-signature | T | Signed upload params (maintenance photos only) |
+| POST | /me/maintenance/:id/attachments | T | Register a photo on a request I can see |
+| GET | /me/documents | T | My personal documents + documents of my leases, where `visibleToTenant` |
+| GET | /me/documents/:id/url | T | Signed URL (membership and visibility checked) |
+
+### Expenses
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| GET | /expenses | O | List (`?from&to&category&buildingId&includeVoided`) |
+| POST | /expenses | O | Create |
+| GET | /expenses/:id | O | Detail with receipts |
+| PATCH | /expenses/:id | O | Edit (audited) |
+| POST | /expenses/:id/void | O | `{reason}` |
+
+### Announcements
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| GET | /announcements | O | List, including drafts |
+| POST | /announcements | O | Create (draft) |
+| PATCH | /announcements/:id | O | Edit |
+| POST | /announcements/:id/publish | O | Publish and email tenants in scope |
+| POST | /announcements/:id/archive | O | Archive |
+| GET | /me/announcements | T | Published, unexpired, for buildings of my live leases plus global ones |
+
+### Analytics and reports
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| GET | /analytics/summary | O | `?month` → billed, credit notes, cash collected (real-money methods only), outstanding, occupancy %, expenses, net (cached) |
+| GET | /analytics/collections-trend | O | `?months=12` |
+| GET | /analytics/occupancy | O | Per building |
+| GET | /analytics/expenses-breakdown | O | `?from&to` by category |
+| GET | /reports/:type | O | `type ∈ monthly-collections, income, expenses, occupancy, tenants`. `?format=pdf\|xlsx&from&to` streams a download. |
+
+### Audit and notifications
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| GET | /audit-logs | O | `?entityType&entityId&action&from&to` |
+| GET | /notification-logs | O | `?userId&invoiceId` — "was the reminder sent?" |
+
+---
+
+## 6. Edge cases and open questions
+
+**Handled by the design**
+- *Two roommates or two tabs paying at once:* the row lock and reservation mean the second order sees the first one's reservation. Together they can't exceed the balance.
+- *Late capture after expiry, balance already paid:* the money is accepted, the excess becomes credit, and the Owner is alerted (§2.7).
+- *Owner records ₹25,000 cash on a ₹20,000 invoice:* ₹20,000 is applied and ₹5,000 becomes credit, which lands on the next invoice automatically.
+- *Webhook arrives before the checkout callback, or twice, or never:* all paths go through `applyCapturedPayment`, which is idempotent. If it never arrives, the reconciliation poll catches it.
+- *Server down on the 1st:* the daily billing job catches up.
+- *Move-out recorded after the full month was billed:* a credit note for the unused days. It's applied to that invoice if unpaid. Otherwise it's swept into the deposit settlement, where it can offset damages or be refunded.
+- *Damages exceed deposit + credit:* the Owner raises a CHARGE invoice on the ended lease for the shortfall.
+- *Concurrent lease activation for the same flat:* the partial unique index rejects the second one, and the API returns 409.
+- *A roommate leaves mid-term:* this is a renewal with the new roster. The deposit and credit are transferred.
+- *Two flat numbers "101" on different floors of the same building:* not prevented in the DB (uniqueness is per floor). The service warns about it.
+- *Tenant disabled while logged in:* refresh tokens are revoked immediately. The access token stays valid for at most 15 minutes.
+
+**Open (decide later, not blocking the schema)**
+1. **Onboarding existing tenants from Excel.** A backdated lease (`startDate` months ago) is billed from the current month only, and past dues would be entered as CHARGE invoices. Do we need a bulk import?
+2. **GST invoices.** Not applicable to most individual landlords. Revisit if needed. Credit notes and gapless numbering already match GST's shape.
+3. **Deposit share for a departing roommate.** On renewal the whole deposit is transferred. A partial refund to the person leaving would need a REFUND allowed while HELD.
+4. **Per-person rent split.** Currently joint liability only. A split would need per-member invoice lines or allocations.
+5. **Utility billing.** The `UTILITY` line kind exists, but meter readings and the rate setup are not designed.
+
+---
+
+## 7. Interview questions this design invites
+
+**Data modelling**
+1. Why is Lease↔Tenant an explicit `LeaseTenant` join model rather than an implicit Prisma M:N? → *the join has data (role, addedAt) and its own rules (one primary).*
+2. What is a composite primary key, and why `@@id([leaseId, tenantId])` instead of a surrogate `id`?
+3. How do you guarantee "exactly one PRIMARY per lease"? → *a partial unique index gives at most one; the service check at activation gives at least one. A CHECK can't see other rows.*
+4. Why isn't occupancy stored on Flat?
+5. Why UUIDv7 over autoincrement or UUIDv4?
+6. Why nullable FKs plus a `num_nonnulls(...) = 1` CHECK on Document, instead of `entityType + entityId`?
+7. Why does AuditLog have *no* foreign keys?
+8. Why `@db.Date` for due dates? What goes wrong with timestamps in IST vs UTC?
+9. Why `onDelete: Restrict` everywhere, and what is Prisma's default for optional relations?
+10. How would this schema change to support multiple owners (multi-tenancy)?
+
+**Money and billing**
+
+11. Why integer paise? Why not `Decimal`? When would Int32 overflow?
+12. Walk through the proration formula and its invoice lines. Why multiply before dividing? Test a 31-day month, February, and same-month move-in and move-out.
+13. Why are issued invoices immutable? How do you correct one? → *credit notes and supplementary invoices.*
+14. Why is "overdue" derived instead of stored?
+15. Why are invoice numbers allocated from a Counter row rather than a Postgres sequence?
+16. Why is a rent increase or roommate change a renewal rather than an edit?
+
+**Payments, credit and idempotency**
+
+17. How do you stop two roommates from overpaying an invoice at the same time? → *`SELECT … FOR UPDATE` plus reservations.* Why is a check without a lock not enough?
+18. Why can an online payment still create credit, and how would authorise-then-capture remove that?
+19. Credit ledger vs a PaymentAllocation table: what does each make easy or hard?
+20. Why is credit scoped to the lease and not the tenant?
+21. Why is applying credit modelled as a Payment row? What does that mean for the "cash collected" report?
+22. What makes the Razorpay webhook handler idempotent?
+23. Why is the webhook the source of truth and not the frontend callback?
+24. What happens if the webhook never arrives? Why does a FAILED payment become SUCCEEDED on a late capture?
+25. Why must the webhook route use the raw body?
+26. How do you stop a cron job from emailing the same reminder twice, now that there are several recipients per invoice?
+
+**Ledgers and auditing**
+
+27. Why ledgers instead of balance columns? How do you keep a cached balance correct? → *same transaction, a CHECK ≥ 0, and you can reconcile with `SUM`.*
+28. Why two ledger tables instead of one generic `LedgerEntry`?
+29. Why write audit rows in the same transaction instead of with a Prisma middleware?
+
+**State machines and API**
+
+30. Why action endpoints (`POST /leases/:id/activate`) instead of `PATCH {status}`?
+31. How do you prevent two concurrent requests from both transitioning the same record?
+32. Why is the deposit outcome (refunded/forfeited) not a state?
+
+**Security and infrastructure**
+
+33. How does lease-membership scoping on `/me` routes prevent IDOR? Why return 404 instead of 403?
+34. Refresh-token rotation: what is reuse detection, and why use Redis instead of a DB table?
+35. Why direct-to-Cloudinary signed uploads? How do you stop a tenant registering someone else's file?
+36. Why are invite/reset tokens stored hashed? Why scrypt (or argon2) for passwords and not SHA-256?
+37. Which constraints live in the database vs in Zod, and why do both? Which rules *can't* the database enforce here?
+38. Prisma can't express partial indexes or CHECKs. How do you add them without Prisma trying to drop them later?
