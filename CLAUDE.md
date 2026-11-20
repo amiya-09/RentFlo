@@ -41,3 +41,22 @@ Local dev: PostgreSQL and Redis run via docker-compose.
 - Never commit secrets. Use .env files and keep .env.example up to date.
 - Follow the existing folder structure; don't add new libraries without asking me.
 - After each task, tell me what to commit and suggest a commit message.
+- When writing commit messages, never add a Co-Authored-By line or any
+  attribution trailer. I commit under my own name.
+
+
+  ## Project documentation (Notion)
+Notion workspace: https://app.notion.com/p/3ca9946c2b1b808ab1f2d0ca99500990
+After every piece of work, BEFORE suggesting the commit, update Notion:
+1. Implementation Log: one row per piece (what was built, key files, commit message,
+   how it was verified). Set Status and Phase.
+2. Decision Log: one row per real decision (chosen, alternatives, why, trade-off).
+   If a decision replaces an older one, mark the old row Superseded.
+3. Problems & Solutions: one row per bug, blocker or design flaw found (symptom,
+   root cause, fix, lesson). Tick Hardest if it would make a good interview story.
+4. How It Works: update the section for the part that changed, in plain language.
+5. API Documentation: add or update every endpoint that was created or changed.
+6. Design & Strategy Patterns: add any pattern that appears for the first time.
+7. Interview Prep: add the interview questions this piece raises, with short hints.
+Then tell me in 2–3 lines what you updated. docs/ARCHITECTURE.md stays the technical
+source of truth; Notion is the narrative and interview layer.
