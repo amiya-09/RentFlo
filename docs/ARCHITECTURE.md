@@ -561,6 +561,20 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 | GET | /auth/me | Any | Current user + role |
 | PATCH | /auth/me/password | Any | Change password (requires the current one) |
 
+**Access tokens** (`src/lib/jwt.ts`, `src/middleware/requireAuth.ts`)
+- HS256 JWT signed with `JWT_ACCESS_SECRET` (32+ chars), valid 15 minutes. Claims: `sub` (user id), `role`, `iss=rentflo-api`, `aud=rentflo-app`, `iat`, `exp`.
+- Verification pins the algorithm to HS256, checks issuer and audience, then re-parses the claims with Zod. It needs no Redis or DB lookup.
+- Sent as `Authorization: Bearer <token>`. `requireAuth` puts `{ userId, role }` on `req.auth`; `requireRole('OWNER')` runs after it; handlers read the caller with `getAuth(req)`.
+- **Frontend: the access token lives in memory only** (a module variable or React state), never in localStorage, sessionStorage or a cookie. Any injected script can read web storage, while a memory variable disappears with the page. On page load the app calls `POST /auth/refresh`, which uses the httpOnly refresh cookie to get a new access token. The cost is one refresh call per page load.
+
+**Error codes** (`error.code` in the JSON body, from `AppError`)
+| Code | Status | Frontend should |
+|---|---|---|
+| `UNAUTHENTICATED` | 401 | Send the user to login (no token sent) |
+| `TOKEN_EXPIRED` | 401 | Call `/auth/refresh`, then retry the request once |
+| `INVALID_TOKEN` | 401 | Send the user to login |
+| `FORBIDDEN` | 403 | Show "no access"; don't retry |
+
 ### Settings
 | Method | Path | Who | Purpose |
 |---|---|---|---|

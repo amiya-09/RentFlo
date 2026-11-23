@@ -12,7 +12,8 @@ export const notFoundHandler: RequestHandler = (req, res) => {
 export const errorHandler: ErrorRequestHandler = (err: unknown, _req, res, _next) => {
   // `err` is `unknown`: anything can be thrown in JS, so we narrow it with instanceof.
   if (err instanceof AppError) {
-    res.status(err.statusCode).json({ error: { message: err.message } });
+    // When `code` is undefined, JSON.stringify leaves the key out of the response.
+    res.status(err.statusCode).json({ error: { message: err.message, code: err.code } });
     return;
   }
 

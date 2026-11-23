@@ -18,6 +18,9 @@ const envSchema = z.object({
         .filter(Boolean),
     )
     .pipe(z.array(z.url()).min(1)),
+  // HS256 signing key for access tokens. 32+ chars so the key has at least 256 bits,
+  // matching the hash size; a short key would make the signature easier to brute-force.
+  JWT_ACCESS_SECRET: z.string().min(32, 'JWT_ACCESS_SECRET must be at least 32 characters'),
 });
 
 // The type of the validated config, derived from the schema so the two never drift.
