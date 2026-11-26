@@ -27,7 +27,7 @@ Contents
 | Immutability | Issued invoices, invoice lines and ledger rows are never updated | Corrections are new rows: credit notes, reversals and supplementary invoices. This is how accounting systems keep an honest history. |
 | Who did it | No `createdById`/`archivedById` columns | With a single Owner, the actor is implied. The AuditLog records actor, before and after for the actions that matter. |
 | Derived vs stored | Occupancy and "overdue" are **derived**. `Invoice.paidPaise`, `Deposit.balancePaise` and `Lease.creditBalancePaise` are **cached sums**, updated in the same transaction as the rows they summarise. | Derive what is cheap to compute and could go stale. Cache sums that are read on every list page. CHECK constraints stop a cached sum going negative. |
-| Auth | One `User` table (role OWNER/TENANT). Access JWT (15 min) in memory. Refresh token in an httpOnly cookie, stored in Redis with rotation. | One login flow for both roles. `logout-all` deletes the user's Redis token set. |
+| Auth | One `User` table (role OWNER/TENANT). Access JWT (15 min) in memory. Refresh token in an httpOnly cookie, stored in Redis with rotation. | One login flow for both roles. `logout-all` revokes every session family listed in the user's Redis set (§5 Sessions). |
 | Routing | Owner routes: `/api/v1/<module>` behind `requireRole('OWNER')`. Tenant routes: `/api/v1/me/...` behind `requireRole('TENANT')`, scoped by **lease membership** (§2.6). | Tenant routes never accept a tenantId from the client, which makes IDOR (reading another tenant's data by changing an ID) structurally impossible. |
 
 ---
@@ -574,6 +574,28 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 | `TOKEN_EXPIRED` | 401 | Call `/auth/refresh`, then retry the request once |
 | `INVALID_TOKEN` | 401 | Send the user to login |
 | `FORBIDDEN` | 403 | Show "no access"; don't retry |
+
+**Sessions (refresh tokens)** (`src/modules/auth/session.store.ts`)
+- A *family* is one login on one device. The refresh token is 32 random bytes (base64url); Redis stores only its SHA-256. Each refresh replaces the token but keeps the family.
+- Keys, all with a 30-day sliding TTL:
+
+| Key | Type | Holds |
+|---|---|---|
+| `auth:rt:<sha256>` | hash | `familyId`, `userId`, `usedAt` (ms, set when rotated) |
+| `auth:fam:<familyId>` | hash | `userId`, `createdAt`. Exists = session alive |
+| `auth:user:<userId>:fams` | set | the user's family ids, for logout-all |
+
+- `createSession(userId)` writes all three keys and their TTLs in one `MULTI` (whose per-command errors are checked: MULTI does not roll back).
+- `rotateSession(token, now?)` is one Lua script, so it is atomic. Results: `INVALID` (unknown token), `REVOKED` (family gone), `RACE` (token already used ≤ 10 s ago: parallel refresh, nothing revoked), `REUSE` (used > 10 s ago: family revoked, likely theft), `OK` (old token marked used, new record written, TTL of the family **and the user set** reset to 30 days). The set gets the same TTL because every family expires at most 30 days after its last refresh, so the set always outlives them.
+- `revokeSession(token)` deletes the family and removes it from the set; old token records just expire, since rotation checks the family first. `revokeAllSessions(userId)` reads the set, then in one `MULTI` deletes those families and `SREM`s exactly those ids (deleting the whole set could orphan a family created by a login in between).
+- No role in Redis: the refresh endpoint reloads the user from Postgres, so a disabled account or role change applies within one access-token lifetime.
+- Piece 5 maps results to HTTP: `RACE` → 409 `REFRESH_CONFLICT`; `INVALID`/`REVOKED`/`REUSE` → 401 `SESSION_EXPIRED`.
+- Limits: `now` comes from the API server's clock (lets tests step past the grace window; multiple servers would need synced clocks). The script builds key names from the token record, which Redis Cluster forbids; fine for one Redis instance.
+
+**Testing** (`vitest.config.ts`, `src/test/`)
+- Tests use `TEST_DATABASE_URL` (database name must end in `_test`) and `TEST_REDIS_URL` (must be db 1); `src/test/guard.ts` enforces both and the config fails fast if they are wrong.
+- `globalSetup` runs `prisma migrate reset --force` once per run, passing the test URL **explicitly** as the child's `DATABASE_URL` and re-checking that exact value just before. `prisma.config.ts` loads `.env` (dev URL) but dotenv never overrides an already-set variable.
+- Each test starts with `FLUSHDB` on db 1 (checked against the live connection's db). Files run serially because they share one database and Redis. Docker must be running for every test run.
 
 ### Settings
 | Method | Path | Who | Purpose |
