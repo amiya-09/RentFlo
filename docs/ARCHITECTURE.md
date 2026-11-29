@@ -574,6 +574,34 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 | `TOKEN_EXPIRED` | 401 | Call `/auth/refresh`, then retry the request once |
 | `INVALID_TOKEN` | 401 | Send the user to login |
 | `FORBIDDEN` | 403 | Show "no access"; don't retry |
+| `INVALID_CREDENTIALS` | 401 | Show "incorrect email or password" (never says which) |
+| `LOGIN_DISABLED` | 403 | Show "account disabled, contact the owner" |
+| `UNTRUSTED_ORIGIN` | 403 | Nothing for the user to fix: a bug or a cross-site attack |
+
+Client mistakes caught by `express.json()` (malformed JSON, body too large) keep their 4xx status and message, with no code; Zod failures are 400 `Validation failed` with `details`.
+
+**Routing**
+- `app.ts` mounts every API router under `/api/v1` (auth at `/api/v1/auth`); `/health` stays at the root for load balancers.
+- Dev: the Vite proxy forwards `/api` and `/health` to `localhost:4000` **without rewriting the path**, so the browser and Express see the same URL and the cookie Path below matches both. `VITE_API_BASE_URL` is the API's *origin* (empty in dev = same origin through the proxy; `https://api.…` in production).
+
+**Login and `/me`** (`src/modules/auth/auth.service.ts`)
+- `POST /auth/login` body: `email` (trimmed, lowercased, must be an email), `password` (1–128 chars; the 12-char minimum applies when setting a password, not checking one).
+- Unknown email, a user with no password yet (invited tenant) and a wrong password all return the same 401 `INVALID_CREDENTIALS`, and **each runs exactly one scrypt check**: the first two verify against a dummy hash made at startup with `hashPassword()`, so it always has the current cost settings. Response time doesn't reveal which emails exist.
+- `loginEnabled = false` is checked only **after** a correct password → 403 `LOGIN_DISABLED`. Only someone who knows the password learns the account is disabled.
+- On success: `createSession` (Redis first, so a Redis outage fails before any Postgres write) → `lastLoginAt` → sign the access token → set the cookie → 200 `{ accessToken, expiresIn: 900, user: { id, email, name, role } }`. `Cache-Control: no-store`.
+- `GET /auth/me` reloads the user from Postgres; a missing or disabled user gets 401 `UNAUTHENTICATED`, so disabling takes effect on the next `/me`, not after 15 minutes.
+- Not rate-limited yet (piece 4).
+
+**Refresh cookie** (`src/modules/auth/refreshCookie.ts`)
+- `rf_rt`, `HttpOnly`, `SameSite=Strict`, `Path=/api/v1/auth`, `Max-Age` 30 days (= `SESSION_TTL_SECONDS`), `Secure` in production only (dev is plain http://localhost).
+- `clearRefreshCookie` uses the same name and options: browsers delete a cookie only when name, path and domain match.
+- Reading it (piece 5) uses `cookie-parser`.
+
+**Origin check** (`src/middleware/requireTrustedOrigin.ts`)
+- Router-level on `/api/v1/auth`, so every state-changing auth route gets it. Skips GET, HEAD and OPTIONS.
+- An `Origin` header that is present and not in `CORS_ORIGIN` (including `null`) → 403 `UNTRUSTED_ORIGIN`. A missing `Origin` is allowed: browsers always send it on cross-site POSTs (the CSRF case); curl and servers don't.
+- A second layer on top of `SameSite=Strict`. It also blocks **login CSRF** (a hostile page logging your browser into the attacker's account), which SameSite doesn't cover because login needs no cookie.
+- `cors()` has `credentials: true` so a cross-origin production frontend can send and receive the cookie.
 
 **Sessions (refresh tokens)** (`src/modules/auth/session.store.ts`)
 - A *family* is one login on one device. The refresh token is 32 random bytes (base64url); Redis stores only its SHA-256. Each refresh replaces the token but keeps the family.
@@ -595,7 +623,7 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 **Testing** (`vitest.config.ts`, `src/test/`)
 - Tests use `TEST_DATABASE_URL` (database name must end in `_test`) and `TEST_REDIS_URL` (must be db 1); `src/test/guard.ts` enforces both and the config fails fast if they are wrong.
 - `globalSetup` runs `prisma migrate reset --force` once per run, passing the test URL **explicitly** as the child's `DATABASE_URL` and re-checking that exact value just before. `prisma.config.ts` loads `.env` (dev URL) but dotenv never overrides an already-set variable.
-- Each test starts with `FLUSHDB` on db 1 (checked against the live connection's db). Files run serially because they share one database and Redis. Docker must be running for every test run.
+- Each test starts with `FLUSHDB` on db 1 (checked against the live connection's db) and a `TRUNCATE` of every table in `public` except `_prisma_migrations` (after checking `current_database()` ends in `_test`). Tables are read from `pg_tables`, so new models are emptied without editing a list. Files run serially because they share one database and Redis. Docker must be running for every test run.
 
 ### Settings
 | Method | Path | Who | Purpose |
@@ -784,6 +812,9 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 - *A roommate leaves mid-term:* this is a renewal with the new roster. The deposit and credit are transferred.
 - *Two flat numbers "101" on different floors of the same building:* not prevented in the DB (uniqueness is per floor). The service warns about it.
 - *Tenant disabled while logged in:* refresh tokens are revoked immediately. The access token stays valid for at most 15 minutes.
+
+**To build (piece 5)**
+- *Logging in again on the same browser:* if the login request already carries an `rf_rt` cookie, revoke that session before creating the new one. Otherwise the old family is unreachable (its cookie is overwritten) but stays alive in Redis for up to 30 days, and still counts in the user's set.
 
 **Open (decide later, not blocking the schema)**
 1. **Onboarding existing tenants from Excel.** A backdated lease (`startDate` months ago) is billed from the current month only, and past dues would be entered as CHARGE invoices. Do we need a bulk import?

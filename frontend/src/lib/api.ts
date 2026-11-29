@@ -1,4 +1,7 @@
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api'
+// The API's origin, e.g. "https://api.example.com". Empty in development: requests go
+// to the Vite dev server's own origin and its proxy forwards them (vite.config.ts).
+// Versioned routes live under `${API_BASE_URL}/api/v1`; health is at `${API_BASE_URL}/health`.
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? ''
 
 export type ServiceStatus = 'up' | 'down'
 

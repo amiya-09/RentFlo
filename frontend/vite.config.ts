@@ -11,12 +11,13 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // Forward API calls to the backend with the path unchanged, so the browser and
+    // Express see the same URL. That matters for the refresh cookie: its Path is
+    // /api/v1/auth, which only matches if no prefix is stripped on the way.
+    // Same-origin for the browser, so no CORS in local development.
     proxy: {
-      // Browser calls /api/health -> Vite forwards to the backend's /health.
-      '/api': {
-        target: 'http://localhost:4000',
-        rewrite: (p) => p.replace(/^\/api/, ''),
-      },
+      '/api': 'http://localhost:4000',
+      '/health': 'http://localhost:4000',
     },
   },
 })

@@ -1,15 +1,24 @@
 import cors from 'cors';
-import express from 'express';
+import express, { Router } from 'express';
 import { env } from './config/env.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { authRouter } from './modules/auth/auth.routes.js';
 import { healthRouter } from './modules/health/health.routes.js';
 
 export const app = express();
 
-app.use(cors({ origin: env.CORS_ORIGIN }));
+// credentials: true lets a frontend on another origin (in production) send and receive
+// the refresh cookie. In dev the Vite proxy makes everything same-origin anyway.
+app.use(cors({ origin: env.CORS_ORIGIN, credentials: true }));
 app.use(express.json());
 
+// Health stays outside the versioned API: load balancers and uptime checks use it.
 app.use('/health', healthRouter);
+
+// Every API route lives under /api/v1 (ARCHITECTURE.md §5).
+const apiV1 = Router();
+apiV1.use('/auth', authRouter); // also the refresh cookie's Path: see refreshCookie.ts
+app.use('/api/v1', apiV1);
 
 // Order matters: these must come after all routes.
 app.use(notFoundHandler);
