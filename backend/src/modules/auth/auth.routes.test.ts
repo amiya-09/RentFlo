@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Role } from '../../../generated/prisma/enums.js';
@@ -7,6 +7,7 @@ import { signAccessToken, verifyAccessToken } from '../../lib/jwt.js';
 import { hashPassword, verifyPassword } from '../../lib/password.js';
 import { prisma } from '../../lib/prisma.js';
 import { redis } from '../../lib/redis.js';
+import { LOGIN_EMAIL_LIMIT, LOGIN_IP_LIMIT, LOGIN_WINDOW_SECONDS } from './loginRateLimit.js';
 import { sessionStore } from './session.store.js';
 
 // A partial mock: the real password module, except verifyPassword is wrapped in vi.fn,
@@ -61,6 +62,15 @@ function getRefreshCookie(res: request.Response): { value: string; attributes: s
 function scryptCost(hash: string | null | undefined): string {
   return (hash ?? '').split('$').slice(0, 4).join('$');
 }
+
+// Session keys only. Login attempts also leave rate-limit counters (auth:rl:...),
+// which a failed login is supposed to create.
+async function sessionKeys(): Promise<string[]> {
+  const keys = await redis.keys('auth:*');
+  return keys.filter((key) => !key.startsWith('auth:rl:'));
+}
+
+const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 
 beforeEach(() => {
   verifyPasswordSpy.mockClear(); // forget calls, keep the real implementation
@@ -159,7 +169,7 @@ describe('POST /api/v1/auth/login', () => {
     expect(dummyForUnknown).not.toBe(realHash);
     expect(scryptCost(dummyForUnknown)).toBe(scryptCost(active.passwordHash));
 
-    expect(await redis.keys('auth:*')).toEqual([]); // no session for anyone
+    expect(await sessionKeys()).toEqual([]); // no session for anyone
   });
 
   it('says an account is disabled (403) only after a correct password', async () => {
@@ -175,7 +185,7 @@ describe('POST /api/v1/auth/login', () => {
     expect(wrong.status).toBe(401);
     expect(wrong.body.error.code).toBe('INVALID_CREDENTIALS');
 
-    expect(await redis.keys('auth:*')).toEqual([]);
+    expect(await sessionKeys()).toEqual([]);
     const after = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
     expect(after.lastLoginAt).toBeNull();
   });
@@ -209,7 +219,7 @@ describe('Origin check on /api/v1/auth', () => {
     expect(res.status).toBe(403);
     expect(res.body.error.code).toBe('UNTRUSTED_ORIGIN');
     expect(verifyPasswordSpy).not.toHaveBeenCalled();
-    expect(await redis.keys('auth:*')).toEqual([]);
+    expect(await sessionKeys()).toEqual([]);
   });
 
   it('blocks Origin: null (sandboxed iframes, some redirects)', async () => {
@@ -286,5 +296,126 @@ describe('routing', () => {
   it('no longer serves the unversioned /auth path', async () => {
     const res = await request(app).post('/auth/login').send({});
     expect(res.status).toBe(404);
+  });
+});
+
+describe('login rate limiting', () => {
+  const WRONG = 'not the password';
+
+  function expectRateLimited(res: request.Response): void {
+    expect(res.status).toBe(429);
+    expect(res.body.error.code).toBe('RATE_LIMITED');
+    expect(res.get('Cache-Control')).toBe('no-store');
+    const retryAfter = Number(res.get('Retry-After'));
+    expect(retryAfter).toBeGreaterThan(0);
+    expect(retryAfter).toBeLessThanOrEqual(LOGIN_WINDOW_SECONDS);
+  }
+
+  it('blocks an IP after 20 attempts, before the body is even validated', async () => {
+    const user = await createUser();
+    // Invalid bodies are cheap (no scrypt) and still count: the IP limit runs before Zod.
+    for (let i = 0; i < LOGIN_IP_LIMIT; i++) {
+      expect((await postLogin({})).status).toBe(400);
+    }
+
+    const res = await postLogin({ email: user.email, password: PASSWORD }); // the right password
+    expectRateLimited(res);
+    expect(verifyPasswordSpy).not.toHaveBeenCalled();
+  });
+
+  it('never resets the IP counter on a successful login', async () => {
+    const user = await createUser();
+    expect((await postLogin({ email: user.email, password: PASSWORD })).status).toBe(200);
+    for (let i = 1; i < LOGIN_IP_LIMIT; i++) await postLogin({});
+
+    expectRateLimited(await postLogin({ email: user.email, password: PASSWORD }));
+  });
+
+  it('locks an email after 10 attempts, even if the 11th has the right password', async () => {
+    const user = await createUser();
+    for (let i = 0; i < LOGIN_EMAIL_LIMIT; i++) {
+      expect((await postLogin({ email: user.email, password: WRONG })).status).toBe(401);
+    }
+
+    const res = await postLogin({ email: user.email, password: PASSWORD });
+    expectRateLimited(res);
+    expect(res.get('Set-Cookie')).toBeUndefined();
+    expect(await sessionKeys()).toEqual([]);
+  });
+
+  it('counts every spelling of an email on one hashed key', async () => {
+    await createUser({ email: 'owner@example.com', role: 'OWNER' });
+    await postLogin({ email: '  Owner@Example.COM ', password: WRONG });
+    await postLogin({ email: 'owner@example.com', password: WRONG });
+
+    const keys = await redis.keys('auth:rl:login:email:*');
+    expect(keys).toEqual([`auth:rl:login:email:${sha256('owner@example.com')}`]);
+    expect(await redis.get(keys[0] ?? '')).toBe('2');
+    // The plaintext email appears in no key.
+    expect((await redis.keys('*')).join(' ')).not.toContain('owner@example.com');
+  });
+
+  it('counts unknown emails exactly like real ones', async () => {
+    // Unknown email: 10 real attempts, then the 11th.
+    for (let i = 0; i < LOGIN_EMAIL_LIMIT; i++) {
+      expect((await postLogin({ email: 'nobody@example.com', password: WRONG })).status).toBe(401);
+    }
+    const unknown = await postLogin({ email: 'nobody@example.com', password: WRONG });
+
+    // Real email already at the limit (set directly, to stay under the per-IP limit).
+    const user = await createUser();
+    await redis.set(`auth:rl:login:email:${sha256(user.email)}`, LOGIN_EMAIL_LIMIT, 'EX', 900);
+    const real = await postLogin({ email: user.email, password: WRONG });
+
+    expectRateLimited(unknown);
+    expectRateLimited(real);
+    expect(unknown.body).toEqual(real.body);
+  });
+
+  it("clears the email's count after a successful login", async () => {
+    const user = await createUser();
+    for (let i = 0; i < LOGIN_EMAIL_LIMIT - 1; i++) {
+      await postLogin({ email: user.email, password: WRONG });
+    }
+    expect((await postLogin({ email: user.email, password: PASSWORD })).status).toBe(200);
+
+    expect(await redis.exists(`auth:rl:login:email:${sha256(user.email)}`)).toBe(0);
+    expect((await postLogin({ email: user.email, password: WRONG })).status).toBe(401);
+  });
+
+  // A check-then-increment limiter fails this: parallel requests all read a count below
+  // the limit before any of them adds one (rateLimiter.test.ts races the limiter directly).
+  it('lets exactly 10 of 15 simultaneous attempts reach the password check', async () => {
+    const user = await createUser();
+    const responses = await Promise.all(
+      Array.from({ length: 15 }, () => postLogin({ email: user.email, password: WRONG })),
+    );
+
+    const statuses = responses.map((r) => r.status).sort();
+    expect(statuses).toEqual([...Array(10).fill(401), ...Array(5).fill(429)]);
+    expect(verifyPasswordSpy).toHaveBeenCalledTimes(LOGIN_EMAIL_LIMIT);
+  });
+
+  it('ignores X-Forwarded-For when no proxy is trusted (TRUST_PROXY=0)', async () => {
+    // A client inventing a new "IP" per request must still hit the limit.
+    for (let i = 0; i < LOGIN_IP_LIMIT; i++) {
+      await postLogin({}).set('X-Forwarded-For', `198.51.100.${i}`);
+    }
+    expectRateLimited(await postLogin({}).set('X-Forwarded-For', '198.51.100.99'));
+  });
+
+  it('uses the address the trusted proxy reports when TRUST_PROXY=1', async () => {
+    app.set('trust proxy', 1);
+    try {
+      for (let i = 0; i < LOGIN_IP_LIMIT; i++) {
+        await postLogin({}).set('X-Forwarded-For', '203.0.113.1');
+      }
+      // A different client behind the same proxy has its own counter...
+      expect((await postLogin({}).set('X-Forwarded-For', '203.0.113.2')).status).toBe(400);
+      // ...while the first one is blocked.
+      expectRateLimited(await postLogin({}).set('X-Forwarded-For', '203.0.113.1'));
+    } finally {
+      app.set('trust proxy', 0); // TRUST_PROXY's default; test files run one at a time
+    }
   });
 });

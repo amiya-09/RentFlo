@@ -5,6 +5,7 @@ import { signAccessToken } from '../../lib/jwt.js';
 import { hashPassword, verifyPassword } from '../../lib/password.js';
 import { prisma } from '../../lib/prisma.js';
 import type { LoginBody } from './auth.schemas.js';
+import { checkLoginEmailLimit, resetLoginEmailLimit } from './loginRateLimit.js';
 import { sessionStore } from './session.store.js';
 
 // Pick<Type, Keys> is a utility type: a new object type with only the listed fields of
@@ -37,6 +38,11 @@ function toPublicUser(user: PublicUser): PublicUser {
 }
 
 export async function login({ email, password }: LoginBody): Promise<LoginResult> {
+  // First, before any lookup or password work: 429 once this email has had 10 attempts
+  // in the window, even if this one has the right password. Otherwise the limit would
+  // stop nothing (an attacker keeps guessing until one is right).
+  await checkLoginEmailLimit(email);
+
   const user = await prisma.user.findUnique({
     where: { email },
     select: { id: true, email: true, name: true, role: true, passwordHash: true, loginEnabled: true },
@@ -60,6 +66,8 @@ export async function login({ email, password }: LoginBody): Promise<LoginResult
 
   // Redis first: if it's down, login fails before anything is written to Postgres.
   const { token: refreshToken } = await sessionStore.createSession(user.id);
+  // A real login clears this email's failed attempts. The IP counter is never reset.
+  await resetLoginEmailLimit(email);
   await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
   const accessToken = await signAccessToken({ userId: user.id, role: user.role });
 

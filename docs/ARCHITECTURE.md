@@ -577,6 +577,7 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 | `INVALID_CREDENTIALS` | 401 | Show "incorrect email or password" (never says which) |
 | `LOGIN_DISABLED` | 403 | Show "account disabled, contact the owner" |
 | `UNTRUSTED_ORIGIN` | 403 | Nothing for the user to fix: a bug or a cross-site attack |
+| `RATE_LIMITED` | 429 | Show "too many attempts"; wait `Retry-After` seconds before retrying |
 
 Client mistakes caught by `express.json()` (malformed JSON, body too large) keep their 4xx status and message, with no code; Zod failures are 400 `Validation failed` with `details`.
 
@@ -590,7 +591,21 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - `loginEnabled = false` is checked only **after** a correct password → 403 `LOGIN_DISABLED`. Only someone who knows the password learns the account is disabled.
 - On success: `createSession` (Redis first, so a Redis outage fails before any Postgres write) → `lastLoginAt` → sign the access token → set the cookie → 200 `{ accessToken, expiresIn: 900, user: { id, email, name, role } }`. `Cache-Control: no-store`.
 - `GET /auth/me` reloads the user from Postgres; a missing or disabled user gets 401 `UNAUTHENTICATED`, so disabling takes effect on the next `/me`, not after 15 minutes.
-- Not rate-limited yet (piece 4).
+- Rate-limited per IP and per email (below).
+
+**Rate limiting** (`src/lib/rateLimiter.ts`, `src/modules/auth/loginRateLimit.ts`)
+- `createFixedWindowLimiter(client, { prefix, limit, windowSeconds })` → `{ hit(key), reset(key) }`. One `MULTI { INCR; EXPIRE key window NX; TTL }`: the `INCR` result is the decision (so parallel requests can't all read a count under the limit), `EXPIRE … NX` (Redis ≥ 7.0) starts the window at the first hit and never extends it, `TTL` gives `Retry-After`. Per-command results are checked (MULTI doesn't roll back).
+- Login order: `requireTrustedOrigin` → **per-IP** limit (route middleware, before Zod) → Zod → **per-email** limit (first line of `login()`) → user lookup and password check.
+
+| Limit | Key | Window | Reset |
+|---|---|---|---|
+| 20 attempts per IP | `auth:rl:login:ip:<ip>` (`::ffff:` IPv4-mapped addresses normalised) | 15 min fixed | Never early: otherwise one valid account could clear the counter |
+| 10 attempts per email | `auth:rl:login:email:<sha256(normalised email)>` | 15 min fixed | On a successful login (correct password, enabled account), after the session is created |
+
+- Every attempt counts, including malformed bodies (IP) and unknown emails (email), so a 429 reveals nothing about which accounts exist. Both limits return the same 429 body; `errorHandler` adds `Retry-After` and `Cache-Control: no-store` for `RateLimitedError`.
+- The 11th attempt on an email is refused **even with the right password**; otherwise the limit would stop nothing.
+- Client IP is `req.ip`, governed by `TRUST_PROXY` (an integer number of reverse-proxy hops, default 0, passed to `app.set('trust proxy', n)`). Never `true`: that trusts the leftmost `X-Forwarded-For` entry, which the client writes, so each request could claim a new IP.
+- Redis down → `hit()` throws → 500 (fail closed; login needs Redis anyway).
 
 **Refresh cookie** (`src/modules/auth/refreshCookie.ts`)
 - `rf_rt`, `HttpOnly`, `SameSite=Strict`, `Path=/api/v1/auth`, `Max-Age` 30 days (= `SESSION_TTL_SECONDS`), `Secure` in production only (dev is plain http://localhost).
@@ -812,6 +827,12 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - *A roommate leaves mid-term:* this is a renewal with the new roster. The deposit and credit are transferred.
 - *Two flat numbers "101" on different floors of the same building:* not prevented in the DB (uniqueness is per floor). The service warns about it.
 - *Tenant disabled while logged in:* refresh tokens are revoked immediately. The access token stays valid for at most 15 minutes.
+
+**Known risks and limitations (accepted)**
+- *Owner lockout by email limit:* anyone who knows the Owner's (or a tenant's) email can send 10 bad attempts and block that login for 15 minutes, repeatedly. Counting per (email, IP) would stop this but let a botnet guess one account from thousands of IPs. Accepted because the lockout is short and self-clearing. Options later: CAPTCHA after N failures, or a "known device" cookie that skips the email limit.
+- *IPv6 counted per address, not per /64:* one home connection usually controls a whole /64 (2⁶⁴ addresses), so an IPv6 attacker can rotate addresses to dodge the per-IP limit. The per-email limit still applies. Fix if needed: bucket IPv6 keys by their /64 prefix.
+- *Shared IPs:* tenants behind one carrier-grade NAT or hostel IP share the 20-per-15-minutes IP budget. Fine at this app's scale.
+- *Fixed-window burst:* up to 2× the limit can land around a window boundary (end of one window + start of the next). Acceptable for login.
 
 **To build (piece 5)**
 - *Logging in again on the same browser:* if the login request already carries an `rf_rt` cookie, revoke that session before creating the new one. Otherwise the old family is unreachable (its cookie is overwritten) but stays alive in Redis for up to 30 days, and still counts in the user's set.

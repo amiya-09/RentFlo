@@ -7,6 +7,9 @@ import { healthRouter } from './modules/health/health.routes.js';
 
 export const app = express();
 
+// Which X-Forwarded-For entry counts as the client's IP (req.ip). See TRUST_PROXY in env.ts.
+app.set('trust proxy', env.TRUST_PROXY);
+
 // credentials: true lets a frontend on another origin (in production) send and receive
 // the refresh cookie. In dev the Vite proxy makes everything same-origin anyway.
 app.use(cors({ origin: env.CORS_ORIGIN, credentials: true }));

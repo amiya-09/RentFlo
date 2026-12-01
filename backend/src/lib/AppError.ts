@@ -8,7 +8,8 @@ export type ErrorCode =
   | 'FORBIDDEN' // logged in, but this role may not do this
   | 'INVALID_CREDENTIALS' // wrong email or password (deliberately doesn't say which)
   | 'LOGIN_DISABLED' // right password, but the Owner has disabled this account
-  | 'UNTRUSTED_ORIGIN'; // state-changing request from a site not in CORS_ORIGIN
+  | 'UNTRUSTED_ORIGIN' // state-changing request from a site not in CORS_ORIGIN
+  | 'RATE_LIMITED'; // too many attempts → wait Retry-After seconds
 
 // An error we throw on purpose, carrying the HTTP status to reply with.
 export class AppError extends Error {
@@ -19,5 +20,19 @@ export class AppError extends Error {
   ) {
     super(message);
     this.name = 'AppError';
+  }
+}
+
+// A subclass: a RateLimitedError *is* an AppError (same status/message/code handling),
+// plus one extra field. `super(...)` runs AppError's constructor first. In errorHandler,
+// `err instanceof RateLimitedError` narrows `err` to this class, so TypeScript knows
+// `retryAfterSeconds` exists and the handler can send it as the Retry-After header.
+export class RateLimitedError extends AppError {
+  constructor(
+    public readonly retryAfterSeconds: number,
+    message = 'Too many attempts. Please try again later.',
+  ) {
+    super(429, message, 'RATE_LIMITED');
+    this.name = 'RateLimitedError';
   }
 }
