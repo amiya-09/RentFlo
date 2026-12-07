@@ -13,5 +13,3 @@ export const createTenantBodySchema = z.object({
 // `sendInvite` is `boolean` here, never undefined, so the service needn't handle a missing
 // value. The input type (z.input) would have `sendInvite?: boolean`.
 export type CreateTenantBody = z.infer<typeof createTenantBodySchema>;
-
-export const tenantIdParamsSchema = z.object({ id: z.uuid() });

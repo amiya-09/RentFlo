@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { notFound } from './AppError.js';
 
 // Shared field rules, so login and tenant creation normalise emails the same way.
 
@@ -23,3 +24,17 @@ export const indianMobileSchema = z
     z.string().regex(/^(?:\+91|91|0)?[6-9]\d{9}$/, 'Enter a 10-digit Indian mobile number'),
   )
   .transform((digits) => `+91${digits.slice(-10)}`);
+
+// Route params for /:id routes. Every id is a UUID (ARCHITECTURE §1).
+export const idParamsSchema = z.object({ id: z.uuid() });
+
+// The `:id` from req.params, or a 404 naming the entity. A malformed id can't match any
+// row, so it's a 404 like an unknown one, and it never reaches Postgres, where a `::uuid`
+// cast would fail with a 500.
+export function parseIdParam(params: unknown, what: string): string {
+  const parsed = idParamsSchema.safeParse(params);
+  if (!parsed.success) {
+    throw notFound(what);
+  }
+  return parsed.data.id;
+}

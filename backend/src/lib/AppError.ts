@@ -30,6 +30,12 @@ export class AppError extends Error {
   }
 }
 
+// 404 for a record that doesn't exist (or a malformed id, which can't match one).
+// `what` is the entity's display name: notFound('Tenant') → "Tenant not found".
+export function notFound(what: string): AppError {
+  return new AppError(404, `${what} not found`, 'NOT_FOUND');
+}
+
 // A subclass: a RateLimitedError *is* an AppError (same status/message/code handling),
 // plus one extra field. `super(...)` runs AppError's constructor first. In errorHandler,
 // `err instanceof RateLimitedError` narrows `err` to this class, so TypeScript knows

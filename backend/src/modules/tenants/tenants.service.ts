@@ -1,6 +1,6 @@
 import type { Tenant, User } from '../../../generated/prisma/client.js';
 import { env } from '../../config/env.js';
-import { AppError, RateLimitedError } from '../../lib/AppError.js';
+import { AppError, notFound, RateLimitedError } from '../../lib/AppError.js';
 import { recordAudit } from '../../lib/audit.js';
 import { expireLiveInvites, issueInvite, type IssuedInvite } from '../../lib/inviteTokens.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
@@ -97,10 +97,6 @@ function inviteNotAllowed(reason: string): AppError {
   return new AppError(409, reason, 'INVITE_NOT_ALLOWED');
 }
 
-export function tenantNotFound(): AppError {
-  return new AppError(404, 'Tenant not found', 'NOT_FOUND');
-}
-
 export async function createTenant(
   body: CreateTenantBody,
   actor: AccessTokenClaims,
@@ -183,7 +179,7 @@ export async function resendInvite(
     const locked = await tx.$queryRaw<{ id: string }[]>`
       SELECT id FROM "Tenant" WHERE id = ${tenantId}::uuid FOR UPDATE`;
     if (locked.length === 0) {
-      throw tenantNotFound();
+      throw notFound('Tenant');
     }
     const row = await tx.tenant.findUniqueOrThrow({
       where: { id: tenantId },
