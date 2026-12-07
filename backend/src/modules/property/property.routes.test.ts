@@ -5,6 +5,16 @@ import { app } from '../../app.js';
 import { signAccessToken } from '../../lib/jwt.js';
 import { prisma } from '../../lib/prisma.js';
 import { createUser } from '../../test/authHelpers.js';
+import {
+  api,
+  archiveBuilding,
+  archiveFloor,
+  newBuilding,
+  newFloor,
+  ownerToken,
+  VALID_BUILDING,
+  wait,
+} from '../../test/propertyHelpers.js';
 import { lockBuildingForShare } from './property.locks.js';
 
 // Piece 8: buildings and floors against the real app and test Postgres.
@@ -20,53 +30,6 @@ const lockSpy = vi.mocked(lockBuildingForShare);
 beforeEach(() => {
   lockSpy.mockClear();
 });
-
-const VALID_BUILDING = {
-  name: 'Sunrise Apartments',
-  addressLine1: '12 MG Road',
-  city: 'Bengaluru',
-  state: 'Karnataka',
-  pincode: '560001',
-};
-
-async function ownerToken(): Promise<string> {
-  const owner = await createUser({ email: 'owner@example.com', role: 'OWNER' });
-  return signAccessToken({ userId: owner.id, role: 'OWNER' });
-}
-
-// Owner-authenticated requests.
-function api(token: string) {
-  const auth = { Authorization: `Bearer ${token}` };
-  return {
-    get: (path: string) => request(app).get(`/api/v1${path}`).set(auth),
-    post: (path: string, body: object) => request(app).post(`/api/v1${path}`).set(auth).send(body),
-    patch: (path: string, body: object) => request(app).patch(`/api/v1${path}`).set(auth).send(body),
-  };
-}
-
-async function newBuilding(token: string, overrides: object = {}): Promise<string> {
-  const res = await api(token).post('/buildings', { ...VALID_BUILDING, ...overrides });
-  expect(res.status).toBe(201);
-  return res.body.building.id;
-}
-
-async function newFloor(token: string, buildingId: string, body: object): Promise<string> {
-  const res = await api(token).post(`/buildings/${buildingId}/floors`, body);
-  expect(res.status).toBe(201);
-  return res.body.floor.id;
-}
-
-// Archives directly in the database (the archive endpoints come in piece 10).
-async function archiveBuilding(id: string): Promise<void> {
-  await prisma.building.update({ where: { id }, data: { archivedAt: new Date() } });
-}
-async function archiveFloor(id: string): Promise<void> {
-  await prisma.floor.update({ where: { id }, data: { archivedAt: new Date() } });
-}
-
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 describe('buildings', () => {
   it('creates a building, trimming fields and normalising the PIN code', async () => {
