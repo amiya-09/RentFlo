@@ -1,6 +1,7 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { ChainableCommander, Redis } from 'ioredis';
 import { redis } from '../../lib/redis.js';
+import { newRandomToken, sha256Hex } from '../../lib/tokens.js';
 
 // Refresh-token sessions in Redis (ARCHITECTURE.md §5 "Sessions").
 // A "family" is one login on one device. Every refresh swaps the token for a new one in
@@ -75,14 +76,6 @@ export interface SessionStore {
   revokeAllSessions(userId: string): Promise<void>;
 }
 
-function newRawToken(): string {
-  return randomBytes(32).toString('base64url'); // 256 bits of randomness
-}
-
-function hashToken(rawToken: string): string {
-  return createHash('sha256').update(rawToken).digest('hex');
-}
-
 // MULTI is not a database transaction: if one queued command fails, the others still run
 // and exec() resolves with the error inside its results instead of rejecting. Check them.
 async function execOrThrow(multi: ChainableCommander): Promise<void> {
@@ -125,9 +118,9 @@ export function createSessionStore(client: Redis): SessionStore {
 
   return {
     async createSession(userId) {
-      const token = newRawToken();
+      const token = newRandomToken();
       const familyId = randomUUID();
-      const rtKey = tokenKey(hashToken(token));
+      const rtKey = tokenKey(sha256Hex(token));
       const famKey = familyKey(familyId);
       const userKey = userFamiliesKey(userId);
 
@@ -146,10 +139,10 @@ export function createSessionStore(client: Redis): SessionStore {
     },
 
     async rotateSession(rawToken, now = Date.now()) {
-      const newToken = newRawToken();
+      const newToken = newRandomToken();
       const reply = await client.rotateRefreshToken(
-        tokenKey(hashToken(rawToken)),
-        tokenKey(hashToken(newToken)),
+        tokenKey(sha256Hex(rawToken)),
+        tokenKey(sha256Hex(newToken)),
         String(now),
         String(REUSE_GRACE_MS),
         String(SESSION_TTL_SECONDS),
@@ -159,7 +152,7 @@ export function createSessionStore(client: Redis): SessionStore {
 
     async revokeSession(rawToken) {
       const [familyId, userId] = await client.hmget(
-        tokenKey(hashToken(rawToken)),
+        tokenKey(sha256Hex(rawToken)),
         'familyId',
         'userId',
       );

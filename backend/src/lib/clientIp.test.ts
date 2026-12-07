@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeIp } from './loginRateLimit.js';
+import { normalizeIp } from './clientIp.js';
 
 describe('normalizeIp', () => {
   it('gives an IPv4 client one key however it connected', () => {

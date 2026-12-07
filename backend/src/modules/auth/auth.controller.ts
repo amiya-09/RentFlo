@@ -1,10 +1,10 @@
 import type { Request, Response } from 'express';
 import { AppError } from '../../lib/AppError.js';
+import { clientIp } from '../../lib/clientIp.js';
 import { ACCESS_TOKEN_TTL_SECONDS } from '../../lib/jwt.js';
 import { getAuth } from '../../middleware/requireAuth.js';
 import { loginBodySchema } from './auth.schemas.js';
 import { getCurrentUser, login, logout, logoutAll, refresh } from './auth.service.js';
-import { normalizeIp } from './loginRateLimit.js';
 import { clearRefreshCookie, readRefreshCookie, setRefreshCookie } from './refreshCookie.js';
 
 // Responses carrying tokens or account details must not be stored by browsers or proxies.
@@ -70,7 +70,7 @@ export async function logoutHandler(req: Request, res: Response): Promise<void> 
 // Needs a valid access token (requireAuth): ending every device's session is a bigger
 // action than ending this one, so it must come from a logged-in user.
 export async function logoutAllHandler(req: Request, res: Response): Promise<void> {
-  await logoutAll(getAuth(req), normalizeIp(req.ip));
+  await logoutAll(getAuth(req), clientIp(req));
   clearRefreshCookie(res);
   res.status(204).end();
 }

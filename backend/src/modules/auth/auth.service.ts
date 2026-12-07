@@ -1,9 +1,10 @@
-import { randomBytes } from 'node:crypto';
 import type { User } from '../../../generated/prisma/client.js';
 import { AppError } from '../../lib/AppError.js';
+import { recordAudit } from '../../lib/audit.js';
 import { signAccessToken, type AccessTokenClaims } from '../../lib/jwt.js';
 import { hashPassword, verifyPassword } from '../../lib/password.js';
 import { prisma } from '../../lib/prisma.js';
+import { newRandomToken } from '../../lib/tokens.js';
 import type { LoginBody } from './auth.schemas.js';
 import { checkLoginEmailLimit, resetLoginEmailLimit } from './loginRateLimit.js';
 import { sessionStore } from './session.store.js';
@@ -25,7 +26,7 @@ export interface LoginResult {
 // times don't reveal which emails have accounts. It's built with hashPassword rather
 // than hard-coded, so it always uses the same cost settings as real hashes.
 // Kept as a promise: the work starts now, and login awaits it (instantly, once it's done).
-const dummyHash = hashPassword(randomBytes(32).toString('base64url'));
+const dummyHash = hashPassword(newRandomToken());
 
 // The same error for "no such email", "no password set" and "wrong password".
 function invalidCredentials(): AppError {
@@ -163,19 +164,17 @@ export async function logout(rawToken: string | undefined): Promise<void> {
 // fails, so sessions are gone with no row (rare, and the safe way round).
 export async function logoutAll(actor: AccessTokenClaims, ip: string): Promise<void> {
   // `tx` has no type written: TypeScript infers it from what $transaction passes to the
-  // callback (contextual typing), so tx.auditLog.create is fully checked.
+  // callback (contextual typing), so passing it to recordAudit is fully checked.
   await prisma.$transaction(async (tx) => {
-    await tx.auditLog.create({
-      data: {
-        // Role ('OWNER' | 'TENANT') fits inside ActorType ('OWNER' | 'TENANT' | 'SYSTEM'),
-        // so no conversion is needed. If Role gains a value ActorType lacks, this breaks.
-        actorType: actor.role,
-        actorUserId: actor.userId,
-        action: 'LOGOUT_ALL',
-        entityType: 'USER',
-        entityId: actor.userId,
-        ip,
-      },
+    await recordAudit(tx, {
+      // Role ('OWNER' | 'TENANT') fits inside ActorType ('OWNER' | 'TENANT' | 'SYSTEM'),
+      // so no conversion is needed. If Role gains a value ActorType lacks, this breaks.
+      actorType: actor.role,
+      actorUserId: actor.userId,
+      action: 'LOGOUT_ALL',
+      entityType: 'USER',
+      entityId: actor.userId,
+      ip,
     });
     await sessionStore.revokeAllSessions(actor.userId);
   });
