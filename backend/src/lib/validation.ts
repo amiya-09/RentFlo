@@ -38,3 +38,12 @@ export function parseIdParam(params: unknown, what: string): string {
   }
   return parsed.data.id;
 }
+
+// A true/false query-string flag (`?archived=true`). Exactly "true", "false", "1" or "0";
+// anything else is a 400. Two traps avoided:
+// - z.coerce.boolean() runs Boolean("false"), which is true (any non-empty string is).
+// - z.stringbool()'s defaults also accept yes/no, on/off, y/n and enabled/disabled in any
+//   case; a narrow list keeps the API contract small and documented.
+export const queryFlagSchema = z
+  .stringbool({ truthy: ['true', '1'], falsy: ['false', '0'], case: 'sensitive' })
+  .default(false);

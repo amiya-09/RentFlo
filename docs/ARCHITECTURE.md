@@ -1,6 +1,6 @@
 # RentFlo — Architecture (Phase 0)
 
-Status: **design approved, first migration pending**. Schema: [backend/prisma/schema.prisma](../backend/prisma/schema.prisma).
+Status: **schema migrated; Phase 1 (Auth) built; Phase 2 (Property) in progress**. Schema: [backend/prisma/schema.prisma](../backend/prisma/schema.prisma).
 Business rules referenced here as "Rule N" are recorded in [SPEC.md](SPEC.md#business-rules--decided-phase-0).
 
 Contents
@@ -29,6 +29,9 @@ Contents
 | Derived vs stored | Occupancy and "overdue" are **derived**. `Invoice.paidPaise`, `Deposit.balancePaise` and `Lease.creditBalancePaise` are **cached sums**, updated in the same transaction as the rows they summarise. | Derive what is cheap to compute and could go stale. Cache sums that are read on every list page. CHECK constraints stop a cached sum going negative. |
 | Auth | One `User` table (role OWNER/TENANT). Access JWT (15 min) in memory. Refresh token in an httpOnly cookie, stored in Redis with rotation. | One login flow for both roles. `logout-all` revokes every session family listed in the user's Redis set (§5 Sessions). |
 | Routing | Owner routes: `/api/v1/<module>` behind `requireRole('OWNER')`. Tenant routes: `/api/v1/me/...` behind `requireRole('TENANT')`, scoped by **lease membership** (§2.6). | Tenant routes never accept a tenantId from the client, which makes IDOR (reading another tenant's data by changing an ID) structurally impossible. |
+| Lock order | One global order for row locks: **Building → Floor → Flat → Tenant**, then rows that belong to those (User, AuthToken, leases later). Several rows of one level are locked **in id order**. Locks are taken at the start of the transaction, and the clock is read after them. | Two transactions that lock the same rows in the same order queue instead of deadlocking. Phase 3 lease creation locks a Flat and several Tenants together, and piece 10's cascade locks many floors and flats, so the order covers both. Deadlocks are real: piece 7's mutation test with the order reversed made Postgres abort a transaction (Prisma `P2034`). |
+| Pagination | Every growing list (buildings; later flats, tenants): `?limit` (1–100, default 50) and `?cursor` (the last id of the previous page). Rows ordered by `id` ascending (UUIDv7, so oldest first). Response `{ items, nextCursor }`, `nextCursor` null on the last page. `src/lib/pagination.ts`. Short bounded lists (a building's floors, at most 206) return `{ items }` unpaginated. | Keyset, not `OFFSET`: pages don't shift when rows are added mid-browse, and Postgres seeks into the primary-key index instead of counting past skipped rows. A plain `id > cursor` rather than Prisma's `cursor:` option, which needs the cursor row to still exist (hard delete can remove it). |
+| Query flags | `?archived=true` etc. accept exactly `true`, `false`, `1`, `0` (case-sensitive), else 400 (`queryFlagSchema`). | `z.coerce.boolean()` turns `"false"` into `true`; `z.stringbool()`'s defaults also accept yes/no, on/off, y/n, enabled/disabled in any case. A narrow list keeps the contract small. |
 
 ---
 
@@ -585,6 +588,8 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 | `INVITE_NOT_ALLOWED` | 409 | Show the message: tenant archived, login disabled, or already set a password |
 | `EMAIL_SEND_FAILED` | 502 | The change was saved but the email failed; offer "try again" |
 | `INVALID_INVITE` | 400 | From `/auth/invite/accept`: the link is unknown, expired, used or replaced (deliberately not saying which). Show "ask the owner for a new invite" |
+| `ARCHIVED` | 409 | The record, or the parent it's being added to, is archived, so it's read-only. Offer "unarchive" |
+| `FLOOR_NUMBER_TAKEN` | 409 | That floor number already exists in the building, possibly on an archived floor (the message says so) |
 
 Client mistakes caught by `express.json()` (malformed JSON, body too large) keep their 4xx status and message, with no code; Zod failures are 400 `Validation failed` with `details`.
 
@@ -700,17 +705,17 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 ### Buildings, floors, flats
 | Method | Path | Who | Purpose |
 |---|---|---|---|
-| GET | /buildings | O | List (`?archived=true` to include archived) |
-| POST | /buildings | O | Create |
-| GET | /buildings/:id | O | Detail with floors, flats and occupancy |
-| PATCH | /buildings/:id | O | Update |
+| GET | /buildings | O | List, paginated (`?limit&cursor`; `?archived=true` to include archived). **Built (piece 8)** |
+| POST | /buildings | O | Create. **Built (piece 8)** |
+| GET | /buildings/:id | O | Detail with floors (**built, piece 8**); flats and occupancy added in piece 9 |
+| PATCH | /buildings/:id | O | Update. **Built (piece 8)** |
 | POST | /buildings/:id/archive | O | Guarded cascade archive (Rule 6) |
-| POST | /buildings/:id/unarchive | O | Unarchive (the building only) |
+| POST | /buildings/:id/unarchive | O | Unarchive, restoring the children the cascade archived (matching `archivedAt`, Rule 6) |
 | DELETE | /buildings/:id | O | Hard delete. Only works if there's no history (FK Restrict). |
-| GET | /buildings/:id/floors | O | Floors of a building |
-| POST | /buildings/:id/floors | O | Create a floor |
-| PATCH | /floors/:id | O | Update |
-| POST | /floors/:id/archive · /unarchive | O | Archive (cascades to flats) / unarchive |
+| GET | /buildings/:id/floors | O | All floors of a building, sorted by number, not paginated. **Built (piece 8)** |
+| POST | /buildings/:id/floors | O | Create a floor. **Built (piece 8)** |
+| PATCH | /floors/:id | O | Update. **Built (piece 8)** |
+| POST | /floors/:id/archive · /unarchive | O | Archive (cascades to flats) / unarchive (restores the flats it archived) |
 | DELETE | /floors/:id | O | Hard delete if no history |
 | GET | /flats | O | List (`?buildingId&floorId&occupancy=vacant\|occupied&archived`) |
 | POST | /floors/:id/flats | O | Create a flat |
@@ -718,6 +723,18 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 | PATCH | /flats/:id | O | Update |
 | POST | /flats/:id/archive · /unarchive | O | Archive / unarchive |
 | DELETE | /flats/:id | O | Hard delete if no history |
+
+**Buildings and floors** (`src/modules/property/`, piece 8)
+- Both routers (`/buildings`, `/floors`) sit behind `requireAuth` + `requireRole('OWNER')`, like tenants. Floors are created and listed through their building; a single floor is changed at `/floors/:id`.
+- **Building fields:** `name` (1–100), `addressLine1` (1–200), `addressLine2?` (≤ 200), `city`, `state` (1–100, free text), all trimmed. `pincode`: Indian PIN, 6 digits not starting with 0; spaces dropped (`"560 001"` → `560001`); stored as a string.
+- **Floor fields:** `number` integer −5…200 (0 = ground, −1 = basement); `label?` (1–50, trimmed). A floor can't move to another building.
+- **Lists and detail:** `GET /buildings` is paginated (§1). `GET /buildings/:id` returns `{ building, floors }`; `GET /buildings/:id/floors` returns `{ items }`. Floors are sorted by number. Archived rows are hidden unless `?archived=true` (applies to the buildings list, and to the floors in both floor views). An archived building still answers 200 with `archivedAt` set; unknown or malformed ids are 404.
+- **PATCH:** a missing field is left alone; `null` clears an optional one (`addressLine2`, `label`); `{}` is a 400; unknown keys are a 400 (strict objects), so a typo like `pinCode` can't look like a successful save. Create bodies strip unknown keys, like tenants.
+- **Archived rows are read-only:** PATCH on an archived building or floor, or creating a floor in an archived building, is **409 `ARCHIVED`**. PATCH is a conditional `updateMany({ where: { id, archivedAt: null } })`; a count of 0 is resolved to 404 or 409 by a re-read. If an archive commits first, Postgres re-checks the condition after waiting and changes nothing. Checking only the floor is enough: a live floor never sits under an archived building (cascade archive; a child can't be unarchived under an archived parent).
+- **Duplicate floor number → 409 `FLOOR_NUMBER_TAKEN`** from the `Floor_buildingId_number_key` unique index (no pre-check; same pattern as `EMAIL_TAKEN`), on create and PATCH. An archived floor keeps its number, and the message says so.
+- **Creating a floor share-locks its building** (`SELECT … FOR SHARE`, `property.locks.ts`) before checking it isn't archived. The floor's foreign key only takes a KEY SHARE lock, which doesn't conflict with an `UPDATE` of `archivedAt`, so without it "check, then insert" could interleave with piece 10's cascade archive and leave a live floor under an archived building. `FOR SHARE` rather than `FOR UPDATE`: two floor creations in one building needn't wait for each other, but an archive waits for both. A race test pauses a floor creation after the lock and shows a concurrent archive still waiting.
+- No audit rows for create or edit (Rule 8 lists archive, unarchive and delete, which come in piece 10).
+- **Cascade unarchive by matching timestamp (decided; built in piece 10, Rule 6):** the cascade archive reads the clock **once** and writes that same `Date` to the parent and every child it archives, so equality is exact. Unarchiving a building or floor restores only the children whose `archivedAt` equals the parent's. A child archived separately earlier has a different timestamp and stays archived. A child can't be unarchived while its parent is archived. Piece 10 tests both of those cases. No schema change is needed.
 
 ### Tenants
 | Method | Path | Who | Purpose |
@@ -743,7 +760,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
   - Rate-limited per tenant: 5 per hour (`tenants:rl:invite:<tenantId>`, fixed window) → 429 `RATE_LIMITED`. Owner-only, so this protects the tenant's inbox and the email provider's quota and reputation, not against guessing.
   - Malformed or unknown id → 404 `NOT_FOUND` (a malformed id never reaches Postgres).
   - In one transaction: `SELECT … FROM "Tenant" … FOR UPDATE`, then 409 `INVITE_NOT_ALLOWED` if archived, login disabled, or a password is already set. Then expire every **live** INVITE token (`usedAt` null, `expiresAt > now` → `expiresAt = now`; never deleted, used and expired ones untouched), insert the new token, audit `TENANT_INVITED`. **200** `{ invite: { expiresAt, emailSent: true } }`.
-  - **Lock-order convention:** any tenant state change (re-send, accepting an invite; archive, disable later) locks the Tenant row first, then touches token or user rows. Two re-sends then run one after the other and exactly one invite is live afterwards; a re-send and an accept queue instead of deadlocking. The clock is read after taking the lock.
+  - **Lock-order convention** (part of the global lock order, §1): any tenant state change (re-send, accepting an invite; archive, disable later) locks the Tenant row first, then touches token or user rows. Two re-sends then run one after the other and exactly one invite is live afterwards; a re-send and an accept queue instead of deadlocking. The clock is read after taking the lock.
 - **Invite token** (Decision #55): 32 random bytes (base64url, 256 bits); only `sha256` is stored in `AuthToken.tokenHash` (a fast hash is safe for 256 random bits); 7-day expiry; single use (`usedAt`, piece 7).
 - **Link:** `${APP_URL}/accept-invite#token=<raw>`. The fragment is never sent to any server, so the token stays out of access logs (ours, proxies, CDNs) and `Referer` headers, and email link scanners that prefetch GET URLs can't use it up. The accept page (piece 7) reads `location.hash`, POSTs it, and should remove it with `history.replaceState`. Remaining exposure: browser history (single use + 7 days limit it).
 - **Mailer (Strategy pattern):** `Mailer { sendInvite(email) }`. `createMailer(env)` picks the strategy at startup: today the console strategy (prints the link) outside production; in production there is none yet, so the app refuses to start (§6). Tests swap in `FakeMailer` (`src/test/fakeMailer.ts`) with `vi.mock`.
@@ -917,6 +934,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - *Redis fails after an accept commits:* the answer is 500, but the password is set and the token used, so the link no longer works. **The future frontend must tell the tenant to log in with their new password instead of retrying the link** (retrying gives the generic 400, which would wrongly suggest asking for a new invite).
 - *Disable and archive must expire live invites:* when the Owner's disable-login and archive actions are built, they should call `expireLiveInvites` (under the Tenant lock). Accept already refuses such tenants with 403, so this is defence in depth, and it stops a forgotten link working after a later re-enable.
 - *Invite accepts record when, not from where:* no audit row, so the accepting IP isn't stored (see "Accepting an invite").
+- *Tenant email change is a later piece:* Phase 2's `PATCH /tenants/:id` changes name, phone and profile fields only. Changing the login email touches login, live invites (sent to the old address) and sessions, so it gets its own plan.
 
 **Open (decide later, not blocking the schema)**
 1. **Onboarding existing tenants from Excel.** A backdated lease (`startDate` months ago) is billed from the current month only, and past dues would be entered as CHARGE invoices. Do we need a bulk import?

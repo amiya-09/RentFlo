@@ -16,7 +16,9 @@ export type ErrorCode =
   | 'EMAIL_TAKEN' // another user (tenant or Owner) already has this email
   | 'INVITE_NOT_ALLOWED' // tenant archived, login disabled, or already set a password (see message)
   | 'EMAIL_SEND_FAILED' // the change was saved but the email provider failed → retry
-  | 'INVALID_INVITE'; // invite token unknown, expired, used or replaced → ask for a new invite
+  | 'INVALID_INVITE' // invite token unknown, expired, used or replaced → ask for a new invite
+  | 'ARCHIVED' // the record (or its parent) is archived, so it's read-only → unarchive first
+  | 'FLOOR_NUMBER_TAKEN'; // that floor number exists in this building (maybe archived)
 
 // An error we throw on purpose, carrying the HTTP status to reply with.
 export class AppError extends Error {

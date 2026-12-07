@@ -108,7 +108,8 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
    - The Owner may record **offline payments** (cash, direct UPI, bank transfer) against any invoice.
 6. **Archival (guarded cascade).** Archiving a Building or Floor archives everything under it in one transaction, but only if no flat underneath has an ACTIVE, NOTICE or DRAFT lease.
    - A Tenant can be archived only with no live or draft lease, no unpaid invoice and no unsettled deposit. Archiving also disables login and revokes all sessions.
-   - Unarchive is per entity: a child can't be unarchived while its parent is archived.
+   - Unarchive restores what the cascade archived: the cascade writes **one** timestamp to every row it archives, and unarchiving a Building or Floor also unarchives the children whose `archivedAt` equals the parent's. A child archived separately earlier keeps its own timestamp and stays archived.
+   - A child can't be unarchived while its parent is archived.
    - Hard delete is allowed only when no history references the row, which foreign keys with `Restrict` enforce.
 7. **Expense fields.**
    - **Fields:** category (fixed enum: REPAIRS, MAINTENANCE, UTILITIES, PROPERTY_TAX, INSURANCE, CLEANING, SECURITY, LEGAL, OTHER), amount (paise), incurredOn (date), description, payee, payment method.

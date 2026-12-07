@@ -56,7 +56,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | Refactor | Invite-token helpers and `startSession` extracted | `2694e7b` | 113 |
 | 7 | Accept invite: one-time claim, set password, log in | `ca70322` | 131 |
 
-**Next:** not chosen yet. Wait for me to name the next piece, then plan it and wait for my OK.
+**Phase 2 (Property), backend only:** 8 buildings and floors · 9 flats · 10 property archival (split into 10a archive/unarchive and 10b hard delete if over about 20 tests) · 11 tenant management · 12 tenant archival. Settings moves to Phase 4; tenant email change is a later piece. **Before Phase 3, decide when the Owner UI track starts.**
 
 ## 4. Auth design, pieces 1–7 (short)
 
@@ -110,7 +110,7 @@ From ARCHITECTURE §6 (read it for the full list):
 - Smaller accepted risks: access tokens outlive logout by up to 15 minutes; a lost refresh response forces a re-login; logout-all can miss its audit row if Postgres fails after Redis; an invite email can fail after the commit (the Owner re-sends); if Redis fails after an accept commits, the frontend must tell the tenant to log in rather than retry the link; accepts record when, not from which IP.
 
 Housekeeping:
-- **A stray RentFlo copy in another person's Notion workspace still needs trashing.** An earlier session's connector was signed in to the wrong account; piece 3's Notion records may be in that copy, so check they exist in mine.
+- **A stray RentFlo copy in another person's Notion workspace still needs trashing.** An earlier session's connector was signed in to the wrong account.
 
 ## 7. Notion
 
