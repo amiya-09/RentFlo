@@ -1,21 +1,20 @@
-import type { Prisma, Tenant, User } from '../../../generated/prisma/client.js';
+import type { Tenant, User } from '../../../generated/prisma/client.js';
 import { env } from '../../config/env.js';
 import { AppError, RateLimitedError } from '../../lib/AppError.js';
 import { recordAudit } from '../../lib/audit.js';
+import { expireLiveInvites, issueInvite, type IssuedInvite } from '../../lib/inviteTokens.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { mailer } from '../../lib/mailer.js';
 import { prisma } from '../../lib/prisma.js';
 import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
 import { createFixedWindowLimiter } from '../../lib/rateLimiter.js';
 import { redis } from '../../lib/redis.js';
-import { newRandomToken, sha256Hex } from '../../lib/tokens.js';
 import type { CreateTenantBody } from './tenants.schemas.js';
 
 // Tenants and their invites (ARCHITECTURE.md §5 "Tenants and invites").
 // Hotel terms: creating a tenant books a guest in advance; the invite is a sealed envelope
 // with a one-time code they use to set their password (accepting it is piece 7).
 
-export const INVITE_TTL_SECONDS = 7 * 24 * 60 * 60;
 export const INVITE_RESEND_LIMIT = 5;
 export const INVITE_RESEND_WINDOW_SECONDS = 60 * 60;
 
@@ -67,25 +66,6 @@ export function inviteLink(rawToken: string): string {
   const url = new URL('/accept-invite', env.APP_URL);
   url.hash = `token=${rawToken}`;
   return url.toString();
-}
-
-interface IssuedInvite {
-  rawToken: string; // held in memory only until the email is sent
-  expiresAt: Date;
-}
-
-// Stores only the SHA-256 of a fresh 256-bit token. Must run inside the caller's transaction.
-async function issueInvite(
-  tx: Prisma.TransactionClient,
-  userId: string,
-  now: Date,
-): Promise<IssuedInvite> {
-  const rawToken = newRandomToken();
-  const expiresAt = new Date(now.getTime() + INVITE_TTL_SECONDS * 1000);
-  await tx.authToken.create({
-    data: { userId, type: 'INVITE', tokenHash: sha256Hex(rawToken), expiresAt },
-  });
-  return { rawToken, expiresAt };
 }
 
 // Called only after the transaction has committed, so no email ever goes out for a tenant
@@ -224,10 +204,7 @@ export async function resendInvite(
     const now = new Date();
     // Expire, don't delete: the rows stay as history. Only live tokens are touched;
     // used and already-expired ones are left as they are.
-    const replaced = await tx.authToken.updateMany({
-      where: { userId: row.userId, type: 'INVITE', usedAt: null, expiresAt: { gt: now } },
-      data: { expiresAt: now },
-    });
+    const replacedInvites = await expireLiveInvites(tx, row.userId, now);
     const issued = await issueInvite(tx, row.userId, now);
     await recordAudit(tx, {
       actorType: actor.role,
@@ -238,7 +215,7 @@ export async function resendInvite(
       after: {
         email: row.user.email,
         expiresAt: issued.expiresAt.toISOString(),
-        replacedInvites: replaced.count,
+        replacedInvites,
       },
       ip,
     });

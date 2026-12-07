@@ -71,19 +71,30 @@ export async function login(
     throw new AppError(403, 'This account has been disabled. Contact the owner.', 'LOGIN_DISABLED');
   }
 
+  // Only here, after the password and disabled checks, so a typo or a blocked attempt
+  // never logs anyone out (startSession revokes this browser's old session).
+  const result = await startSession(toPublicUser(user), currentRefreshToken);
+  // A real login clears this email's failed attempts. The IP counter is never reset.
+  await resetLoginEmailLimit(email);
+  return result;
+}
+
+// Everything after "this person may come in", shared by login and accepting an invite.
+// The caller must already have checked the credentials and that the account is enabled.
+export async function startSession(
+  user: PublicUser,
+  currentRefreshToken?: string,
+): Promise<LoginResult> {
   // Re-login on a browser that still holds a refresh cookie (ARCHITECTURE.md §5): end that
   // session first, because the new cookie overwrites the old one and nobody could ever use
-  // or log out the old session again. Only here, after the password and disabled checks,
-  // so a typo or a blocked attempt never logs anyone out. It is revoked whoever it belongs
-  // to (another user on a shared computer, too). An unknown or expired token is a no-op.
+  // or log out the old session again. It is revoked whoever it belongs to (another user on
+  // a shared computer, too). An unknown or expired token is a no-op.
   if (currentRefreshToken) {
     await sessionStore.revokeSession(currentRefreshToken);
   }
 
-  // Redis first: if it's down, login fails before anything is written to Postgres.
+  // Redis first: if it's down, this fails before anything is written to Postgres.
   const { token: refreshToken } = await sessionStore.createSession(user.id);
-  // A real login clears this email's failed attempts. The IP counter is never reset.
-  await resetLoginEmailLimit(email);
   await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
   const accessToken = await signAccessToken({ userId: user.id, role: user.role });
 

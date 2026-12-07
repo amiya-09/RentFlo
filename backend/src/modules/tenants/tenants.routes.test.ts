@@ -7,7 +7,8 @@ import { signAccessToken } from '../../lib/jwt.js';
 import { prisma } from '../../lib/prisma.js';
 import { createUser } from '../../test/authHelpers.js';
 import { fakeMailer } from '../../test/fakeMailer.js';
-import { INVITE_RESEND_LIMIT, INVITE_TTL_SECONDS } from './tenants.service.js';
+import { INVITE_TTL_SECONDS } from '../../lib/inviteTokens.js';
+import { INVITE_RESEND_LIMIT } from './tenants.service.js';
 
 // Swap the mailer strategy for the fake. vi.mock is hoisted above the imports, so the
 // tenants service gets the fake too. The factory imports it itself because hoisted code
