@@ -19,6 +19,8 @@ export default defineConfig({
       JWT_ACCESS_SECRET: 'test-only-secret-that-is-at-least-32-chars',
       // Fixed here so the Origin tests don't depend on what .env happens to contain.
       CORS_ORIGIN: 'http://localhost:5173',
+      // Fixed so the invite-link tests know the exact link to expect.
+      APP_URL: 'http://localhost:5173',
       DATABASE_URL: assertTestDatabaseUrl(process.env['TEST_DATABASE_URL']),
       REDIS_URL: assertTestRedisUrl(process.env['TEST_REDIS_URL']),
     },

@@ -1,0 +1,19 @@
+import { z } from 'zod';
+
+// Shared field rules, so login and tenant creation normalise emails the same way.
+
+// Trim and lowercase before checking the format, so "  Owner@Example.COM " matches the
+// row stored as "owner@example.com" (emails are stored lowercased; the unique index on
+// User.email is therefore case-insensitive in practice). 254 is the longest valid address.
+export const emailSchema = z.string().trim().toLowerCase().max(254).pipe(z.email());
+
+// Indian mobile numbers only, stored in E.164 form (+91 and 10 digits): the form SMS and
+// WhatsApp APIs expect. Accepts "98765 43210", "098765-43210", "+91 98765 43210",
+// "919876543210". A mobile number starts with 6, 7, 8 or 9.
+export const indianMobileSchema = z
+  .string()
+  .transform((value) => value.replace(/[\s-]/g, ''))
+  .pipe(
+    z.string().regex(/^(?:\+91|91|0)?[6-9]\d{9}$/, 'Enter a 10-digit Indian mobile number'),
+  )
+  .transform((digits) => `+91${digits.slice(-10)}`);

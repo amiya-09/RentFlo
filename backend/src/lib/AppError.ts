@@ -11,7 +11,11 @@ export type ErrorCode =
   | 'UNTRUSTED_ORIGIN' // state-changing request from a site not in CORS_ORIGIN
   | 'RATE_LIMITED' // too many attempts → wait Retry-After seconds
   | 'SESSION_EXPIRED' // refresh cookie missing, unknown, revoked or replayed → log in
-  | 'REFRESH_CONFLICT'; // another tab refreshed with the same cookie a moment ago → retry once
+  | 'REFRESH_CONFLICT' // another tab refreshed with the same cookie a moment ago → retry once
+  | 'NOT_FOUND' // no such record (or a malformed id, which can't match one)
+  | 'EMAIL_TAKEN' // another user (tenant or Owner) already has this email
+  | 'INVITE_NOT_ALLOWED' // tenant archived, login disabled, or already set a password (see message)
+  | 'EMAIL_SEND_FAILED'; // the change was saved but the email provider failed → retry
 
 // An error we throw on purpose, carrying the HTTP status to reply with.
 export class AppError extends Error {

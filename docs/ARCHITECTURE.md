@@ -580,6 +580,10 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 | `RATE_LIMITED` | 429 | Show "too many attempts"; wait `Retry-After` seconds before retrying |
 | `SESSION_EXPIRED` | 401 | From `/auth/refresh`: no usable session (cookie missing, unknown, revoked or replayed). Drop the in-memory token and show login |
 | `REFRESH_CONFLICT` | 409 | From `/auth/refresh`: another tab refreshed with the same cookie a moment ago. Wait briefly and retry once (the jar now holds the winner's cookie) |
+| `NOT_FOUND` | 404 | No such record (a malformed id is treated the same) |
+| `EMAIL_TAKEN` | 409 | Another user (a tenant or the Owner) already has this email |
+| `INVITE_NOT_ALLOWED` | 409 | Show the message: tenant archived, login disabled, or already set a password |
+| `EMAIL_SEND_FAILED` | 502 | The change was saved but the email failed; offer "try again" |
 
 Client mistakes caught by `express.json()` (malformed JSON, body too large) keep their 4xx status and message, with no code; Zod failures are 400 `Validation failed` with `details`.
 
@@ -698,14 +702,35 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 | Method | Path | Who | Purpose |
 |---|---|---|---|
 | GET | /tenants | O | List (`?search&archived`) |
-| POST | /tenants | O | Create User + Tenant (optionally send the invite) |
+| POST | /tenants | O | Create User + Tenant (optionally send the invite). **Built (piece 6)** |
 | GET | /tenants/:id | O | Profile, lease memberships, payments made, documents |
 | PATCH | /tenants/:id | O | Update profile |
-| POST | /tenants/:id/invite | O | (Re)send the invite |
+| POST | /tenants/:id/invite | O | (Re)send the invite. **Built (piece 6)** |
 | POST | /tenants/:id/disable-login · /enable-login | O | Toggle login (disabling revokes sessions) |
 | POST | /tenants/:id/archive · /unarchive | O | Guarded archive (Rule 6) |
 | GET | /me/profile | T | Own profile |
 | PATCH | /me/profile | T | Limited fields: phone, emergency contact |
+
+**Tenants and invites** (`src/modules/tenants/`, `src/lib/{mailer,tokens,audit,validation,prismaErrors}.ts`)
+- The whole tenants router sits behind `requireAuth` + `requireRole('OWNER')` (router-level, like the Origin check on `/auth`). No Origin check: these routes use a Bearer token, which a cross-site page can't attach.
+- `POST /tenants` body: `name` (trimmed, 1–100), `email` (same `emailSchema` as login: trimmed, lowercased, ≤ 254), `phone?` (Indian mobile, below), `sendInvite` (default `true`).
+- **Phone:** Indian mobiles only, stored as E.164 `+91XXXXXXXXXX` (what SMS/WhatsApp APIs need). Accepts 10 digits starting 6–9, with an optional `+91` / `91` / `0` prefix and spaces or dashes.
+- **One transaction:** create `User` (TENANT, `passwordHash` null, `loginEnabled` true) with its `Tenant` nested; if `sendInvite`, insert the INVITE `AuthToken` and an audit row `TENANT_INVITED` (entity TENANT, `after: { email, expiresAt, replacedInvites }`, never the token or its hash). Creating without an invite is not audited (SPEC rule 8 lists "tenant invite", not creation).
+- **201** `{ tenant: { id, userId, name, email, phone, loginEnabled, hasPassword, archivedAt, createdAt }, invite: { expiresAt, emailSent } | null }`. Built by `toTenantView` with explicit copies; `hasPassword` is derived, the hash never leaves.
+- **Duplicate email → 409 `EMAIL_TAKEN`.** There is no "does it exist?" query (two requests could both see "no"). The `User.email` unique index decides: the second `INSERT` waits for the first transaction, then fails with Prisma `P2002`. With the pg driver adapter the index name is at `meta.driverAdapterError.cause.constraint.index`, not the classic `meta.target`; `uniqueViolationIndex()` reads it and only `User_email_key` becomes 409. The Owner's email hits the same index.
+- **`POST /tenants/:id/invite`** (re-send, or a first invite after `sendInvite: false`):
+  - Rate-limited per tenant: 5 per hour (`tenants:rl:invite:<tenantId>`, fixed window) → 429 `RATE_LIMITED`. Owner-only, so this protects the tenant's inbox and the email provider's quota and reputation, not against guessing.
+  - Malformed or unknown id → 404 `NOT_FOUND` (a malformed id never reaches Postgres).
+  - In one transaction: `SELECT … FROM "Tenant" … FOR UPDATE`, then 409 `INVITE_NOT_ALLOWED` if archived, login disabled, or a password is already set. Then expire every **live** INVITE token (`usedAt` null, `expiresAt > now` → `expiresAt = now`; never deleted, used and expired ones untouched), insert the new token, audit `TENANT_INVITED`. **200** `{ invite: { expiresAt, emailSent: true } }`.
+  - **Lock-order convention:** any tenant state change (re-send now; archive, disable later) locks the Tenant row first. Two re-sends then run one after the other and exactly one invite is live afterwards. The clock is read after taking the lock.
+- **Invite token** (Decision #55): 32 random bytes (base64url, 256 bits); only `sha256` is stored in `AuthToken.tokenHash` (a fast hash is safe for 256 random bits); 7-day expiry; single use (`usedAt`, piece 7).
+- **Link:** `${APP_URL}/accept-invite#token=<raw>`. The fragment is never sent to any server, so the token stays out of access logs (ours, proxies, CDNs) and `Referer` headers, and email link scanners that prefetch GET URLs can't use it up. The accept page (piece 7) reads `location.hash`, POSTs it, and should remove it with `history.replaceState`. Remaining exposure: browser history (single use + 7 days limit it).
+- **Mailer (Strategy pattern):** `Mailer { sendInvite(email) }`. `createMailer(env)` picks the strategy at startup: today the console strategy (prints the link) outside production; in production there is none yet, so the app refuses to start (§6). Tests swap in `FakeMailer` (`src/test/fakeMailer.ts`) with `vi.mock`.
+- **The email is sent after the commit,** so nothing is ever sent for a rolled-back tenant or token. If it fails after the commit, the tenant and token exist but nothing arrived:
+  - create: still **201** with `invite.emailSent: false` (a 5xx would make the Owner retry the create and hit 409); recovery is "Re-send invite".
+  - re-send: **502 `EMAIL_SEND_FAILED`** (sending is the whole request); the new token exists, and retrying replaces it.
+  - The failure is logged as `{ tenantId, error }` with the raw token redacted from the provider's message. The raw token lives only in memory between the commit and the send: never in an `Error`, the audit row, the response or a log outside dev.
+- **`APP_URL`** (env): the frontend's URL for emailed links. Defaults to `http://localhost:5173`; must be `https://` in production (validated at startup).
 
 ### Leases
 | Method | Path | Who | Purpose |
@@ -864,6 +889,10 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - *Access tokens outlive logout:* after logout or logout-all, an access token already issued stays valid for up to 15 minutes, because verifying it needs no Redis or DB lookup. The frontend must drop its in-memory token on logout. Fix if needed: a per-user token version in Postgres checked by `requireAuth` (one lookup per request), or a short-lived denylist in Redis.
 - *Lost refresh response:* if a refresh succeeds but its response never arrives, the client still holds the old cookie. Resending it within 10 s gets 409; after that it looks like reuse, the family is revoked and the user must log in again. The price of rotation with reuse detection.
 - *Logout-all audit gap:* sessions revoked but no `LOGOUT_ALL` row if the Postgres commit fails after the Redis revoke (see "Refresh, logout and logout-all").
+- **No email provider in production yet: the app will not start.** `createMailer` throws at startup when `NODE_ENV=production`, because the only strategy (console) would write one-time links into server logs. **The Resend strategy must be built before the first deploy.** Failing at startup is deliberate: better than a production app that creates tenants whose invites silently never arrive.
+- *Invite email can fail after the commit:* the tenant and a live token exist but no email arrived. The Owner sees `emailSent: false` (create) or 502 (re-send) and re-sends. Moving sends onto the BullMQ `email.send` queue (§4.2) will add automatic retries.
+- *Two quick re-sends send two emails:* both succeed (one after the other under the row lock), but only the later link works; the earlier one is already expired. The email should say it replaces any earlier invite, and the frontend should disable the button while a request is pending. Capped at 5 per hour per tenant.
+- *Archived tenant's email is still taken:* creating a new tenant with it gives 409. The fix is to unarchive the existing tenant (later piece), not to create a second account.
 
 **Open (decide later, not blocking the schema)**
 1. **Onboarding existing tenants from Excel.** A backdated lease (`startDate` months ago) is billed from the current month only, and past dues would be entered as CHARGE invoices. Do we need a bulk import?

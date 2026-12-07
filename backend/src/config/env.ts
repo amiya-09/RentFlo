@@ -26,6 +26,14 @@ const envSchema = z.object({
   // `true`: `true` trusts the leftmost entry, which the client writes itself, so anyone
   // could fake a new IP per request and dodge the per-IP rate limit. "true" fails here.
   TRUST_PROXY: z.coerce.number().int().min(0).default(0),
+  // Where the frontend lives; emailed links (invites, later password resets) point here.
+  // The default is the Vite dev server. In production it must be set, and be https: an
+  // http link would send the one-time token over an unencrypted connection. (The default
+  // is http, so forgetting to set it in production also fails here.)
+  APP_URL: z.url().default('http://localhost:5173'),
+}).refine((e) => e.NODE_ENV !== 'production' || e.APP_URL.startsWith('https://'), {
+  message: 'APP_URL must be an https:// URL in production',
+  path: ['APP_URL'],
 });
 
 // The type of the validated config, derived from the schema so the two never drift.
