@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { User } from '../../../generated/prisma/client.js';
 import { AppError } from '../../lib/AppError.js';
-import { signAccessToken } from '../../lib/jwt.js';
+import { signAccessToken, type AccessTokenClaims } from '../../lib/jwt.js';
 import { hashPassword, verifyPassword } from '../../lib/password.js';
 import { prisma } from '../../lib/prisma.js';
 import type { LoginBody } from './auth.schemas.js';
@@ -37,7 +37,13 @@ function toPublicUser(user: PublicUser): PublicUser {
   return { id: user.id, email: user.email, name: user.name, role: user.role };
 }
 
-export async function login({ email, password }: LoginBody): Promise<LoginResult> {
+// `currentRefreshToken` is the rf_rt cookie this browser already had, if any. The `?`
+// makes the parameter optional: callers may leave it out, and inside the function its
+// type is `string | undefined`.
+export async function login(
+  { email, password }: LoginBody,
+  currentRefreshToken?: string,
+): Promise<LoginResult> {
   // First, before any lookup or password work: 429 once this email has had 10 attempts
   // in the window, even if this one has the right password. Otherwise the limit would
   // stop nothing (an attacker keeps guessing until one is right).
@@ -64,6 +70,15 @@ export async function login({ email, password }: LoginBody): Promise<LoginResult
     throw new AppError(403, 'This account has been disabled. Contact the owner.', 'LOGIN_DISABLED');
   }
 
+  // Re-login on a browser that still holds a refresh cookie (ARCHITECTURE.md §5): end that
+  // session first, because the new cookie overwrites the old one and nobody could ever use
+  // or log out the old session again. Only here, after the password and disabled checks,
+  // so a typo or a blocked attempt never logs anyone out. It is revoked whoever it belongs
+  // to (another user on a shared computer, too). An unknown or expired token is a no-op.
+  if (currentRefreshToken) {
+    await sessionStore.revokeSession(currentRefreshToken);
+  }
+
   // Redis first: if it's down, login fails before anything is written to Postgres.
   const { token: refreshToken } = await sessionStore.createSession(user.id);
   // A real login clears this email's failed attempts. The IP counter is never reset.
@@ -74,15 +89,94 @@ export async function login({ email, password }: LoginBody): Promise<LoginResult
   return { accessToken, refreshToken, user: toPublicUser(user) };
 }
 
-// Reads the user fresh from Postgres instead of trusting the token's claims, so a
-// disabled account is shut out at once, not when its access token expires.
-export async function getCurrentUser(userId: string): Promise<PublicUser> {
+// Reads the user fresh from Postgres instead of trusting a token's claims or Redis, so a
+// disabled account or a role change takes effect at once. null = missing or disabled.
+async function findActiveUser(userId: string): Promise<PublicUser | null> {
   const user = await prisma.user.findUnique({
     where: { id: userId },
     select: { id: true, email: true, name: true, role: true, loginEnabled: true },
   });
-  if (!user?.loginEnabled) {
+  return user?.loginEnabled ? toPublicUser(user) : null;
+}
+
+export async function getCurrentUser(userId: string): Promise<PublicUser> {
+  const user = await findActiveUser(userId);
+  if (!user) {
     throw new AppError(401, 'Authentication required', 'UNAUTHENTICATED');
   }
-  return toPublicUser(user);
+  return user;
+}
+
+// What the controller needs to know; it turns each case into HTTP.
+export type RefreshResult =
+  | { status: 'OK'; accessToken: string; refreshToken: string; user: PublicUser }
+  | { status: 'RACE' } // another tab used this cookie a moment ago; nothing was revoked
+  | { status: 'EXPIRED' }; // no usable session: the browser must log in again
+
+export async function refresh(rawToken: string | undefined): Promise<RefreshResult> {
+  if (!rawToken) {
+    return { status: 'EXPIRED' };
+  }
+
+  const rotated = await sessionStore.rotateSession(rawToken);
+  switch (rotated.status) {
+    case 'RACE':
+      return { status: 'RACE' };
+    case 'INVALID': // unknown or expired token
+    case 'REVOKED': // logged out, or the family expired
+    case 'REUSE': // replayed old token: the script has already revoked the family
+      return { status: 'EXPIRED' };
+    case 'OK': {
+      // Redis says which user; Postgres says whether they may still log in, and their role.
+      const user = await findActiveUser(rotated.userId);
+      if (!user) {
+        // Missing or disabled: end this session now. The new token belongs to the same
+        // family, so revoking it removes the whole family.
+        await sessionStore.revokeSession(rotated.token);
+        return { status: 'EXPIRED' };
+      }
+      const accessToken = await signAccessToken({ userId: user.id, role: user.role });
+      return { status: 'OK', accessToken, refreshToken: rotated.token, user };
+    }
+    default: {
+      // Exhaustiveness check: every case above returns, so `rotated` has type `never`
+      // here. If RotateResult ever gains a new status, this assignment stops compiling,
+      // instead of the new case slipping through unhandled.
+      const unreachable: never = rotated;
+      throw new Error(`Unhandled rotate result: ${JSON.stringify(unreachable)}`);
+    }
+  }
+}
+
+// Ends this browser's session. Unknown or already-revoked tokens are fine: the goal
+// (no live session for this cookie) is already met.
+export async function logout(rawToken: string | undefined): Promise<void> {
+  if (rawToken) {
+    await sessionStore.revokeSession(rawToken);
+  }
+}
+
+// Ends every session the user has, on every device, and audits it (SPEC rule 8).
+// Postgres and Redis can't share a transaction. The audit row is inserted first, inside a
+// Postgres transaction that commits only after the Redis revoke succeeds: if Redis fails,
+// the row is rolled back. The one gap left: the revoke succeeds and then the commit itself
+// fails, so sessions are gone with no row (rare, and the safe way round).
+export async function logoutAll(actor: AccessTokenClaims, ip: string): Promise<void> {
+  // `tx` has no type written: TypeScript infers it from what $transaction passes to the
+  // callback (contextual typing), so tx.auditLog.create is fully checked.
+  await prisma.$transaction(async (tx) => {
+    await tx.auditLog.create({
+      data: {
+        // Role ('OWNER' | 'TENANT') fits inside ActorType ('OWNER' | 'TENANT' | 'SYSTEM'),
+        // so no conversion is needed. If Role gains a value ActorType lacks, this breaks.
+        actorType: actor.role,
+        actorUserId: actor.userId,
+        action: 'LOGOUT_ALL',
+        entityType: 'USER',
+        entityId: actor.userId,
+        ip,
+      },
+    });
+    await sessionStore.revokeAllSessions(actor.userId);
+  });
 }

@@ -9,7 +9,9 @@ export type ErrorCode =
   | 'INVALID_CREDENTIALS' // wrong email or password (deliberately doesn't say which)
   | 'LOGIN_DISABLED' // right password, but the Owner has disabled this account
   | 'UNTRUSTED_ORIGIN' // state-changing request from a site not in CORS_ORIGIN
-  | 'RATE_LIMITED'; // too many attempts → wait Retry-After seconds
+  | 'RATE_LIMITED' // too many attempts → wait Retry-After seconds
+  | 'SESSION_EXPIRED' // refresh cookie missing, unknown, revoked or replayed → log in
+  | 'REFRESH_CONFLICT'; // another tab refreshed with the same cookie a moment ago → retry once
 
 // An error we throw on purpose, carrying the HTTP status to reply with.
 export class AppError extends Error {

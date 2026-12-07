@@ -1,12 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Role } from '../../../generated/prisma/enums.js';
 import { app } from '../../app.js';
 import { signAccessToken, verifyAccessToken } from '../../lib/jwt.js';
-import { hashPassword, verifyPassword } from '../../lib/password.js';
+import { verifyPassword } from '../../lib/password.js';
 import { prisma } from '../../lib/prisma.js';
 import { redis } from '../../lib/redis.js';
+import {
+  createUser,
+  getRefreshCookie,
+  PASSWORD,
+  postLogin,
+  sessionKeys,
+} from '../../test/authHelpers.js';
 import { LOGIN_EMAIL_LIMIT, LOGIN_IP_LIMIT, LOGIN_WINDOW_SECONDS } from './loginRateLimit.js';
 import { sessionStore } from './session.store.js';
 
@@ -21,53 +27,11 @@ vi.mock('../../lib/password.js', async (importOriginal) => {
 const verifyPasswordSpy = vi.mocked(verifyPassword);
 
 // These run the real app against the test Postgres and Redis db 1
-// (src/test/setup.ts empties both before each test).
-
-const ALLOWED_ORIGIN = 'http://localhost:5173'; // CORS_ORIGIN in vitest.config.ts
-const PASSWORD = 'correct horse battery staple';
-
-interface NewUser {
-  email?: string;
-  role?: Role;
-  password?: string | null; // null = invited tenant who hasn't set a password yet
-  loginEnabled?: boolean;
-}
-
-async function createUser(options: NewUser = {}) {
-  const password = options.password === undefined ? PASSWORD : options.password;
-  return prisma.user.create({
-    data: {
-      email: options.email ?? `tenant-${randomUUID()}@example.com`,
-      role: options.role ?? 'TENANT',
-      name: 'Test User',
-      passwordHash: password === null ? null : await hashPassword(password),
-      loginEnabled: options.loginEnabled ?? true,
-    },
-  });
-}
-
-function postLogin(body: object | string) {
-  return request(app).post('/api/v1/auth/login').set('Origin', ALLOWED_ORIGIN).send(body);
-}
-
-// Splits "rf_rt=abc; Max-Age=...; Path=/api/v1/auth; HttpOnly" into its value and attributes.
-function getRefreshCookie(res: request.Response): { value: string; attributes: string[] } {
-  const cookie = res.get('Set-Cookie')?.find((c) => c.startsWith('rf_rt='));
-  if (!cookie) throw new Error('Response did not set the rf_rt cookie');
-  const [pair = '', ...attributes] = cookie.split('; ');
-  return { value: pair.slice('rf_rt='.length), attributes };
-}
+// (src/test/setup.ts empties both before each test). Shared helpers: src/test/authHelpers.ts.
 
 // "scrypt$N$r$p$salt$hash" -> "scrypt$N$r$p"
 function scryptCost(hash: string | null | undefined): string {
   return (hash ?? '').split('$').slice(0, 4).join('$');
-}
-
-// Session keys only. Login attempts also leave rate-limit counters (auth:rl:...),
-// which a failed login is supposed to create.
-async function sessionKeys(): Promise<string[]> {
-  const keys = await redis.keys('auth:*');
-  return keys.filter((key) => !key.startsWith('auth:rl:'));
 }
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');

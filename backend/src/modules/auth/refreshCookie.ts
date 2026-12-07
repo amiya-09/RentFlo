@@ -1,4 +1,4 @@
-import type { CookieOptions, Response } from 'express';
+import type { CookieOptions, Request, Response } from 'express';
 import { env } from '../../config/env.js';
 import { SESSION_TTL_SECONDS } from './session.store.js';
 
@@ -25,4 +25,15 @@ export function setRefreshCookie(res: Response, token: string): void {
 
 export function clearRefreshCookie(res: Response): void {
   res.clearCookie(REFRESH_COOKIE_NAME, baseOptions);
+}
+
+// cookie-parser (mounted on the auth router) fills req.cookies. Its types say
+// `Record<string, any>`: an object with string keys whose values can be anything.
+// `any` would switch off type checking for whatever we do with the value, so we read it
+// as `unknown` and accept only a non-empty string. (It really can be something else:
+// cookie-parser turns a value starting with "j:" into parsed JSON.)
+export function readRefreshCookie(req: Request): string | undefined {
+  const cookies: Record<string, unknown> = req.cookies ?? {};
+  const value = cookies[REFRESH_COOKIE_NAME];
+  return typeof value === 'string' && value !== '' ? value : undefined;
 }

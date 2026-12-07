@@ -546,15 +546,15 @@ The analytics cache uses cache-aside keys like `analytics:summary:2026-10`, dele
 
 ## 5. REST API
 
-Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Tenant only (under `/me`, scoped by lease membership). **Any** = any logged-in user. **Public** = no auth.
+Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Tenant only (under `/me`, scoped by lease membership). **Any** = any logged-in user. **Public** = no auth. **Cookie** = needs only the `rf_rt` refresh cookie, no access token.
 
 ### Auth
 | Method | Path | Who | Purpose |
 |---|---|---|---|
 | POST | /auth/login | Public | Email + password → access token + refresh cookie |
-| POST | /auth/refresh | Public (cookie) | Rotate the refresh token, issue a new access token |
-| POST | /auth/logout | Any | Revoke the current device's refresh token |
-| POST | /auth/logout-all | Any | Revoke every refresh token for the user |
+| POST | /auth/refresh | Cookie | Rotate the refresh token; new access token + new cookie + user |
+| POST | /auth/logout | Cookie | End this device's session (family) and clear the cookie |
+| POST | /auth/logout-all | Any | End every session the user has, audited as `LOGOUT_ALL` |
 | POST | /auth/invite/accept | Public | Token + new password → activates the tenant account |
 | POST | /auth/password/forgot | Public | Email a reset link (always 200, so it doesn't reveal which emails exist) |
 | POST | /auth/password/reset | Public | Token + new password. Revokes all sessions. |
@@ -578,6 +578,8 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 | `LOGIN_DISABLED` | 403 | Show "account disabled, contact the owner" |
 | `UNTRUSTED_ORIGIN` | 403 | Nothing for the user to fix: a bug or a cross-site attack |
 | `RATE_LIMITED` | 429 | Show "too many attempts"; wait `Retry-After` seconds before retrying |
+| `SESSION_EXPIRED` | 401 | From `/auth/refresh`: no usable session (cookie missing, unknown, revoked or replayed). Drop the in-memory token and show login |
+| `REFRESH_CONFLICT` | 409 | From `/auth/refresh`: another tab refreshed with the same cookie a moment ago. Wait briefly and retry once (the jar now holds the winner's cookie) |
 
 Client mistakes caught by `express.json()` (malformed JSON, body too large) keep their 4xx status and message, with no code; Zod failures are 400 `Validation failed` with `details`.
 
@@ -589,7 +591,11 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - `POST /auth/login` body: `email` (trimmed, lowercased, must be an email), `password` (1–128 chars; the 12-char minimum applies when setting a password, not checking one).
 - Unknown email, a user with no password yet (invited tenant) and a wrong password all return the same 401 `INVALID_CREDENTIALS`, and **each runs exactly one scrypt check**: the first two verify against a dummy hash made at startup with `hashPassword()`, so it always has the current cost settings. Response time doesn't reveal which emails exist.
 - `loginEnabled = false` is checked only **after** a correct password → 403 `LOGIN_DISABLED`. Only someone who knows the password learns the account is disabled.
-- On success: `createSession` (Redis first, so a Redis outage fails before any Postgres write) → `lastLoginAt` → sign the access token → set the cookie → 200 `{ accessToken, expiresIn: 900, user: { id, email, name, role } }`. `Cache-Control: no-store`.
+- On success: **re-login revoke** (below) → `createSession` (Redis first, so a Redis outage fails before any Postgres write) → reset the email limit → `lastLoginAt` → sign the access token → set the cookie → 200 `{ accessToken, expiresIn: 900, user: { id, email, name, role } }`. `Cache-Control: no-store`.
+- **Re-login revoke:** if the login request carries an `rf_rt` cookie, that session is revoked just before `createSession`. Otherwise the new cookie overwrites the old one and the old family stays alive in Redis for up to 30 days with nobody able to use or log it out (it also stays in the user's set).
+  - It runs only **after** the password and disabled checks, so a typo, a 401, a 403 or a 429 never logs anyone out.
+  - The session is revoked whoever it belongs to: a different user logging in on a shared browser ends the previous user's session too, because that cookie is about to be overwritten.
+  - An unknown, expired or already-revoked cookie is a no-op (`revokeSession` finds no record); a stale cookie never fails a login.
 - `GET /auth/me` reloads the user from Postgres; a missing or disabled user gets 401 `UNAUTHENTICATED`, so disabling takes effect on the next `/me`, not after 15 minutes.
 - Rate-limited per IP and per email (below).
 
@@ -606,11 +612,12 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - The 11th attempt on an email is refused **even with the right password**; otherwise the limit would stop nothing.
 - Client IP is `req.ip`, governed by `TRUST_PROXY` (an integer number of reverse-proxy hops, default 0, passed to `app.set('trust proxy', n)`). Never `true`: that trusts the leftmost `X-Forwarded-For` entry, which the client writes, so each request could claim a new IP.
 - Redis down → `hit()` throws → 500 (fail closed; login needs Redis anyway).
+- **`/auth/refresh` is not rate-limited (decision).** Rate limits protect what is guessable or expensive, and refresh is neither: a refresh token is 256 random bits (guessing is hopeless) and a refresh costs one Lua call, one Postgres read and one JWT signature, no scrypt. A stolen token is handled by reuse detection, not by counting. A per-IP limit would also hit tenants behind a shared NAT, since every page load calls `/refresh`. Revisit together with a general API rate limit; `createFixedWindowLimiter` makes adding one a few lines.
 
 **Refresh cookie** (`src/modules/auth/refreshCookie.ts`)
 - `rf_rt`, `HttpOnly`, `SameSite=Strict`, `Path=/api/v1/auth`, `Max-Age` 30 days (= `SESSION_TTL_SECONDS`), `Secure` in production only (dev is plain http://localhost).
 - `clearRefreshCookie` uses the same name and options: browsers delete a cookie only when name, path and domain match.
-- Reading it (piece 5) uses `cookie-parser`.
+- Read with `cookie-parser`, mounted on the auth router only (the browser sends `rf_rt` only under `/api/v1/auth`); no secret, since cookies aren't signed. `readRefreshCookie(req)` accepts only a non-empty string: `req.cookies` is typed `any`, and cookie-parser turns a `j:`-prefixed value into parsed JSON, so anything else counts as no cookie.
 
 **Origin check** (`src/middleware/requireTrustedOrigin.ts`)
 - Router-level on `/api/v1/auth`, so every state-changing auth route gets it. Skips GET, HEAD and OPTIONS.
@@ -632,8 +639,27 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - `rotateSession(token, now?)` is one Lua script, so it is atomic. Results: `INVALID` (unknown token), `REVOKED` (family gone), `RACE` (token already used ≤ 10 s ago: parallel refresh, nothing revoked), `REUSE` (used > 10 s ago: family revoked, likely theft), `OK` (old token marked used, new record written, TTL of the family **and the user set** reset to 30 days). The set gets the same TTL because every family expires at most 30 days after its last refresh, so the set always outlives them.
 - `revokeSession(token)` deletes the family and removes it from the set; old token records just expire, since rotation checks the family first. `revokeAllSessions(userId)` reads the set, then in one `MULTI` deletes those families and `SREM`s exactly those ids (deleting the whole set could orphan a family created by a login in between).
 - No role in Redis: the refresh endpoint reloads the user from Postgres, so a disabled account or role change applies within one access-token lifetime.
-- Piece 5 maps results to HTTP: `RACE` → 409 `REFRESH_CONFLICT`; `INVALID`/`REVOKED`/`REUSE` → 401 `SESSION_EXPIRED`.
 - Limits: `now` comes from the API server's clock (lets tests step past the grace window; multiple servers would need synced clocks). The script builds key names from the token record, which Redis Cluster forbids; fine for one Redis instance.
+
+**Refresh, logout and logout-all** (`src/modules/auth/auth.service.ts`, `auth.controller.ts`)
+- `POST /auth/refresh` needs only the cookie (it is how the page gets an access token on load). Every response has `Cache-Control: no-store`.
+
+| Situation | Response | Cookie |
+|---|---|---|
+| No cookie (or not a string) | 401 `SESSION_EXPIRED`, no Redis call | cleared |
+| `OK`, user active | 200 `{ accessToken, expiresIn: 900, user }` (same body as login) | new token set |
+| `OK`, user missing or disabled | family revoked (via the new token, same family), 401 `SESSION_EXPIRED` | cleared |
+| `RACE` | 409 `REFRESH_CONFLICT`, nothing revoked | **untouched**: tabs share one jar, which now holds the winner's cookie; clearing it would log the winner out |
+| `INVALID` / `REVOKED` / `REUSE` | 401 `SESSION_EXPIRED` (for `REUSE` the script already revoked the family) | cleared |
+
+- After `OK` the user is read from Postgres; the new access token's role comes from there, so a role change applies at the next refresh.
+- The service returns `{ status: 'OK' | 'RACE' | 'EXPIRED' }` and the controller maps it to HTTP; both switches end in a `never` exhaustiveness check. Headers set before the throw (the cleared cookie) are kept by `errorHandler`.
+- `POST /auth/logout` needs only the cookie, because the access token may already have expired. It returns **204 for any cookie or none** (unknown or already-revoked tokens are a no-op) and clears the cookie. If Redis is down it returns **500 and keeps the cookie**: the revoke runs before the cookie is cleared, so the browser never drops a cookie whose session is still alive in Redis (that session would be orphaned, and the user would wrongly think they were logged out). The user can retry.
+- `POST /auth/logout-all` needs an access token (`requireAuth`). It revokes every family in the user's set, writes one `AuditLog` row (`LOGOUT_ALL`, entity `USER`, actor = caller, `ip` normalised like the rate limiter's key), clears this browser's cookie and returns 204.
+  - SPEC rule 8 wants the audit row in the same transaction as the change, but the change is in Redis, which can't join a Postgres transaction. The row is inserted first inside `prisma.$transaction`, then the Redis revoke runs, and the transaction commits only if the revoke succeeded. Redis failure → rollback, no row, 500.
+  - Remaining gap: the revoke succeeds and then the commit itself fails (sessions gone, no row). Rare, and it fails toward safety. Revoke-then-insert would hit the same gap more often (an insert can fail on a constraint).
+  - A refresh racing logout-all is safe either way: if it rotates first, logout-all then deletes that family and the new token dies on its next use; if it runs after, the family is gone (`REVOKED`). A login between `SMEMBERS` and the `MULTI` keeps its new family, which is correct (it happened after the click).
+- All three are POSTs on the auth router, so the router-level Origin check covers them.
 
 **Testing** (`vitest.config.ts`, `src/test/`)
 - Tests use `TEST_DATABASE_URL` (database name must end in `_test`) and `TEST_REDIS_URL` (must be db 1); `src/test/guard.ts` enforces both and the config fails fast if they are wrong.
@@ -826,7 +852,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - *Concurrent lease activation for the same flat:* the partial unique index rejects the second one, and the API returns 409.
 - *A roommate leaves mid-term:* this is a renewal with the new roster. The deposit and credit are transferred.
 - *Two flat numbers "101" on different floors of the same building:* not prevented in the DB (uniqueness is per floor). The service warns about it.
-- *Tenant disabled while logged in:* refresh tokens are revoked immediately. The access token stays valid for at most 15 minutes.
+- *Tenant disabled while logged in:* today, the next `/auth/refresh` revokes the family and returns 401, and `/auth/me` refuses at once. When the Owner's "disable login" action is built (tenant management), it must also call `revokeAllSessions`, so every session ends at once instead of at its next refresh. The access token stays valid for at most 15 minutes either way.
 
 **Known risks and limitations (accepted)**
 - *Owner lockout by email limit:* anyone who knows the Owner's (or a tenant's) email can send 10 bad attempts and block that login for 15 minutes, repeatedly. Accepted for now because the lockout is short and self-clearing.
@@ -835,9 +861,9 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - *IPv6 counted per address, not per /64:* one home connection usually controls a whole /64 (2⁶⁴ addresses), so an IPv6 attacker can rotate addresses to dodge the per-IP limit. The per-email limit still applies. Fix if needed: bucket IPv6 keys by their /64 prefix.
 - *Shared IPs:* tenants behind one carrier-grade NAT or hostel IP share the 20-per-15-minutes IP budget. Fine at this app's scale.
 - *Fixed-window burst:* up to 2× the limit can land around a window boundary (end of one window + start of the next). Acceptable for login.
-
-**To build (piece 5)**
-- *Logging in again on the same browser:* if the login request already carries an `rf_rt` cookie, revoke that session before creating the new one. Otherwise the old family is unreachable (its cookie is overwritten) but stays alive in Redis for up to 30 days, and still counts in the user's set.
+- *Access tokens outlive logout:* after logout or logout-all, an access token already issued stays valid for up to 15 minutes, because verifying it needs no Redis or DB lookup. The frontend must drop its in-memory token on logout. Fix if needed: a per-user token version in Postgres checked by `requireAuth` (one lookup per request), or a short-lived denylist in Redis.
+- *Lost refresh response:* if a refresh succeeds but its response never arrives, the client still holds the old cookie. Resending it within 10 s gets 409; after that it looks like reuse, the family is revoked and the user must log in again. The price of rotation with reuse detection.
+- *Logout-all audit gap:* sessions revoked but no `LOGOUT_ALL` row if the Postgres commit fails after the Redis revoke (see "Refresh, logout and logout-all").
 
 **Open (decide later, not blocking the schema)**
 1. **Onboarding existing tenants from Excel.** A backdated lease (`startDate` months ago) is billed from the current month only, and past dues would be entered as CHARGE invoices. Do we need a bulk import?
