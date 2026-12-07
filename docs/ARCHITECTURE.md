@@ -19,7 +19,7 @@ Contents
 | Topic | Decision | Why |
 |---|---|---|
 | IDs | UUIDv7 (`@default(uuid(7)) @db.Uuid`) | Time-ordered, so new rows append to the end of the B-tree (unlike random UUIDv4). Not sequential, so IDs don't reveal counts. |
-| Money | `Int` paise, every field named `…Paise` | Floats can't represent 0.1 exactly. Int32 max is ₹2.14 crore per value, which is plenty for one rent, deposit or expense. Sums are done in JS numbers (safe to 2^53). |
+| Money | `Int` paise, every field named `…Paise`. The API takes and returns integer paise as JSON numbers; the frontend converts rupees. Zod (`positivePaiseSchema`, `nonNegativePaiseSchema` in `src/lib/validation.ts`) rejects fractions, strings and values above Int32 max with 400. | Floats can't represent 0.1 exactly. Int32 max is ₹2.14 crore per value, which is plenty for one rent, deposit or expense. Sums are done in JS numbers (safe to 2^53). Above Int32 max Postgres fails with "integer out of range", which would surface as a 500. |
 | Calendar dates | `@db.Date` (lease start/end, due date, period, incurredOn) | A due date is a *day*, not an instant. Storing midnight UTC would show the wrong day in IST. |
 | "Today" | Computed in `AppSettings.timezone` (Asia/Kolkata) | Cron at 00:30 IST is still the previous day in UTC. |
 | Deletion | Every relation is `onDelete: Restrict` | Prisma's default for optional relations is `SetNull`, which would silently orphan an Expense when a Building is deleted. With Restrict, Postgres refuses instead. |
@@ -30,8 +30,9 @@ Contents
 | Auth | One `User` table (role OWNER/TENANT). Access JWT (15 min) in memory. Refresh token in an httpOnly cookie, stored in Redis with rotation. | One login flow for both roles. `logout-all` revokes every session family listed in the user's Redis set (§5 Sessions). |
 | Routing | Owner routes: `/api/v1/<module>` behind `requireRole('OWNER')`. Tenant routes: `/api/v1/me/...` behind `requireRole('TENANT')`, scoped by **lease membership** (§2.6). | Tenant routes never accept a tenantId from the client, which makes IDOR (reading another tenant's data by changing an ID) structurally impossible. |
 | Lock order | One global order for row locks: **Building → Floor → Flat → Tenant**, then rows that belong to those (User, AuthToken, leases later). Several rows of one level are locked **in id order**. Locks are taken at the start of the transaction, and the clock is read after them. | Two transactions that lock the same rows in the same order queue instead of deadlocking. Phase 3 lease creation locks a Flat and several Tenants together, and piece 10's cascade locks many floors and flats, so the order covers both. Deadlocks are real: piece 7's mutation test with the order reversed made Postgres abort a transaction (Prisma `P2034`). |
-| Pagination | Every growing list (buildings; later flats, tenants): `?limit` (1–100, default 50) and `?cursor` (the last id of the previous page). Rows ordered by `id` ascending (UUIDv7, so oldest first). Response `{ items, nextCursor }`, `nextCursor` null on the last page. `src/lib/pagination.ts`. Short bounded lists (a building's floors, at most 206) return `{ items }` unpaginated. | Keyset, not `OFFSET`: pages don't shift when rows are added mid-browse, and Postgres seeks into the primary-key index instead of counting past skipped rows. A plain `id > cursor` rather than Prisma's `cursor:` option, which needs the cursor row to still exist (hard delete can remove it). |
+| Pagination | Every growing list (buildings, flats; later tenants): `?limit` (1–100, default 50) and `?cursor` (the last id of the previous page). Rows ordered by `id` ascending (UUIDv7, so oldest first). Response `{ items, nextCursor }`, `nextCursor` null on the last page. `src/lib/pagination.ts`. Short bounded lists (a building's floors, at most 206) return `{ items }` unpaginated. | Keyset, not `OFFSET`: pages don't shift when rows are added mid-browse, and Postgres seeks into the primary-key index instead of counting past skipped rows. A plain `id > cursor` rather than Prisma's `cursor:` option, which needs the cursor row to still exist (hard delete can remove it). |
 | Query flags | `?archived=true` etc. accept exactly `true`, `false`, `1`, `0` (case-sensitive), else 400 (`queryFlagSchema`). | `z.coerce.boolean()` turns `"false"` into `true`; `z.stringbool()`'s defaults also accept yes/no, on/off, y/n, enabled/disabled in any case. A narrow list keeps the contract small. |
+| Warnings | A write that succeeds but deserves a second look returns `warnings: [{ code, message }]` beside the record (first used by flats: `FLAT_NUMBER_IN_BUILDING`). The key is always present, `[]` when there's nothing to say. `WarningCode` is a separate union from `ErrorCode`. | Advice must not block the save (that would be an error), but the frontend should show it. Always sending the array means the client never checks whether the key exists. |
 
 ---
 
@@ -590,6 +591,7 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 | `INVALID_INVITE` | 400 | From `/auth/invite/accept`: the link is unknown, expired, used or replaced (deliberately not saying which). Show "ask the owner for a new invite" |
 | `ARCHIVED` | 409 | The record, or the parent it's being added to, is archived, so it's read-only. Offer "unarchive" |
 | `FLOOR_NUMBER_TAKEN` | 409 | That floor number already exists in the building, possibly on an archived floor (the message says so) |
+| `FLAT_NUMBER_TAKEN` | 409 | That flat number already exists on the floor, possibly on an archived flat (the message says so) |
 
 Client mistakes caught by `express.json()` (malformed JSON, body too large) keep their 4xx status and message, with no code; Zod failures are 400 `Validation failed` with `details`.
 
@@ -707,7 +709,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 |---|---|---|---|
 | GET | /buildings | O | List, paginated (`?limit&cursor`; `?archived=true` to include archived). **Built (piece 8)** |
 | POST | /buildings | O | Create. **Built (piece 8)** |
-| GET | /buildings/:id | O | Detail with floors (**built, piece 8**); flats and occupancy added in piece 9 |
+| GET | /buildings/:id | O | Detail with floors. **Built (piece 8)**. Flats are not nested here (a building can have hundreds); use `GET /flats?buildingId=…` |
 | PATCH | /buildings/:id | O | Update. **Built (piece 8)** |
 | POST | /buildings/:id/archive | O | Guarded cascade archive (Rule 6) |
 | POST | /buildings/:id/unarchive | O | Unarchive, restoring the children the cascade archived (matching `archivedAt`, Rule 6) |
@@ -717,10 +719,10 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 | PATCH | /floors/:id | O | Update. **Built (piece 8)** |
 | POST | /floors/:id/archive · /unarchive | O | Archive (cascades to flats) / unarchive (restores the flats it archived) |
 | DELETE | /floors/:id | O | Hard delete if no history |
-| GET | /flats | O | List (`?buildingId&floorId&occupancy=vacant\|occupied&archived`) |
-| POST | /floors/:id/flats | O | Create a flat |
-| GET | /flats/:id | O | Detail with current lease, lease history and requests |
-| PATCH | /flats/:id | O | Update |
+| GET | /flats | O | List, paginated (`?buildingId&floorId&occupancy=vacant\|occupied&archived&limit&cursor`). **Built (piece 9)** |
+| POST | /floors/:id/flats | O | Create a flat; returns `{ flat, warnings }`. **Built (piece 9)** |
+| GET | /flats/:id | O | Detail: `{ flat, floor, building, occupied }`. **Built (piece 9)**. Phase 3 adds `currentLease` and `leaseHistory`; Phase 6 adds maintenance requests; documents when built |
+| PATCH | /flats/:id | O | Update; returns `{ flat, warnings }`. **Built (piece 9)** |
 | POST | /flats/:id/archive · /unarchive | O | Archive / unarchive |
 | DELETE | /flats/:id | O | Hard delete if no history |
 
@@ -734,6 +736,17 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - **Duplicate floor number → 409 `FLOOR_NUMBER_TAKEN`** from the `Floor_buildingId_number_key` unique index (no pre-check; same pattern as `EMAIL_TAKEN`), on create and PATCH. An archived floor keeps its number, and the message says so.
 - **Creating a floor share-locks its building** (`SELECT … FOR SHARE`, `property.locks.ts`) before checking it isn't archived. The floor's foreign key only takes a KEY SHARE lock, which doesn't conflict with an `UPDATE` of `archivedAt`, so without it "check, then insert" could interleave with piece 10's cascade archive and leave a live floor under an archived building. `FOR SHARE` rather than `FOR UPDATE`: two floor creations in one building needn't wait for each other, but an archive waits for both. A race test pauses a floor creation after the lock and shows a concurrent archive still waiting.
 - No audit rows for create or edit (Rule 8 lists archive, unarchive and delete, which come in piece 10).
+**Flats** (`src/modules/property/flats.*`, piece 9)
+- Routes: `POST /floors/:id/flats` on the floors router (a flat is created through its floor, as a floor through its building); `GET /flats`, `GET /flats/:id`, `PATCH /flats/:id` on a new Owner-only `/flats` router.
+- **Fields:** `number` is trimmed and **uppercased**, 1–20 characters, letters and digits in groups joined by a single `-` or `/` (`101`, `A-2`, `G1`, `B/12`, `PH-1`); spaces are rejected rather than collapsed. `bedrooms?` 0–20 (0 = studio), `areaSqft?` 1–100,000, `defaultRentPaise?` 1…Int32 max (it pre-fills a lease, and `Lease_money` needs rent > 0), `defaultDepositPaise?` 0…Int32 max (0 = no deposit), `notes?` 1–2,000 trimmed (Owner-only). PATCH follows the building/floor rules (absent = leave, `null` clears, `{}` or unknown keys 400); `floorId` is not accepted.
+- **Flat view:** the flat's own fields plus `occupied`, `floor: { id, number, label }` and `building: { id, name }`, so "101" in an Owner-wide list isn't ambiguous. All loaded in one query (`include`).
+- **Occupancy is derived** (`src/lib/occupancy.ts`): a flat is occupied while it has a lease in `LIVE_LEASE_STATUSES` (ACTIVE, NOTICE). `?occupancy=occupied` is `leases: { some: live }` and `vacant` is `leases: { none: live }` (Postgres `EXISTS` / `NOT EXISTS`, served by the `Lease(flatId, status)` index); `none` also matches flats that never had a lease, which `some: { status: { notIn: live } }` would miss. Each item's `occupied` comes from a filtered `_count` of live leases in the same query. Until lease endpoints exist every flat is vacant, which is correct.
+- **List filters** are ANDed conditions in one `where: { AND: [...] }` with the cursor, so paging walks the filtered set. A `buildingId` and `floorId` that don't match, or an unknown id, return an empty list (200), not 404; a malformed id or `occupancy` value is 400. `archived` checks the flat's own `archivedAt` (a live flat never sits under an archived parent).
+- **Duplicate number on the same floor → 409 `FLAT_NUMBER_TAKEN`** from the `Flat_floorId_number_key` unique index, on create and PATCH. Because numbers are uppercased first, `a-101` collides with `A-101`. An archived flat keeps its number.
+- **Same number on another floor of the building:** allowed, with warning `FLAT_NUMBER_IN_BUILDING` (§1 Warnings), e.g. "Flat 101 also exists on floors 0 (archived), 1 and 2 of this building." Archived flats count, because unarchiving one brings the clash back. The query runs in the write's transaction. PATCH warns only when `number` is in the body.
+- **Creating a flat locks both parents in the global order:** read the floor's `buildingId` without a lock (it can't change: floor PATCH rejects it), then `FOR SHARE` the building, then the floor (`lockFloorForShare`). If the floor is gone by then (piece 10's hard delete), 404 "Floor not found". An archived building gives 409 (checked first), then an archived floor. Two race tests pause a creation after both locks and show an archive of the floor, and of the building, still waiting.
+- **PATCH takes no locks:** it changes only the flat's own row (flats can't move floors), with the same conditional `updateMany` and re-read as floors.
+
 - **Cascade unarchive by matching timestamp (decided; built in piece 10, Rule 6):** the cascade archive reads the clock **once** and writes that same `Date` to the parent and every child it archives, so equality is exact. Unarchiving a building or floor restores only the children whose `archivedAt` equals the parent's. A child archived separately earlier has a different timestamp and stays archived. A child can't be unarchived while its parent is archived. Piece 10 tests both of those cases. No schema change is needed.
 
 ### Tenants
@@ -914,7 +927,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - *Damages exceed deposit + credit:* the Owner raises a CHARGE invoice on the ended lease for the shortfall.
 - *Concurrent lease activation for the same flat:* the partial unique index rejects the second one, and the API returns 409.
 - *A roommate leaves mid-term:* this is a renewal with the new roster. The deposit and credit are transferred.
-- *Two flat numbers "101" on different floors of the same building:* not prevented in the DB (uniqueness is per floor). The service warns about it.
+- *Two flat numbers "101" on different floors of the same building:* not prevented in the DB (uniqueness is per floor). The service returns a `FLAT_NUMBER_IN_BUILDING` warning (§5 Flats).
 - *Tenant disabled while logged in:* today, the next `/auth/refresh` revokes the family and returns 401, and `/auth/me` refuses at once. When the Owner's "disable login" action is built (tenant management), it must also call `revokeAllSessions`, so every session ends at once instead of at its next refresh. The access token stays valid for at most 15 minutes either way.
 
 **Known risks and limitations (accepted)**
@@ -934,6 +947,9 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - *Redis fails after an accept commits:* the answer is 500, but the password is set and the token used, so the link no longer works. **The future frontend must tell the tenant to log in with their new password instead of retrying the link** (retrying gives the generic 400, which would wrongly suggest asking for a new invite).
 - *Disable and archive must expire live invites:* when the Owner's disable-login and archive actions are built, they should call `expireLiveInvites` (under the Tenant lock). Accept already refuses such tenants with 403, so this is defence in depth, and it stops a forgotten link working after a later re-enable.
 - *Invite accepts record when, not from where:* no audit row, so the accepting IP isn't stored (see "Accepting an invite").
+- *The duplicate-number warning can miss a race:* two flats "101" created at the same moment on two floors of one building each check before the other commits, so neither warns. The warning is advice and the database doesn't enforce it, so this is accepted; the next edit of either number shows it.
+- *Flats can't move to another floor:* a real flat never moves, and moving one with lease history would silently change the address on past agreements and receipts. A data-entry mistake (no history yet) is fixed by deleting and recreating the flat (piece 10's hard delete).
+- *No DB CHECK on Flat's default money fields:* `defaultRentPaise` and `defaultDepositPaise` are pre-fill defaults, not financial records, so Zod alone guards them (≥ 1 and ≥ 0). The real figures on `Lease` already have `Lease_money`. Add a CHECK in a later migration if another writer appears.
 - *Tenant email change is a later piece:* Phase 2's `PATCH /tenants/:id` changes name, phone and profile fields only. Changing the login email touches login, live invites (sent to the old address) and sessions, so it gets its own plan.
 
 **Open (decide later, not blocking the schema)**

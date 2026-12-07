@@ -47,3 +47,15 @@ export function parseIdParam(params: unknown, what: string): string {
 export const queryFlagSchema = z
   .stringbool({ truthy: ['true', '1'], falsy: ['false', '0'], case: 'sensitive' })
   .default(false);
+
+// Money (ARCHITECTURE §1): integer paise, sent as a JSON number. The frontend converts
+// rupees. z.number() doesn't coerce, so "150000" (a string) is a 400, and .int() rejects
+// 1500.5. The upper bound is Postgres's `integer` maximum: above it Postgres would fail
+// with "integer out of range", which we'd answer as a 500; Zod makes it a clean 400.
+export const INT32_MAX = 2_147_483_647;
+
+// Rent and other charges: at least 1 paisa (Lease_money requires rent > 0).
+export const positivePaiseSchema = z.number().int().min(1).max(INT32_MAX);
+
+// Deposits and similar amounts where 0 means "none".
+export const nonNegativePaiseSchema = z.number().int().min(0).max(INT32_MAX);

@@ -18,3 +18,16 @@ export async function lockBuildingForShare(
     SELECT "archivedAt" FROM "Building" WHERE id = ${buildingId}::uuid FOR SHARE`;
   return rows[0] ?? null;
 }
+
+// Same idea one level down: a flat creation share-locks its floor (after the building),
+// so archiving the floor waits for the new flat to commit.
+//
+// Returns the floor's archivedAt, or null if there is no such floor.
+export async function lockFloorForShare(
+  tx: Prisma.TransactionClient,
+  floorId: string,
+): Promise<{ archivedAt: Date | null } | null> {
+  const rows = await tx.$queryRaw<{ archivedAt: Date | null }[]>`
+    SELECT "archivedAt" FROM "Floor" WHERE id = ${floorId}::uuid FOR SHARE`;
+  return rows[0] ?? null;
+}
