@@ -555,7 +555,7 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 | POST | /auth/refresh | Cookie | Rotate the refresh token; new access token + new cookie + user |
 | POST | /auth/logout | Cookie | End this device's session (family) and clear the cookie |
 | POST | /auth/logout-all | Any | End every session the user has, audited as `LOGOUT_ALL` |
-| POST | /auth/invite/accept | Public | Token + new password → activates the tenant account |
+| POST | /auth/invite/accept | Public | Token + new password → activates the tenant account and logs them in (same response as login). **Built (piece 7)** |
 | POST | /auth/password/forgot | Public | Email a reset link (always 200, so it doesn't reveal which emails exist) |
 | POST | /auth/password/reset | Public | Token + new password. Revokes all sessions. |
 | GET | /auth/me | Any | Current user + role |
@@ -584,6 +584,7 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 | `EMAIL_TAKEN` | 409 | Another user (a tenant or the Owner) already has this email |
 | `INVITE_NOT_ALLOWED` | 409 | Show the message: tenant archived, login disabled, or already set a password |
 | `EMAIL_SEND_FAILED` | 502 | The change was saved but the email failed; offer "try again" |
+| `INVALID_INVITE` | 400 | From `/auth/invite/accept`: the link is unknown, expired, used or replaced (deliberately not saying which). Show "ask the owner for a new invite" |
 
 Client mistakes caught by `express.json()` (malformed JSON, body too large) keep their 4xx status and message, with no code; Zod failures are 400 `Validation failed` with `details`.
 
@@ -611,6 +612,10 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 |---|---|---|---|
 | 20 attempts per IP | `auth:rl:login:ip:<ip>` (`::ffff:` IPv4-mapped addresses normalised) | 15 min fixed | Never early: otherwise one valid account could clear the counter |
 | 10 attempts per email | `auth:rl:login:email:<sha256(normalised email)>` | 15 min fixed | On a successful login (correct password, enabled account), after the session is created |
+| 10 invite accepts per IP | `auth:rl:invite:ip:<ip>` | 15 min fixed | Never early. Counted before Zod, so invalid bodies count too |
+| 5 invite re-sends per tenant | `tenants:rl:invite:<tenantId>` | 1 hour fixed | Never early |
+
+- **Why limit invite accepts** when the token can't be guessed: a request with a *live* token makes the server run scrypt (~100 ms of CPU, 32 MiB), so someone holding a link could fire many in parallel; all but one lose the claim, but each has already paid for scrypt. Junk tokens never reach scrypt (pre-check). A real tenant accepts once and maybe retries a couple of times; 10 leaves room for a family on one Wi-Fi. Per IP, not per token: nobody can guess tokens, so a per-token count protects nothing.
 
 - Every attempt counts, including malformed bodies (IP) and unknown emails (email), so a 429 reveals nothing about which accounts exist. Both limits return the same 429 body; `errorHandler` adds `Retry-After` and `Cache-Control: no-store` for `RateLimitedError`.
 - The 11th attempt on an email is refused **even with the right password**; otherwise the limit would stop nothing.
@@ -644,6 +649,22 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - `revokeSession(token)` deletes the family and removes it from the set; old token records just expire, since rotation checks the family first. `revokeAllSessions(userId)` reads the set, then in one `MULTI` deletes those families and `SREM`s exactly those ids (deleting the whole set could orphan a family created by a login in between).
 - No role in Redis: the refresh endpoint reloads the user from Postgres, so a disabled account or role change applies within one access-token lifetime.
 - Limits: `now` comes from the API server's clock (lets tests step past the grace window; multiple servers would need synced clocks). The script builds key names from the token record, which Redis Cluster forbids; fine for one Redis instance.
+
+**Accepting an invite** (`src/modules/auth/invite.service.ts`, `src/lib/inviteTokens.ts`)
+- `POST /auth/invite/accept` is public (the one-time token is the credential) and on the auth router, so the Origin check applies. Body: `token` (string, 1–256), `password` (`newPasswordSchema`: 12–128 characters, not trimmed, **no composition rules**, following NIST SP 800-63B; the 128 cap also bounds scrypt work).
+- Order: Origin check → per-IP limit (before Zod) → Zod → pre-check → scrypt → transaction → log in.
+  1. **Pre-check** (`findLiveInvite`, read-only, no locks): the token's hash must be a live INVITE (`usedAt` null, `expiresAt > now`). Otherwise the generic 400 at once, **without scrypt**, so junk, used, expired and replaced tokens cost one indexed read. Only an optimisation; the claim is the real gate.
+  2. **`hashPassword` before the transaction**, so no row locks or pooled connection are held during ~100 ms of scrypt. If scrypt fails, nothing has been claimed and the link still works.
+  3. **One transaction:**
+     - Lock the **Tenant row first** (`SELECT … WHERE "userId" = … FOR UPDATE`), the same lock order as re-send. Claiming the token first and then waiting for the tenant could deadlock with a re-send holding them the other way round. No Tenant row (e.g. a token on the Owner) → generic 400.
+     - **Claim** (`claimInvite`): one conditional `UPDATE … SET usedAt = now WHERE tokenHash = … AND type = INVITE AND usedAt IS NULL AND expiresAt > now`. Count 1 = ours. If two requests race, Postgres makes the second wait on the row and re-checks the condition against the committed row, so it matches nothing: the token works **exactly once**. The clock is read after the lock, so a re-send we waited for has already expired the token.
+     - Not a TENANT, or a password already set → generic 400. Archived or login disabled → **403 `LOGIN_DISABLED`** (same as login: said only after the token is proven valid). Every failure rolls back, **including the claim**, so the same link works if the Owner re-enables the tenant.
+     - Set `passwordHash`, then expire every other live invite (`expireLiveInvites`).
+  4. **After commit:** `startSession` (shared with login): revoke this browser's `rf_rt` session if any, `createSession`, `lastLoginAt`, sign → 200 `{ accessToken, expiresIn: 900, user }`, refresh cookie, `Cache-Control: no-store`.
+- **One generic 400 `INVALID_INVITE`** for unknown, malformed, expired, used, replaced, non-tenant and already-active tokens, with a byte-identical body. The endpoint is public: distinct answers would tell whoever holds a link whether the account is already active or a newer invite exists. The fix is the same in every case (ask the Owner for a new invite), so distinct messages would only add frontend branches leading to the same button.
+- **Not audited (decision).** SPEC rule 8 audits the Owner's *invite* (piece 6); accepting is the tenant finishing that flow. `AuthToken.usedAt` and `User.lastLoginAt` record **when**, but **not the IP**: a conscious trade-off to avoid an enum migration for a low-risk event. Revisit if accepts ever need investigating (an `INVITE_ACCEPTED` action with the IP).
+- Defence in depth for two simultaneous accepts: **three** layers each stop the second one on their own: the Tenant lock (serialises them), the conditional claim (the second matches no row), and the "password already set" check (the second sees the first's committed password). The two-tabs test only fails when all three are removed (verified by mutation). The first two are also tested in isolation: the claim by "link replaced while hashing", the lock by "re-send arrives mid-accept".
+- Wrong lock order was tested too: claiming the token before locking the Tenant row makes an accept and a re-send deadlock. Postgres aborts one transaction (Prisma `P2034`, "write conflict or deadlock") and the re-send gets a 500.
 
 **Refresh, logout and logout-all** (`src/modules/auth/auth.service.ts`, `auth.controller.ts`)
 - `POST /auth/refresh` needs only the cookie (it is how the page gets an access token on load). Every response has `Cache-Control: no-store`.
@@ -722,7 +743,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
   - Rate-limited per tenant: 5 per hour (`tenants:rl:invite:<tenantId>`, fixed window) → 429 `RATE_LIMITED`. Owner-only, so this protects the tenant's inbox and the email provider's quota and reputation, not against guessing.
   - Malformed or unknown id → 404 `NOT_FOUND` (a malformed id never reaches Postgres).
   - In one transaction: `SELECT … FROM "Tenant" … FOR UPDATE`, then 409 `INVITE_NOT_ALLOWED` if archived, login disabled, or a password is already set. Then expire every **live** INVITE token (`usedAt` null, `expiresAt > now` → `expiresAt = now`; never deleted, used and expired ones untouched), insert the new token, audit `TENANT_INVITED`. **200** `{ invite: { expiresAt, emailSent: true } }`.
-  - **Lock-order convention:** any tenant state change (re-send now; archive, disable later) locks the Tenant row first. Two re-sends then run one after the other and exactly one invite is live afterwards. The clock is read after taking the lock.
+  - **Lock-order convention:** any tenant state change (re-send, accepting an invite; archive, disable later) locks the Tenant row first, then touches token or user rows. Two re-sends then run one after the other and exactly one invite is live afterwards; a re-send and an accept queue instead of deadlocking. The clock is read after taking the lock.
 - **Invite token** (Decision #55): 32 random bytes (base64url, 256 bits); only `sha256` is stored in `AuthToken.tokenHash` (a fast hash is safe for 256 random bits); 7-day expiry; single use (`usedAt`, piece 7).
 - **Link:** `${APP_URL}/accept-invite#token=<raw>`. The fragment is never sent to any server, so the token stays out of access logs (ours, proxies, CDNs) and `Referer` headers, and email link scanners that prefetch GET URLs can't use it up. The accept page (piece 7) reads `location.hash`, POSTs it, and should remove it with `history.replaceState`. Remaining exposure: browser history (single use + 7 days limit it).
 - **Mailer (Strategy pattern):** `Mailer { sendInvite(email) }`. `createMailer(env)` picks the strategy at startup: today the console strategy (prints the link) outside production; in production there is none yet, so the app refuses to start (§6). Tests swap in `FakeMailer` (`src/test/fakeMailer.ts`) with `vi.mock`.
@@ -893,6 +914,9 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - *Invite email can fail after the commit:* the tenant and a live token exist but no email arrived. The Owner sees `emailSent: false` (create) or 502 (re-send) and re-sends. Moving sends onto the BullMQ `email.send` queue (§4.2) will add automatic retries.
 - *Two quick re-sends send two emails:* both succeed (one after the other under the row lock), but only the later link works; the earlier one is already expired. The email should say it replaces any earlier invite, and the frontend should disable the button while a request is pending. Capped at 5 per hour per tenant.
 - *Archived tenant's email is still taken:* creating a new tenant with it gives 409. The fix is to unarchive the existing tenant (later piece), not to create a second account.
+- *Redis fails after an accept commits:* the answer is 500, but the password is set and the token used, so the link no longer works. **The future frontend must tell the tenant to log in with their new password instead of retrying the link** (retrying gives the generic 400, which would wrongly suggest asking for a new invite).
+- *Disable and archive must expire live invites:* when the Owner's disable-login and archive actions are built, they should call `expireLiveInvites` (under the Tenant lock). Accept already refuses such tenants with 403, so this is defence in depth, and it stops a forgotten link working after a later re-enable.
+- *Invite accepts record when, not from where:* no audit row, so the accepting IP isn't stored (see "Accepting an invite").
 
 **Open (decide later, not blocking the schema)**
 1. **Onboarding existing tenants from Excel.** A backdated lease (`startDate` months ago) is billed from the current month only, and past dues would be entered as CHARGE invoices. Do we need a bulk import?
@@ -900,6 +924,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 3. **Deposit share for a departing roommate.** On renewal the whole deposit is transferred. A partial refund to the person leaving would need a REFUND allowed while HELD.
 4. **Per-person rent split.** Currently joint liability only. A split would need per-member invoice lines or allocations.
 5. **Utility billing.** The `UTILITY` line kind exists, but meter readings and the rate setup are not designed.
+6. **Breached-password check.** NIST SP 800-63B recommends rejecting known-breached passwords when one is set (invite accept, and later reset and change). Done with the HaveIBeenPwned range API (k-anonymity: only the first 5 hex characters of the SHA-1 are sent). It's an external call, so it needs approval; until then the only rule is 12–128 characters.
 
 ---
 

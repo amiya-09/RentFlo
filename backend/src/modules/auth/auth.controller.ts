@@ -3,8 +3,9 @@ import { AppError } from '../../lib/AppError.js';
 import { clientIp } from '../../lib/clientIp.js';
 import { ACCESS_TOKEN_TTL_SECONDS } from '../../lib/jwt.js';
 import { getAuth } from '../../middleware/requireAuth.js';
-import { loginBodySchema } from './auth.schemas.js';
+import { acceptInviteBodySchema, loginBodySchema } from './auth.schemas.js';
 import { getCurrentUser, login, logout, logoutAll, refresh } from './auth.service.js';
+import { acceptInvite } from './invite.service.js';
 import { clearRefreshCookie, readRefreshCookie, setRefreshCookie } from './refreshCookie.js';
 
 // Responses carrying tokens or account details must not be stored by browsers or proxies.
@@ -17,6 +18,17 @@ export async function loginHandler(req: Request, res: Response): Promise<void> {
   const body = loginBodySchema.parse(req.body);
   // The cookie this browser already has, so login can end that session (re-login revoke).
   const { accessToken, refreshToken, user } = await login(body, readRefreshCookie(req));
+
+  setRefreshCookie(res, refreshToken);
+  noStore(res);
+  res.status(200).json({ accessToken, expiresIn: ACCESS_TOKEN_TTL_SECONDS, user });
+}
+
+// Public: the one-time token is the credential. On success the tenant is logged in, with
+// exactly the same response, cookie and headers as login.
+export async function acceptInviteHandler(req: Request, res: Response): Promise<void> {
+  const body = acceptInviteBodySchema.parse(req.body); // ZodError → 400
+  const { accessToken, refreshToken, user } = await acceptInvite(body, readRefreshCookie(req));
 
   setRefreshCookie(res, refreshToken);
   noStore(res);

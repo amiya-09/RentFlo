@@ -4,12 +4,14 @@ import { env } from '../../config/env.js';
 import { requireAuth } from '../../middleware/requireAuth.js';
 import { requireTrustedOrigin } from '../../middleware/requireTrustedOrigin.js';
 import {
+  acceptInviteHandler,
   loginHandler,
   logoutAllHandler,
   logoutHandler,
   meHandler,
   refreshHandler,
 } from './auth.controller.js';
+import { acceptInviteIpLimit } from './inviteRateLimit.js';
 import { loginIpLimit } from './loginRateLimit.js';
 
 // Mounted at /api/v1/auth (app.ts), which is also the refresh cookie's Path.
@@ -30,5 +32,8 @@ authRouter.post('/login', loginIpLimit, loginHandler);
 // (ARCHITECTURE.md §5 "Rate limiting").
 authRouter.post('/refresh', refreshHandler);
 authRouter.post('/logout', logoutHandler);
+// Order: Origin check → per-IP limit (before Zod) → Zod → token pre-check → scrypt
+// → transaction (lock tenant, claim token, set password) → log in.
+authRouter.post('/invite/accept', acceptInviteIpLimit, acceptInviteHandler);
 authRouter.post('/logout-all', requireAuth, logoutAllHandler);
 authRouter.get('/me', requireAuth, meHandler);

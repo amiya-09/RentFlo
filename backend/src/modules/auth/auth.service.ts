@@ -33,6 +33,11 @@ function invalidCredentials(): AppError {
   return new AppError(401, 'Incorrect email or password', 'INVALID_CREDENTIALS');
 }
 
+// Shared by login and accepting an invite, so a disabled account reads the same everywhere.
+export function loginDisabled(): AppError {
+  return new AppError(403, 'This account has been disabled. Contact the owner.', 'LOGIN_DISABLED');
+}
+
 // Copies only the public fields, whatever the query happened to select.
 function toPublicUser(user: PublicUser): PublicUser {
   return { id: user.id, email: user.email, name: user.name, role: user.role };
@@ -68,7 +73,7 @@ export async function login(
   // Checked only after the password: someone who doesn't know it can't learn that the
   // account exists and is disabled.
   if (!user.loginEnabled) {
-    throw new AppError(403, 'This account has been disabled. Contact the owner.', 'LOGIN_DISABLED');
+    throw loginDisabled();
   }
 
   // Only here, after the password and disabled checks, so a typo or a blocked attempt

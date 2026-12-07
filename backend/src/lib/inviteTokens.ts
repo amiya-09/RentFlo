@@ -40,3 +40,35 @@ export async function expireLiveInvites(
   });
   return count;
 }
+
+// Read-only check that a token is a live invite, and whose. Used before any expensive work
+// (scrypt) so junk tokens cost one indexed read. Not a guarantee: the token can be used or
+// expired a moment later, so claimInvite inside the transaction is the real gate.
+// Takes `db` so it can run outside a transaction (the global client fits this type too).
+export async function findLiveInvite(
+  db: Prisma.TransactionClient,
+  tokenHash: string,
+  now: Date,
+): Promise<{ userId: string } | null> {
+  const token = await db.authToken.findUnique({ where: { tokenHash } });
+  if (!token || token.type !== 'INVITE' || token.usedAt !== null || token.expiresAt <= now) {
+    return null;
+  }
+  return { userId: token.userId };
+}
+
+// Marks the token used if, and only if, it is still a live invite: one conditional UPDATE.
+// If two requests race, Postgres makes the second UPDATE wait for the first transaction,
+// then re-checks `usedAt IS NULL` against the committed row and matches nothing, so a
+// token works exactly once. Returns whether this call claimed it.
+export async function claimInvite(
+  tx: Prisma.TransactionClient,
+  tokenHash: string,
+  now: Date,
+): Promise<boolean> {
+  const { count } = await tx.authToken.updateMany({
+    where: { tokenHash, type: 'INVITE', usedAt: null, expiresAt: { gt: now } },
+    data: { usedAt: now },
+  });
+  return count === 1;
+}

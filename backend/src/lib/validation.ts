@@ -7,6 +7,12 @@ import { z } from 'zod';
 // User.email is therefore case-insensitive in practice). 254 is the longest valid address.
 export const emailSchema = z.string().trim().toLowerCase().max(254).pipe(z.email());
 
+// A password being *set* (accepting an invite; later, reset and change). Length only, per
+// NIST SP 800-63B: composition rules ("a digit and a symbol") push people to predictable
+// patterns. Not trimmed: spaces are valid characters. 128 caps the scrypt work per request.
+// (Checking a password at login allows 1–128: the minimum applies only when setting one.)
+export const newPasswordSchema = z.string().min(12).max(128);
+
 // Indian mobile numbers only, stored in E.164 form (+91 and 10 digits): the form SMS and
 // WhatsApp APIs expect. Accepts "98765 43210", "098765-43210", "+91 98765 43210",
 // "919876543210". A mobile number starts with 6, 7, 8 or 9.
