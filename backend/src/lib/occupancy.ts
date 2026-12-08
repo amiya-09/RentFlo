@@ -10,6 +10,13 @@ import type { LeaseStatus } from '../../generated/prisma/enums.js';
 // the way `: LeaseStatus[]` would.
 export const LIVE_LEASE_STATUSES = ['ACTIVE', 'NOTICE'] as const satisfies readonly LeaseStatus[];
 
+// Leases that stop a building, floor or flat being archived (SPEC rule 6): the live ones
+// plus DRAFT, which would otherwise be activated on an archived flat.
+export const ARCHIVE_BLOCKING_LEASE_STATUSES = [
+  ...LIVE_LEASE_STATUSES,
+  'DRAFT',
+] as const satisfies readonly LeaseStatus[];
+
 // "A lease whose status is live", for `some`/`none` filters and filtered counts.
 // (Prisma wants a mutable array, hence the copy.)
 export const liveLeaseWhere: Prisma.LeaseWhereInput = {

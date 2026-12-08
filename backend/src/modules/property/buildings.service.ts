@@ -22,7 +22,7 @@ export interface BuildingView {
 }
 
 // Explicit copies, like toTenantView: a new column is never sent by accident.
-function toBuildingView(row: Building): BuildingView {
+export function toBuildingView(row: Building): BuildingView {
   return {
     id: row.id,
     name: row.name,

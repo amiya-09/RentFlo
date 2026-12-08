@@ -18,7 +18,7 @@ export interface FloorView {
   updatedAt: Date;
 }
 
-function toFloorView(row: Floor): FloorView {
+export function toFloorView(row: Floor): FloorView {
   return {
     id: row.id,
     buildingId: row.buildingId,

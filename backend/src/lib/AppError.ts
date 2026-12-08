@@ -19,7 +19,9 @@ export type ErrorCode =
   | 'INVALID_INVITE' // invite token unknown, expired, used or replaced → ask for a new invite
   | 'ARCHIVED' // the record (or its parent) is archived, so it's read-only → unarchive first
   | 'FLOOR_NUMBER_TAKEN' // that floor number exists in this building (maybe archived)
-  | 'FLAT_NUMBER_TAKEN'; // that flat number exists on this floor (maybe archived)
+  | 'FLAT_NUMBER_TAKEN' // that flat number exists on this floor (maybe archived)
+  | 'NOT_ARCHIVED' // unarchive called on a record that isn't archived
+  | 'ARCHIVE_BLOCKED'; // a flat underneath has an ACTIVE, NOTICE or DRAFT lease (message lists them)
 
 // An error we throw on purpose, carrying the HTTP status to reply with.
 export class AppError extends Error {

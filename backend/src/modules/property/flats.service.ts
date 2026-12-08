@@ -25,7 +25,7 @@ export interface Warning {
 // `satisfies Prisma.FlatInclude` checks the shape against Prisma's generated type and,
 // unlike `: Prisma.FlatInclude`, keeps each `true` as the literal `true`. FlatGetPayload
 // needs those literals to work out which fields the row has.
-const flatInclude = {
+export const flatInclude = {
   floor: {
     select: {
       id: true,
@@ -62,7 +62,7 @@ export interface FlatView {
 }
 
 // Explicit copies, like the other views: a new column is never sent by accident.
-function toFlatView(row: FlatRow): FlatView {
+export function toFlatView(row: FlatRow): FlatView {
   return {
     id: row.id,
     floorId: row.floorId,

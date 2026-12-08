@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../../middleware/requireAuth.js';
+import { archiveBuildingHandler, unarchiveBuildingHandler } from './archival.controller.js';
 import {
   createBuildingHandler,
   createFloorHandler,
@@ -22,3 +23,5 @@ buildingsRouter.get('/:id', getBuildingHandler);
 buildingsRouter.patch('/:id', updateBuildingHandler);
 buildingsRouter.get('/:id/floors', listFloorsHandler);
 buildingsRouter.post('/:id/floors', createFloorHandler);
+buildingsRouter.post('/:id/archive', archiveBuildingHandler); // cascades (archival.service.ts)
+buildingsRouter.post('/:id/unarchive', unarchiveBuildingHandler);

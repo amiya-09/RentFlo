@@ -11,3 +11,11 @@ export type AuditEntry = Omit<Prisma.AuditLogUncheckedCreateInput, 'id' | 'creat
 export async function recordAudit(tx: Prisma.TransactionClient, entry: AuditEntry): Promise<void> {
   await tx.auditLog.create({ data: entry });
 }
+
+// Several rows in one INSERT (createMany), e.g. one per entity a cascade archived.
+export async function recordAudits(
+  tx: Prisma.TransactionClient,
+  entries: AuditEntry[],
+): Promise<void> {
+  await tx.auditLog.createMany({ data: entries });
+}

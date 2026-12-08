@@ -110,6 +110,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
    - A Tenant can be archived only with no live or draft lease, no unpaid invoice and no unsettled deposit. Archiving also disables login and revokes all sessions.
    - Unarchive restores what the cascade archived: the cascade writes **one** timestamp to every row it archives, and unarchiving a Building or Floor also unarchives the children whose `archivedAt` equals the parent's. A child archived separately earlier keeps its own timestamp and stays archived.
    - A child can't be unarchived while its parent is archived.
+   - Archiving something already archived, or unarchiving something that isn't archived, is refused (409) rather than silently accepted.
    - Hard delete is allowed only when no history references the row, which foreign keys with `Restrict` enforce.
 7. **Expense fields.**
    - **Fields:** category (fixed enum: REPAIRS, MAINTENANCE, UTILITIES, PROPERTY_TAX, INSURANCE, CLEANING, SECURITY, LEGAL, OTHER), amount (paise), incurredOn (date), description, payee, payment method.
@@ -122,7 +123,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
    - **Deposit:** every ledger transaction and settlement
    - **Lease credit:** every ledger transaction
    - **Expense:** create, edit, void
-   - **Archival:** archive, unarchive, hard delete
+   - **Archival:** archive, unarchive, hard delete (one row per entity changed, including each child a cascade touches)
    - **Tenant and security:** tenant invite, login disable/enable, password reset, logout-all
    - **Settings:** changes
 9. **Roommates.** A lease has one **primary** tenant and any number of **co-tenants**.
