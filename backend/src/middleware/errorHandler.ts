@@ -1,7 +1,7 @@
 import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { ZodError } from 'zod';
 import { env } from '../config/env.js';
-import { AppError, RateLimitedError } from '../lib/AppError.js';
+import { AppError, RateLimitedError, type ErrorDetail } from '../lib/AppError.js';
 
 // express.json() (body-parser) rejects client mistakes, like malformed JSON or a body
 // over the size limit, with an error carrying a 4xx `status` and `expose: true`
@@ -19,6 +19,17 @@ function isClientHttpError(err: unknown): err is Error & { status: number } {
   );
 }
 
+// Zod's issues carry extra, check-specific keys (code, minimum, expected, ...). Only the
+// path and the message go out, the same shape as AppError's details, so a form renders
+// every 400 the same way. Zod types a path entry as any property key; a symbol can't
+// appear in a JSON body, but it's turned into a string so the type is honest.
+function toErrorDetail(issue: ZodError['issues'][number]): ErrorDetail {
+  return {
+    path: issue.path.map((key) => (typeof key === 'symbol' ? String(key) : key)),
+    message: issue.message,
+  };
+}
+
 export const notFoundHandler: RequestHandler = (req, res) => {
   res.status(404).json({ error: { message: `Route not found: ${req.method} ${req.path}` } });
 };
@@ -32,13 +43,17 @@ export const errorHandler: ErrorRequestHandler = (err: unknown, _req, res, _next
       // Tell the client when to retry, and keep proxies from caching the refusal.
       res.set({ 'Retry-After': String(err.retryAfterSeconds), 'Cache-Control': 'no-store' });
     }
-    // When `code` is undefined, JSON.stringify leaves the key out of the response.
-    res.status(err.statusCode).json({ error: { message: err.message, code: err.code } });
+    // When `code` or `details` is undefined, JSON.stringify leaves the key out.
+    res
+      .status(err.statusCode)
+      .json({ error: { message: err.message, code: err.code, details: err.details } });
     return;
   }
 
   if (err instanceof ZodError) {
-    res.status(400).json({ error: { message: 'Validation failed', details: err.issues } });
+    res
+      .status(400)
+      .json({ error: { message: 'Validation failed', details: err.issues.map(toErrorDetail) } });
     return;
   }
 

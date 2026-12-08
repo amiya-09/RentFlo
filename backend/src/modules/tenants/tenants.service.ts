@@ -42,7 +42,7 @@ export type AccountStatus =
 // Every tenant read loads the user and the user's *latest* invite (a re-send expires the
 // older ones, so the latest is the one that matters). For a list page, Prisma fetches the
 // invites in one extra batched query, not one per tenant.
-const tenantInclude = {
+export const tenantInclude = {
   user: {
     include: {
       authTokens: {
@@ -54,13 +54,13 @@ const tenantInclude = {
   },
 } satisfies Prisma.TenantInclude;
 
-type TenantRow = Prisma.TenantGetPayload<{ include: typeof tenantInclude }>;
+export type TenantRow = Prisma.TenantGetPayload<{ include: typeof tenantInclude }>;
 
 function isLiveInvite(invite: { usedAt: Date | null; expiresAt: Date }, now: Date): boolean {
   return invite.usedAt === null && invite.expiresAt > now;
 }
 
-function accountStatus(row: TenantRow, now: Date): AccountStatus {
+export function accountStatus(row: TenantRow, now: Date): AccountStatus {
   if (!row.user.loginEnabled) return 'DISABLED';
   if (row.user.passwordHash !== null) return 'ACTIVE';
   const latest = row.user.authTokens[0];

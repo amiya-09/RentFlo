@@ -1,7 +1,7 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 
 // Row locks for the property tree. Global lock order (ARCHITECTURE §1):
-// Building → Floor → Flat → Tenant, several rows of one level in id order.
+// Building → Floor → Flat → Tenant → Lease, several rows of one level in id order.
 //
 // FOR SHARE: other transactions may also share-lock the row (two floor creations in one
 // building don't wait for each other), but an UPDATE of it, such as archiving the
@@ -29,6 +29,20 @@ export async function lockFloorForShare(
 ): Promise<{ archivedAt: Date | null } | null> {
   const rows = await tx.$queryRaw<{ archivedAt: Date | null }[]>`
     SELECT "archivedAt" FROM "Floor" WHERE id = ${floorId}::uuid FOR SHARE`;
+  return rows[0] ?? null;
+}
+
+// A lease creation share-locks its flat (ARCHITECTURE §1, rule 1). The flat is enough on
+// its own: every building, floor or flat archive takes the flat FOR UPDATE, so it waits
+// for the new lease, and a live flat never sits under an archived parent.
+//
+// Returns the flat's number (for messages) and archivedAt, or null if there is no such flat.
+export async function lockFlatForShare(
+  tx: Prisma.TransactionClient,
+  flatId: string,
+): Promise<{ number: string; archivedAt: Date | null } | null> {
+  const rows = await tx.$queryRaw<{ number: string; archivedAt: Date | null }[]>`
+    SELECT number, "archivedAt" FROM "Flat" WHERE id = ${flatId}::uuid FOR SHARE`;
   return rows[0] ?? null;
 }
 

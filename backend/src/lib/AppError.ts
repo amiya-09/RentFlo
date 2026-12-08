@@ -26,12 +26,21 @@ export type ErrorCode =
   | 'LOGIN_ALREADY_DISABLED' // disable-login on a tenant whose login is already disabled
   | 'LOGIN_ALREADY_ENABLED'; // enable-login on a tenant whose login is already enabled
 
+// Which request field an error is about, so a form can show the message next to it.
+// `path` is the field's location in the body: ['endDate'], ['coTenantIds', 2]. Zod's 400s
+// use the same shape (errorHandler), so one renderer handles both.
+export interface ErrorDetail {
+  path: (string | number)[];
+  message: string;
+}
+
 // An error we throw on purpose, carrying the HTTP status to reply with.
 export class AppError extends Error {
   constructor(
     public readonly statusCode: number,
     message: string,
     public readonly code?: ErrorCode,
+    public readonly details?: ErrorDetail[],
   ) {
     super(message);
     this.name = 'AppError';
@@ -42,6 +51,12 @@ export class AppError extends Error {
 // `what` is the entity's display name: notFound('Tenant') → "Tenant not found".
 export function notFound(what: string): AppError {
   return new AppError(404, `${what} not found`, 'NOT_FOUND');
+}
+
+// The same error, pointed at one request field: `throw atField(notFound('Flat'), ['flatId'])`.
+// `ErrorDetail['path']` is an indexed access type: the type of that one property.
+export function atField(err: AppError, path: ErrorDetail['path']): AppError {
+  return new AppError(err.statusCode, err.message, err.code, [{ path, message: err.message }]);
 }
 
 // A subclass: a RateLimitedError *is* an AppError (same status/message/code handling),

@@ -49,3 +49,30 @@ export async function lockLeasesOfTenantForShare(
     ORDER BY id
     FOR SHARE`;
 }
+
+// The tenants of a lease roster, FOR SHARE, in id order (ARCHITECTURE §1, rule 2): a lease
+// creation or roster change takes these after its Flat lock and refuses an archived one.
+// Tenant archive takes the Tenant FOR UPDATE, so the two queue: an archive waits for the
+// new roster to commit (then its guard sees the lease), or the roster change waits for the
+// archive (then it sees archivedAt). A foreign key alone isn't enough: inserting a
+// LeaseTenant takes only KEY SHARE on the Tenant, which doesn't block that UPDATE.
+//
+// `FOR SHARE OF t` locks the Tenant rows only, not the joined User rows (the name is just
+// for messages). Ids not found are simply missing from the result.
+export interface RosterTenant {
+  id: string;
+  name: string;
+  archivedAt: Date | null;
+}
+
+export async function lockTenantsForShare(
+  tx: Prisma.TransactionClient,
+  tenantIds: string[],
+): Promise<RosterTenant[]> {
+  return tx.$queryRaw<RosterTenant[]>`
+    SELECT t.id, u.name, t."archivedAt"
+    FROM "Tenant" t JOIN "User" u ON u.id = t."userId"
+    WHERE t.id = ANY(${tenantIds}::uuid[])
+    ORDER BY t.id
+    FOR SHARE OF t`;
+}

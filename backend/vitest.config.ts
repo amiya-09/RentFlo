@@ -2,6 +2,12 @@ import 'dotenv/config';
 import { defineConfig } from 'vitest/config';
 import { assertTestDatabaseUrl, assertTestRedisUrl } from './src/test/guard.js';
 
+// Every test runs in India's time zone (UTC+5:30), where the app's users are. Calendar
+// dates are stored as UTC midnight; code that builds one from *local* time lands on the
+// previous day here, so such a bug fails the normal tests instead of hiding on a UTC
+// machine. Set before the workers start, so they inherit it; setup.ts checks it took.
+process.env['TZ'] = 'Asia/Kolkata';
+
 export default defineConfig({
   test: {
     include: ['src/**/*.test.ts'],
@@ -16,6 +22,7 @@ export default defineConfig({
     // The guards fail the whole run here if the test URLs are missing or point at dev data.
     env: {
       NODE_ENV: 'test',
+      TZ: 'Asia/Kolkata',
       JWT_ACCESS_SECRET: 'test-only-secret-that-is-at-least-32-chars',
       // Fixed here so the Origin tests don't depend on what .env happens to contain.
       CORS_ORIGIN: 'http://localhost:5173',

@@ -30,6 +30,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
     export default defineConfig({ ...base, test: { ...base.test, globalSetup: [] } });
     ```
     Run it with `npx vitest run -c vitest.noreset.config.ts`.
+  - **Every Vitest run is in IST:** `vitest.config.ts` sets `TZ=Asia/Kolkata` for the whole suite (normal and no-reset runs alike), and `src/test/setup.ts` refuses to run if the offset isn't +05:30. A date built from local time (`new Date(y, m - 1, d)`, or a `YYYY-MM-DDT00:00:00` string without the `Z`) lands a day early in IST, so it fails the normal tests instead of only showing up on an Indian server (ARCHITECTURE §1 Calendar dates).
   - **Mutation checks:** for each guard or race it changes one thing in the source, shows the test fails, then restores the file from a scratchpad backup and checks it is byte-identical (`cmp`). Race tests run 10 times on the real code (control) and 10 times on each mutant.
 - **I** run the full `npm test` from my own terminal and do **every commit and push** myself.
 - **claude.ai** reviews the plans and reports, explains them with the hotel analogy (below), and updates Notion. **Claude Code has no Notion connection.**
@@ -254,6 +255,10 @@ Details and reasons are in ARCHITECTURE §1 (conventions, lock order), §5 (Buil
 - `interface … extends` (`TenantDetail extends TenantView`)
 - Definite assignment `!` (`let reached!: () => void` in race tests)
 - `Awaited<ReturnType<typeof fn>>` (`Blockers` in tenant archival)
+
+**Phase 3 (piece 13):**
+- `Map<K, V>`: a typed lookup from tenant id to its locked row (`byId` in `leases.service.ts` `createLease`)
+- `Partial<T>`: every field optional, so `delete` is allowed (`noRent` / `noDeposit` in `leases.routes.test.ts`)
 
 ## 7. Open items and known risks
 

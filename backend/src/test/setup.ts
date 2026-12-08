@@ -4,6 +4,12 @@ import { redis } from '../lib/redis.js';
 
 // Runs inside each test file's worker, before that file's tests.
 
+// vitest.config.ts sets TZ=Asia/Kolkata. IST is UTC+5:30 all year (no daylight saving), so
+// getTimezoneOffset() is -330 minutes; anything else means the setting didn't reach us.
+if (new Date().getTimezoneOffset() !== -330) {
+  throw new Error('Tests must run with TZ=Asia/Kolkata (see vitest.config.ts).');
+}
+
 // Every app table, i.e. everything Prisma created except its own migration history.
 // Read from Postgres rather than listed by hand, so new models are emptied too.
 // The names come from the database catalog, not from user input.
