@@ -2,6 +2,7 @@ import { AppError } from '../../lib/AppError.js';
 import { claimInvite, expireLiveInvites, findLiveInvite } from '../../lib/inviteTokens.js';
 import { hashPassword } from '../../lib/password.js';
 import { prisma } from '../../lib/prisma.js';
+import { lockTenantByUserId } from '../../lib/tenantLocks.js';
 import { sha256Hex } from '../../lib/tokens.js';
 import type { AcceptInviteBody } from './auth.schemas.js';
 import { loginDisabled, startSession, type LoginResult } from './auth.service.js';
@@ -44,9 +45,7 @@ export async function acceptInvite(
     // does the same, then touches token rows). Claiming the token row first and then
     // waiting for the tenant could deadlock with a re-send holding them the other way round.
     // No row: the token's user isn't a tenant (e.g. the Owner).
-    const locked = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM "Tenant" WHERE "userId" = ${live.userId}::uuid FOR UPDATE`;
-    if (locked.length === 0) {
+    if (!(await lockTenantByUserId(tx, live.userId))) {
       throw invalidInvite();
     }
 

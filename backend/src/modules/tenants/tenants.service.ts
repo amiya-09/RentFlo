@@ -9,6 +9,7 @@ import { prisma } from '../../lib/prisma.js';
 import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
 import { createFixedWindowLimiter } from '../../lib/rateLimiter.js';
 import { redis } from '../../lib/redis.js';
+import { lockTenantById } from '../../lib/tenantLocks.js';
 import type { CreateTenantBody } from './tenants.schemas.js';
 
 // Tenants and their invites (ARCHITECTURE.md §5 "Tenants and invites").
@@ -173,9 +174,7 @@ export async function resendInvite(
     // Lock this tenant's row until commit. A second re-send (or, later, an archive or a
     // disable) for the same tenant waits here, then sees this one's result, so exactly one
     // invite is live afterwards. Convention: tenant state changes lock the Tenant row first.
-    const locked = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM "Tenant" WHERE id = ${tenantId}::uuid FOR UPDATE`;
-    if (locked.length === 0) {
+    if (!(await lockTenantById(tx, tenantId))) {
       throw notFound('Tenant');
     }
     const row = await tx.tenant.findUniqueOrThrow({

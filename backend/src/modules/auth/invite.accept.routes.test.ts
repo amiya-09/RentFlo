@@ -9,6 +9,7 @@ import { redis } from '../../lib/redis.js';
 import { sha256Hex } from '../../lib/tokens.js';
 import { ALLOWED_ORIGIN, createUser, getRefreshCookie } from '../../test/authHelpers.js';
 import { fakeMailer } from '../../test/fakeMailer.js';
+import { invitedTenant, latestToken, postAccept } from '../../test/tenantHelpers.js';
 import { ACCEPT_INVITE_IP_LIMIT } from './inviteRateLimit.js';
 import { sessionStore } from './session.store.js';
 
@@ -44,33 +45,6 @@ beforeEach(() => {
 async function ownerToken(): Promise<string> {
   const owner = await createUser({ email: 'owner@example.com', role: 'OWNER' });
   return signAccessToken({ userId: owner.id, role: 'OWNER' });
-}
-
-// Creates a tenant through the API and returns the raw token from the emailed link.
-async function invitedTenant(owner: string, email = 'priya@example.com') {
-  const res = await request(app)
-    .post('/api/v1/tenants')
-    .set('Authorization', `Bearer ${owner}`)
-    .send({ name: 'Priya Sharma', email });
-  expect(res.status).toBe(201);
-  return {
-    tenantId: res.body.tenant.id as string,
-    userId: res.body.tenant.userId as string,
-    email,
-    token: latestToken(),
-  };
-}
-
-function latestToken(): string {
-  const link = fakeMailer.sent.at(-1)?.link ?? '';
-  const token = /#token=([A-Za-z0-9_-]{43})$/.exec(link)?.[1];
-  if (!token) throw new Error(`No invite link was sent (${link})`);
-  return token;
-}
-
-function postAccept(body: object, cookie?: string) {
-  const req = request(app).post('/api/v1/auth/invite/accept').set('Origin', ALLOWED_ORIGIN);
-  return (cookie === undefined ? req : req.set('Cookie', `rf_rt=${cookie}`)).send(body);
 }
 
 function resend(owner: string, tenantId: string) {
