@@ -107,7 +107,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
    - Refunds are recorded manually with a UTR.
    - The Owner may record **offline payments** (cash, direct UPI, bank transfer) against any invoice.
 6. **Archival (guarded cascade).** Archiving a Building or Floor archives everything under it in one transaction, but only if no flat underneath has an ACTIVE, NOTICE or DRAFT lease.
-   - A Tenant can be archived only with no live or draft lease, no unpaid invoice and no unsettled deposit. Archiving also disables login and revokes all sessions.
+   - A Tenant can be archived only with no live or draft lease, no unpaid invoice and no unsettled deposit, on any lease they are on, as primary or co-tenant. Unpaid means ISSUED or PARTIALLY_PAID, and because of joint liability a shared invoice blocks every member of its lease, ended leases included. Unsettled means any deposit status but SETTLED. Archiving also disables login, expires pending invites and revokes all sessions. Unarchiving leaves login disabled; enabling it is a separate step.
    - Unarchive restores what the cascade archived: the cascade writes **one** timestamp to every row it archives, and unarchiving a Building or Floor also unarchives the children whose `archivedAt` equals the parent's. A child archived separately earlier keeps its own timestamp and stays archived.
    - A child can't be unarchived while its parent is archived.
    - Archiving something already archived, or unarchiving something that isn't archived, is refused (409) rather than silently accepted.
@@ -123,7 +123,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
    - **Deposit:** every ledger transaction and settlement
    - **Lease credit:** every ledger transaction
    - **Expense:** create, edit, void
-   - **Archival:** archive, unarchive, hard delete (one row per entity changed, including each child a cascade touches)
+   - **Archival:** archive, unarchive, hard delete (one row per entity changed, including each child a cascade touches). Archiving a tenant whose login is on also writes a login-disable row.
    - **Tenant and security:** tenant invite, login disable/enable, password reset, logout-all. Disabling also expires any pending invite and ends every session; enabling sends no invite. Tenant profile edits are not audited.
    - **Settings:** changes
 9. **Roommates.** A lease has one **primary** tenant and any number of **co-tenants**.

@@ -172,6 +172,22 @@ function inviteNotAllowed(reason: string): AppError {
   return new AppError(409, reason, 'INVITE_NOT_ALLOWED');
 }
 
+// The list hides archived tenants, so "already exists" alone would leave the Owner
+// wondering where. A read after the failed insert (outside the rolled-back transaction):
+// if the email belongs to an archived tenant, say so and point to unarchive, the way back.
+async function emailTakenError(email: string): Promise<AppError> {
+  const holder = await prisma.user.findUnique({
+    where: { email },
+    select: { tenant: { select: { archivedAt: true } } },
+  });
+  // archivedAt is a Date (archived), null (live), or undefined (the Owner: no tenant row).
+  const archived = Boolean(holder?.tenant?.archivedAt);
+  const message = archived
+    ? 'This email belongs to an archived tenant. Unarchive them instead.'
+    : 'A user with this email already exists';
+  return new AppError(409, message, 'EMAIL_TAKEN');
+}
+
 export async function createTenant(
   body: CreateTenantBody,
   actor: AccessTokenClaims,
@@ -231,7 +247,7 @@ export async function createTenant(
     // first transaction, then fails it, and Prisma reports that as P2002. The Owner's own
     // email hits the same index.
     if (uniqueViolationIndex(err) === 'User_email_key') {
-      throw new AppError(409, 'A user with this email already exists', 'EMAIL_TAKEN');
+      throw await emailTakenError(body.email);
     }
     throw err;
   }

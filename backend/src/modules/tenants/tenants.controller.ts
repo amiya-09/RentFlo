@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { clientIp } from '../../lib/clientIp.js';
 import { parseIdParam } from '../../lib/validation.js';
 import { getAuth } from '../../middleware/requireAuth.js';
+import { archiveTenant, unarchiveTenant } from './tenantArchival.service.js';
 import { disableLogin, enableLogin } from './tenantLogin.service.js';
 import {
   createTenantBodySchema,
@@ -54,4 +55,15 @@ export async function disableLoginHandler(req: Request, res: Response): Promise<
 export async function enableLoginHandler(req: Request, res: Response): Promise<void> {
   const tenantId = parseIdParam(req.params, 'Tenant');
   res.status(200).json(await enableLogin(tenantId, getAuth(req), clientIp(req)));
+}
+
+// { tenant, sessionsRevoked }, like disable-login: archiving also ends the tenant's access.
+export async function archiveTenantHandler(req: Request, res: Response): Promise<void> {
+  const tenantId = parseIdParam(req.params, 'Tenant');
+  res.status(200).json(await archiveTenant(tenantId, getAuth(req), clientIp(req)));
+}
+
+export async function unarchiveTenantHandler(req: Request, res: Response): Promise<void> {
+  const tenantId = parseIdParam(req.params, 'Tenant');
+  res.status(200).json(await unarchiveTenant(tenantId, getAuth(req), clientIp(req)));
 }

@@ -12,3 +12,6 @@ generated/
 .idea/
 coverage/
 *.tsbuildinfo
+
+# Temporary Vitest config Claude Code uses to run tests without the reset step; never commit it
+backend/vitest.noreset.config.ts
