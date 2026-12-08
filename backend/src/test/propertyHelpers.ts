@@ -30,6 +30,7 @@ export function api(token: string) {
     post: (path: string, body: object) => request(app).post(`/api/v1${path}`).set(auth).send(body),
     patch: (path: string, body: object) =>
       request(app).patch(`/api/v1${path}`).set(auth).send(body),
+    delete: (path: string) => request(app).delete(`/api/v1${path}`).set(auth),
   };
 }
 

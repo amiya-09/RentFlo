@@ -111,7 +111,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
    - Unarchive restores what the cascade archived: the cascade writes **one** timestamp to every row it archives, and unarchiving a Building or Floor also unarchives the children whose `archivedAt` equals the parent's. A child archived separately earlier keeps its own timestamp and stays archived.
    - A child can't be unarchived while its parent is archived.
    - Archiving something already archived, or unarchiving something that isn't archived, is refused (409) rather than silently accepted.
-   - Hard delete is allowed only when no history references the row, which foreign keys with `Restrict` enforce.
+   - Hard delete is allowed only when no history references the row, which foreign keys with `Restrict` enforce. Deleting a Building or Floor also deletes its floors and flats in one transaction, provided none of them has history; otherwise nothing is deleted.
 7. **Expense fields.**
    - **Fields:** category (fixed enum: REPAIRS, MAINTENANCE, UTILITIES, PROPERTY_TAX, INSURANCE, CLEANING, SECURITY, LEGAL, OTHER), amount (paise), incurredOn (date), description, payee, payment method.
    - **Optional links:** building, flat, maintenance request, receipt documents.

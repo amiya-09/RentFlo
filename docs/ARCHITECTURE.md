@@ -594,6 +594,7 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 | `FLAT_NUMBER_TAKEN` | 409 | That flat number already exists on the floor, possibly on an archived flat (the message says so) |
 | `ARCHIVE_BLOCKED` | 409 | A flat underneath has an ACTIVE, NOTICE or DRAFT lease; the message names up to 10 of them. End or cancel those leases first |
 | `NOT_ARCHIVED` | 409 | Unarchive called on a record that isn't archived; refresh (it's already live) |
+| `DELETE_BLOCKED` | 409 | Hard delete refused: history (leases, expenses, maintenance requests, documents, announcements) refers to the row or a child; the message names it. Offer "archive" instead |
 
 Client mistakes caught by `express.json()` (malformed JSON, body too large) keep their 4xx status and message, with no code; Zod failures are 400 `Validation failed` with `details`.
 
@@ -715,18 +716,18 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 | PATCH | /buildings/:id | O | Update. **Built (piece 8)** |
 | POST | /buildings/:id/archive | O | Guarded cascade archive (Rule 6); returns `{ building, cascade: { floors, flats } }`. **Built (piece 10a)** |
 | POST | /buildings/:id/unarchive | O | Unarchive, restoring the children the cascade archived (matching `archivedAt`, Rule 6); same response. **Built (piece 10a)** |
-| DELETE | /buildings/:id | O | Hard delete. Only works if there's no history (FK Restrict). |
+| DELETE | /buildings/:id | O | Hard delete with its floors and flats, only if none has history (FK Restrict); 204. **Built (piece 10b)** |
 | GET | /buildings/:id/floors | O | All floors of a building, sorted by number, not paginated. **Built (piece 8)** |
 | POST | /buildings/:id/floors | O | Create a floor. **Built (piece 8)** |
 | PATCH | /floors/:id | O | Update. **Built (piece 8)** |
 | POST | /floors/:id/archive · /unarchive | O | Archive (cascades to flats) / unarchive (restores the flats it archived); returns `{ floor, cascade: { flats } }`. **Built (piece 10a)** |
-| DELETE | /floors/:id | O | Hard delete if no history |
+| DELETE | /floors/:id | O | Hard delete with its flats, only if none has history; 204. **Built (piece 10b)** |
 | GET | /flats | O | List, paginated (`?buildingId&floorId&occupancy=vacant\|occupied&archived&limit&cursor`). **Built (piece 9)** |
 | POST | /floors/:id/flats | O | Create a flat; returns `{ flat, warnings }`. **Built (piece 9)** |
 | GET | /flats/:id | O | Detail: `{ flat, floor, building, occupied }`. **Built (piece 9)**. Phase 3 adds `currentLease` and `leaseHistory`; Phase 6 adds maintenance requests; documents when built |
 | PATCH | /flats/:id | O | Update; returns `{ flat, warnings }`. **Built (piece 9)** |
 | POST | /flats/:id/archive · /unarchive | O | Archive / unarchive; returns `{ flat }`. **Built (piece 10a)** |
-| DELETE | /flats/:id | O | Hard delete if no history |
+| DELETE | /flats/:id | O | Hard delete if no history; 204. **Built (piece 10b)** |
 
 **Buildings and floors** (`src/modules/property/`, piece 8)
 - Both routers (`/buildings`, `/floors`) sit behind `requireAuth` + `requireRole('OWNER')`, like tenants. Floors are created and listed through their building; a single floor is changed at `/floors/:id`.
@@ -759,6 +760,13 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - **Already in that state:** archiving an archived row is 409 `ARCHIVED` ("This building is already archived."); unarchiving a live one is 409 `NOT_ARCHIVED`. Not a silent 200: the state may have come from a cascade or another tab, and a no-op must not write an audit row. A client retrying after a lost response treats "already archived" as done.
 - **Audit (Rule 8):** one `AuditLog` row per entity changed, written with `createMany` in the same transaction (`recordAudits`). The parent row has `before: { archivedAt }`, `after: { archivedAt, cascade: { floors, flats } }` (floor: `{ flats }`; flat: no `cascade`); each child row has `after.cascadeFrom: { entityType, entityId }` naming the parent. One row per entity because the audit index is `(entityType, entityId, createdAt)`: a flat's own history should show its building's cascade archived it.
 - **Races** (deterministic tests, each run 10 times against a mutant): a flat creation waits for a building archive, then gets 409; a second archive of the same building waits, then gets "already archived" (with `FOR SHARE` instead of `FOR UPDATE` on the building, the two deadlocked); a floor unarchive waits for a building archive, then gets 409 (reading the building without a lock left a live floor under an archived building).
+
+**Hard delete** (`src/modules/property/deletion.*`, piece 10b; Rule 6)
+- `DELETE /buildings|floors|flats/:id`, Owner-only, 204 with no body. For undoing data-entry mistakes; anything with history is archived instead. Archived rows can be deleted too (archiving first isn't required), and deleting frees the number.
+- **Cascades through empty children:** deleting a building deletes its flats, then its floors, then itself; deleting a floor deletes its flats, then itself; all in one transaction. A mistaken building usually already has its floors and flats, and deleting them one by one would be poor UX.
+- **No history pre-check:** every relation is `onDelete: Restrict`, so if a Lease, Expense, MaintenanceRequest, Document or Announcement refers to any row being deleted, Postgres refuses (`P2003`), the whole transaction rolls back (nothing is deleted, not even the children without history), and the answer is **409 `DELETE_BLOCKED`**: "Can't delete this building: it has history (leases). Archive it instead." The noun comes from the violated constraint (`foreignKeyViolation` in `src/lib/prismaErrors.ts`, read from the driver adapter's `constraint.index`, the same place as unique violations); an unknown constraint gives "other records refer to it". Any lease blocks, even CANCELLED: it's a financial record.
+- **Locks:** the archive's (§1): ancestors `FOR SHARE`, the target and everything under it `FOR UPDATE`. A flat being created under a floor or building being deleted waits for the delete to commit, then finds the parent gone and gets 404 "Floor not found" (piece 9's branch for a floor that disappears between the unlocked read and the lock). Race tests pause a floor delete and a building delete after their locks; without the locks, the creation got 201 and the delete's `deleteMany` then removed the new flat.
+- **Audit (Rule 8):** one `ENTITY_DELETED` row per deleted entity. `before` is a snapshot of the row's API view (the row itself is gone); the parent's `after` is `{ cascade: { floors, flats } }` (a lone flat has none); each child's `after` is `{ cascadeFrom: { entityType, entityId } }`.
 
 ### Tenants
 | Method | Path | Who | Purpose |
@@ -962,6 +970,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - *Flats can't move to another floor:* a real flat never moves, and moving one with lease history would silently change the address on past agreements and receipts. A data-entry mistake (no history yet) is fixed by deleting and recreating the flat (piece 10's hard delete).
 - *No DB CHECK on Flat's default money fields:* `defaultRentPaise` and `defaultDepositPaise` are pre-fill defaults, not financial records, so Zod alone guards them (≥ 1 and ≥ 0). The real figures on `Lease` already have `Lease_money`. Add a CHECK in a later migration if another writer appears.
 - *The archive guard's message names at most 10 flats:* the rest are counted ("and 2 more"). The Owner can find the occupied ones with `GET /flats?buildingId=…&occupancy=occupied`; DRAFT leases will be listable once Phase 3 adds lease lists. No structured `details` field for now.
+- *Hard delete cascades only through empty children:* if any flat or floor underneath has history, nothing is deleted. The Owner archives instead; there is no partial delete.
 - *One audit row per entity in a cascade:* archiving a building with 500 flats writes about 500 rows (one `createMany`). Accepted: it keeps each record's history complete through the `(entityType, entityId, createdAt)` index.
 - *Tenant email change is a later piece:* Phase 2's `PATCH /tenants/:id` changes name, phone and profile fields only. Changing the login email touches login, live invites (sent to the old address) and sessions, so it gets its own plan.
 

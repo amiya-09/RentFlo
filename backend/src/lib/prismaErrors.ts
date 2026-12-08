@@ -30,3 +30,9 @@ function violatedConstraint(err: unknown, code: 'P2002' | 'P2003'): string | und
 export function uniqueViolationIndex(err: unknown): string | undefined {
   return violatedConstraint(err, 'P2002');
 }
+
+// If `err` is a foreign-key violation (Prisma P2003), the name of the constraint, e.g.
+// "Lease_flatId_fkey" when deleting a flat that a lease refers to; otherwise undefined.
+export function foreignKeyViolation(err: unknown): string | undefined {
+  return violatedConstraint(err, 'P2003');
+}

@@ -261,8 +261,11 @@ export interface FloorArchival {
 }
 
 // The floor's buildingId, read without a lock so the building can be locked first (global
-// order). Safe: a floor's building never changes.
-async function buildingIdOfFloor(tx: Prisma.TransactionClient, floorId: string): Promise<string> {
+// order). Safe: a floor's building never changes. Also used by hard delete.
+export async function buildingIdOfFloor(
+  tx: Prisma.TransactionClient,
+  floorId: string,
+): Promise<string> {
   const ref = await tx.floor.findUnique({ where: { id: floorId }, select: { buildingId: true } });
   if (!ref) {
     throw notFound('Floor');
@@ -351,7 +354,7 @@ export async function unarchiveFloor(
 
 // Locks a flat's building and floor FOR SHARE and the flat FOR UPDATE, in that order. The
 // flat's floor and the floor's building never change, so the unlocked read is safe.
-async function lockFlatAndParents(
+export async function lockFlatAndParents(
   tx: Prisma.TransactionClient,
   flatId: string,
 ): Promise<{
