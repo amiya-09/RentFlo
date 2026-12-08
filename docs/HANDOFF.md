@@ -97,8 +97,8 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 12 | Guarded tenant archive and unarchive | `b6faa6e` | 233 |
 
 **Next:**
-- **Decide when the Owner UI track starts, before planning Phase 3.**
-- Phase 3 is leases (create, roster, activate, notice, end, renew).
+- **Owner UI track (decided 2026-12-09): the backend goes through Phase 5 (leases, billing, payments) first, then the Owner UI for the MVP demo in one pass.**
+- Phase 3 is leases without money, pieces 13–17: create and read drafts (13), edit and cancel drafts (14), notice and withdraw-notice (15), renewal drafts (16), leases on the flat and tenant pages and the tenant portal's `/me/leases` (17). Activate, end (move-out), renewal activation and the agreement PDF move to Phase 4, built on invoice issuance.
 - Settings moved to Phase 4. Tenant email change is a later piece.
 
 ## 4. Auth design, pieces 1–7 (short)
@@ -258,12 +258,13 @@ Details and reasons are in ARCHITECTURE §1 (conventions, lock order), §5 (Buil
 ## 7. Open items and known risks
 
 From ARCHITECTURE §6 (read it for the full list):
-- **Decide when the Owner UI track starts, before planning Phase 3.**
+- **Owner UI track (decided 2026-12-09): the backend goes through Phase 5 (leases, billing, payments) first, then the Owner UI for the MVP demo in one pass.**
 - **Phase 3 obligations:**
   - follow the lock rules in section 5;
-  - DRAFT → ACTIVE also checks that no tenant on the roster is archived;
-  - add a pause test for tenant archive vs the first invoice-issue code;
   - the flat and tenant detail views gain their lease keys then.
+- **Phase 4 (activate / invoice issuance):**
+  - DRAFT → ACTIVE also checks that no tenant on the roster is archived;
+  - add a pause test for tenant archive vs the first invoice-issue code.
 - **Resend must exist before the first deploy.** In production `createMailer` throws at startup, on purpose.
 - **Login lockout:** anyone who knows an email can lock that login for 15 minutes. Planned fix: a stricter per-(email+IP) limit plus a higher per-email limit as the botnet cap.
 - **IPv6 gap:** limits count per address, not per /64, so an IPv6 attacker can rotate addresses. Fix if needed: bucket by /64.

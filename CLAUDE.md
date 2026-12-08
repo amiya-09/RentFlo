@@ -34,6 +34,11 @@ Local dev: PostgreSQL and Redis run via docker-compose.
 
 ## Rules
 - Plan before coding: explain the approach and edge cases, wait for my OK, then implement.
+  - Every plan from Phase 3 on includes a 'UI fit' section: for each endpoint, does the
+    response give a screen what it needs without extra calls (display names and statuses
+    for lists, ids for links, counts for badges, warnings a form can show), and are error
+    codes and messages specific enough for a form to show next to the right field? Flag
+    any shape that would force the UI to make N+1 calls or guess.
 - Never delete financial records (Invoice, Payment, Lease, Deposit). Use archival.
 - Money is stored as integer paise, never floats.
 - All payment webhook handling must be idempotent.
