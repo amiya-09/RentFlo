@@ -7,10 +7,13 @@ import { signAccessToken } from '../../lib/jwt.js';
 import { prisma } from '../../lib/prisma.js';
 import { createUser } from '../../test/authHelpers.js';
 import {
+  addLease,
   api,
   archiveBuilding,
   archiveFloor,
+  archiveFlat,
   newBuilding,
+  newFlat,
   newFloor,
   ownerToken,
   wait,
@@ -36,30 +39,6 @@ beforeEach(() => {
 });
 
 const INT32_MAX = 2_147_483_647;
-
-async function newFlat(token: string, floorId: string, body: object): Promise<string> {
-  const res = await api(token).post(`/floors/${floorId}/flats`, body);
-  expect(res.status).toBe(201);
-  return res.body.flat.id;
-}
-
-async function archiveFlat(id: string): Promise<void> {
-  await prisma.flat.update({ where: { id }, data: { archivedAt: new Date() } });
-}
-
-// Leases are inserted directly (the lease endpoints come in Phase 3). Only these fields
-// are required; Lease_money needs rent > 0 and Lease_dates needs end >= start.
-async function addLease(flatId: string, status: LeaseStatus): Promise<void> {
-  await prisma.lease.create({
-    data: {
-      flatId,
-      status,
-      startDate: new Date('2026-01-01'),
-      endDate: new Date('2026-11-30'),
-      monthlyRentPaise: 1_500_000,
-    },
-  });
-}
 
 // An Owner, a building "Sunrise Apartments" and two floors (1 and 2).
 async function setup() {
