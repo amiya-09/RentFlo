@@ -27,6 +27,8 @@ interface RosterIds {
 // form marks that picker. Returned as plain { path, message } issues for a superRefine.
 function rosterDuplicates(body: RosterIds): ErrorDetail[] {
   const issues: ErrorDetail[] = [];
+  // Set<T>: a collection of unique values with a fast `has` check. Here: the ids already
+  // seen, starting with the primary, so a second copy of anyone is caught in one pass.
   const seen = new Set<string>([body.primaryTenantId]);
   body.coTenantIds.forEach((id, index) => {
     if (seen.has(id)) {
@@ -43,6 +45,9 @@ function rosterDuplicates(body: RosterIds): ErrorDetail[] {
   return issues;
 }
 
+const noticePeriodDaysSchema = z.number().int().min(0).max(365);
+const termsSchema = z.string().trim().min(1).max(5000);
+
 // POST /leases: a DRAFT with its roster. Rent and deposit are required, not copied from the
 // flat's defaults: the contract states its own numbers, and a forgotten deposit can't
 // silently become ₹0 (the form pre-fills them from GET /flats/:id). Unknown keys are
@@ -56,8 +61,8 @@ export const createLeaseBodySchema = z
     endDate: dateOnlySchema,
     monthlyRentPaise: positivePaiseSchema,
     depositPaise: nonNegativePaiseSchema,
-    noticePeriodDays: z.number().int().min(0).max(365).default(30),
-    terms: z.string().trim().min(1).max(5000).optional(),
+    noticePeriodDays: noticePeriodDaysSchema.default(30),
+    terms: termsSchema.optional(),
   })
   // Rules that need two fields. Each issue's path points at the field the form should
   // mark: the second copy of a repeated tenant, or endDate.
@@ -75,6 +80,48 @@ export const createLeaseBodySchema = z
   });
 
 export type CreateLeaseBody = z.infer<typeof createLeaseBodySchema>;
+
+// PATCH /leases/:id (DRAFT only). Same rules as every PATCH: absent = leave it, `{}` or an
+// unknown key is a 400 (strict). Only `terms` can be cleared with null. Not editable:
+// flatId (a wrong flat means cancel and create again; a lease's flat never changes), the
+// status (its own endpoints) and the roster (PUT /leases/:id/tenants).
+export const updateLeaseBodySchema = z
+  .strictObject({
+    startDate: dateOnlySchema,
+    endDate: dateOnlySchema,
+    monthlyRentPaise: positivePaiseSchema,
+    depositPaise: nonNegativePaiseSchema,
+    noticePeriodDays: noticePeriodDaysSchema,
+    terms: termsSchema.nullable(),
+  })
+  .partial()
+  .refine((body) => Object.keys(body).length > 0, 'Send at least one field to change')
+  // Both dates sent: checked here, as in create. Only one sent: the service checks it
+  // against the stored other date, under the lease lock.
+  .superRefine((body, ctx) => {
+    if (body.startDate && body.endDate && body.endDate < body.startDate) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['endDate'],
+        message: 'End date must be on or after the start date',
+      });
+    }
+  });
+
+export type UpdateLeaseBody = z.infer<typeof updateLeaseBodySchema>;
+
+// PUT /leases/:id/tenants: the whole new roster (DRAFT only). Strict, and coTenantIds is
+// required: with a default of [] a client that forgot the key would silently remove every
+// roommate, so an empty roster of co-tenants must be sent on purpose.
+export const replaceLeaseTenantsBodySchema = z
+  .strictObject(rosterFields)
+  .superRefine((body, ctx) => {
+    for (const issue of rosterDuplicates(body)) {
+      ctx.addIssue({ code: 'custom', ...issue });
+    }
+  });
+
+export type ReplaceLeaseTenantsBody = z.infer<typeof replaceLeaseTenantsBodySchema>;
 
 // GET /leases. `tenantId` matches any roster member, primary or co-tenant.
 export const listLeasesQuerySchema = pageQuerySchema.extend({

@@ -256,9 +256,11 @@ Details and reasons are in ARCHITECTURE §1 (conventions, lock order), §5 (Buil
 - Definite assignment `!` (`let reached!: () => void` in race tests)
 - `Awaited<ReturnType<typeof fn>>` (`Blockers` in tenant archival)
 
-**Phase 3 (piece 13):**
-- `Map<K, V>`: a typed lookup from tenant id to its locked row (`byId` in `leases.service.ts` `createLease`)
+**Phase 3 (pieces 13–14):**
+- `Map<K, V>`: a typed lookup from tenant id to its locked row (`byId` in `leases.service.ts` `lockRoster`)
 - `Partial<T>`: every field optional, so `delete` is allowed (`noRent` / `noDeposit` in `leases.routes.test.ts`)
+- `Set<T>`: unique values with a fast `has` check (`seen` in `leases.schemas.ts` `rosterDuplicates`; `wantedIds` in the roster diff, `replaceLeaseTenants`)
+- `readonly T[]`: an array that can't be changed in place (`ALLOWED_ACTIONS` in `leases.service.ts`, a table shared by every response)
 
 ## 7. Open items and known risks
 
@@ -276,6 +278,8 @@ From ARCHITECTURE §6 (read it for the full list):
 - **Breached-password check** (HaveIBeenPwned range API): open item 6. It needs my OK because it's an external call.
 - **Tenant email change** is a later piece. It is also the fix for a typo'd email stuck on an archived tenant, since there is no tenant hard delete.
 - **Tenant search scans the table** (`ILIKE '%x%'`). Fine at this scale; a `pg_trgm` index if it ever matters.
+- **Test helpers:** older test files keep local copies of `track` / `pauseAfter`; move them to `src/test/raceHelpers.ts` in a later refactor (the lease tests already use it).
+- **Cancel reason:** consider an optional reason in Phase 4, when owners cancel competing drafts (ARCHITECTURE §6 open item 8).
 - **For the future frontend:**
   - show "existing sessions will end within 15 minutes" when disable or archive returns `sessionsRevoked: false`;
   - after a Redis failure on invite accept, tell the tenant to log in rather than retry the link;

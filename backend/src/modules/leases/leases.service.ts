@@ -1,6 +1,12 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import type { LeaseStatus, LeaseTenantRole } from '../../../generated/prisma/enums.js';
-import { AppError, atField, notFound, type ErrorDetail } from '../../lib/AppError.js';
+import {
+  AppError,
+  atField,
+  notFound,
+  validationFailed,
+  type ErrorDetail,
+} from '../../lib/AppError.js';
 import { recordAudit } from '../../lib/audit.js';
 import { toDateOnly } from '../../lib/dates.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
@@ -11,11 +17,17 @@ import { lockTenantsForShare, type RosterTenant } from '../../lib/tenantLocks.js
 import type { Warning } from '../../lib/warnings.js';
 import { lockFlatForShare } from '../property/property.locks.js';
 import { accountStatus, tenantInclude, type AccountStatus } from '../tenants/tenants.service.js';
-import type { CreateLeaseBody, ListLeasesQuery } from './leases.schemas.js';
+import { lockLeaseForUpdate } from './leases.locks.js';
+import type {
+  CreateLeaseBody,
+  ListLeasesQuery,
+  ReplaceLeaseTenantsBody,
+  UpdateLeaseBody,
+} from './leases.schemas.js';
 
 // Leases, Phase 3 (ARCHITECTURE §3.1, §5 "Lease drafts"). Owner-only (router guard).
-// Piece 13: create a DRAFT with its roster, list and read. Activate and end come in Phase 4,
-// with invoice issuance.
+// Piece 13: create a DRAFT with its roster, list and read. Piece 14: edit, re-roster and
+// cancel a DRAFT. Activate and end come in Phase 4, with invoice issuance.
 
 // ── Views ──
 
@@ -97,7 +109,27 @@ export interface LeaseDetail extends Omit<LeaseView, 'tenants'> {
   updatedAt: Date;
   previousLease: { id: string; status: LeaseStatus } | null;
   renewedBy: { id: string; status: LeaseStatus } | null;
+  allowedActions: LeaseAction[];
 }
+
+// What the Owner can do to a lease, named after the endpoints, so the UI shows the right
+// buttons without copying the state machine (ARCHITECTURE §3.1). Derived from the status
+// only: it says "cancel is possible in this status", not "activate will succeed" (a
+// conditional refusal still comes back as an error). Each piece adds its action as the
+// endpoint is built (notice in 15, renew in 16, activate and end in Phase 4).
+export type LeaseAction = 'UPDATE' | 'REPLACE_TENANTS' | 'CANCEL';
+
+// readonly T[]: an array that can't be changed (no push, no index assignment). This table
+// is shared by every response, so code that edited one list in place would change it for
+// all later requests; the views copy it instead. The Record over LeaseStatus means a new
+// status that isn't listed here fails to compile.
+const ALLOWED_ACTIONS: Record<LeaseStatus, readonly LeaseAction[]> = {
+  DRAFT: ['UPDATE', 'REPLACE_TENANTS', 'CANCEL'],
+  ACTIVE: [],
+  NOTICE: [],
+  ENDED: [],
+  CANCELLED: [],
+};
 
 // Roster order, stated explicitly: PRIMARY first, then by name (ignoring case), then by
 // tenant id so two people with the same name always come out the same way. Not sorted in
@@ -174,6 +206,7 @@ function toLeaseDetail(row: LeaseDetailRow, now: Date): LeaseDetail {
     updatedAt: row.updatedAt,
     previousLease: row.previousLease,
     renewedBy: row.renewedBy,
+    allowedActions: [...ALLOWED_ACTIONS[row.status]],
   };
 }
 
@@ -308,6 +341,263 @@ export async function createLease(
   });
 
   return { lease: await getLease(leaseId), warnings };
+}
+
+// ── Edit drafts ──
+
+// Only a DRAFT can be edited or cancelled (SPEC: the roster and terms freeze at ACTIVE).
+// Called on the status read under the Lease lock, before anything else, so even an edit
+// that would change nothing is refused on a lease that is no longer a draft.
+function assertDraft(status: LeaseStatus, action: 'edited' | 'cancelled'): void {
+  if (status === 'DRAFT') {
+    return;
+  }
+  const message =
+    status === 'CANCELLED' && action === 'cancelled'
+      ? 'This lease is already cancelled.'
+      : `This lease is ${status}. Only a DRAFT lease can be ${action}.`;
+  throw new AppError(409, message, 'INVALID_STATUS');
+}
+
+// The terms PATCH can change, in the order the audit row lists them.
+const TERM_KEYS = [
+  'startDate',
+  'endDate',
+  'monthlyRentPaise',
+  'depositPaise',
+  'noticePeriodDays',
+  'terms',
+] as const satisfies readonly (keyof UpdateLeaseBody)[];
+
+// How a term is written in the audit row and compared: dates as YYYY-MM-DD.
+function termValue(value: Date | string | number | null): string | number | null {
+  return value instanceof Date ? toDateOnly(value) : value;
+}
+
+// A PATCH that sends one date must still leave endDate ≥ startDate with the stored other
+// date. Answered as a 400 in the Zod shape, pointed at the date that was sent, naming the
+// stored one so the form message makes sense on its own. (Both sent: Zod checked them.)
+function checkDatesAgainstStored(
+  body: UpdateLeaseBody,
+  stored: { startDate: Date; endDate: Date },
+): void {
+  if (body.startDate !== undefined && body.endDate !== undefined) {
+    return;
+  }
+  if (body.startDate !== undefined && body.startDate > stored.endDate) {
+    throw validationFailed([
+      {
+        path: ['startDate'],
+        message: `Start date must be on or before the end date (${toDateOnly(stored.endDate)})`,
+      },
+    ]);
+  }
+  if (body.endDate !== undefined && body.endDate < stored.startDate) {
+    throw validationFailed([
+      {
+        path: ['endDate'],
+        message: `End date must be on or after the start date (${toDateOnly(stored.startDate)})`,
+      },
+    ]);
+  }
+}
+
+// PATCH /leases/:id. Only the Lease row changes, so only the Lease lock is taken (§1): one
+// lock can't be part of a deadlock, and a tenant archive that holds this lease FOR SHARE
+// just makes us wait (its guard sees the DRAFT and refuses).
+export async function updateLease(
+  leaseId: string,
+  body: UpdateLeaseBody,
+  claims: AccessTokenClaims,
+  ip: string,
+): Promise<{ lease: LeaseDetail; warnings: Warning[] }> {
+  const warnings = await prisma.$transaction(async (tx) => {
+    const locked = await lockLeaseForUpdate(tx, leaseId);
+    if (!locked) {
+      throw notFound('Lease');
+    }
+    assertDraft(locked.status, 'edited');
+
+    const stored = await tx.lease.findUniqueOrThrow({
+      where: { id: leaseId },
+      select: {
+        startDate: true,
+        endDate: true,
+        monthlyRentPaise: true,
+        depositPaise: true,
+        noticePeriodDays: true,
+        terms: true,
+        flat: { select: { id: true, number: true } },
+      },
+    });
+    checkDatesAgainstStored(body, stored);
+
+    // Only the fields whose value really changes go in the audit row. Sending the stored
+    // values back is a no-op: no write (updatedAt stays) and no audit row.
+    const before: Record<string, string | number | null> = {};
+    const after: Record<string, string | number | null> = {};
+    for (const key of TERM_KEYS) {
+      const sent = body[key];
+      if (sent === undefined) {
+        continue;
+      }
+      if (termValue(sent) !== termValue(stored[key])) {
+        before[key] = termValue(stored[key]);
+        after[key] = termValue(sent);
+      }
+    }
+    if (Object.keys(after).length > 0) {
+      await tx.lease.update({ where: { id: leaseId }, data: body });
+      await recordAudit(tx, {
+        actorType: claims.role,
+        actorUserId: claims.userId,
+        action: 'LEASE_UPDATED',
+        entityType: 'LEASE',
+        entityId: leaseId,
+        before,
+        after,
+        ip,
+      });
+    }
+    return flatOccupiedWarning(tx, stored.flat);
+  });
+  return { lease: await getLease(leaseId), warnings };
+}
+
+// Roster rows for the audit row, in a fixed order: primary first, then by tenant id.
+function auditRoster(members: { tenantId: string; role: LeaseTenantRole }[]) {
+  return members
+    .map(({ tenantId, role }) => ({ tenantId, role }))
+    .sort((a, b) =>
+      a.role !== b.role
+        ? ROLE_RANK[a.role] - ROLE_RANK[b.role]
+        : a.tenantId < b.tenantId
+          ? -1
+          : a.tenantId > b.tenantId
+            ? 1
+            : 0,
+    );
+}
+
+async function setRole(
+  tx: Prisma.TransactionClient,
+  leaseId: string,
+  tenantIds: string[],
+  role: LeaseTenantRole,
+): Promise<void> {
+  if (tenantIds.length > 0) {
+    await tx.leaseTenant.updateMany({
+      where: { leaseId, tenantId: { in: tenantIds } },
+      data: { role },
+    });
+  }
+}
+
+// PUT /leases/:id/tenants. It adds people to a lease, so it follows §1 rules 1 and 2:
+// Flat FOR SHARE → the NEW roster's Tenants FOR SHARE in id order → Lease FOR UPDATE.
+// Removed members aren't locked: removing someone only makes their archive more allowed.
+export async function replaceLeaseTenants(
+  leaseId: string,
+  body: ReplaceLeaseTenantsBody,
+  claims: AccessTokenClaims,
+  ip: string,
+): Promise<{ lease: LeaseDetail; warnings: Warning[] }> {
+  // Unlocked read: 404, the flat (a lease's flat never changes, so it needs no lock to
+  // trust), and an early status check, so a non-draft reports its status rather than a
+  // problem with a name in the body. The status is checked again under the Lease lock.
+  const found = await prisma.lease.findUnique({
+    where: { id: leaseId },
+    select: { status: true, flat: { select: { id: true, number: true } } },
+  });
+  if (!found) {
+    throw notFound('Lease');
+  }
+  assertDraft(found.status, 'edited');
+  const roster = rosterOf(body);
+
+  const warnings = await prisma.$transaction(async (tx) => {
+    // The flat lock isn't needed for correctness today (a DRAFT already blocks a flat
+    // archive); it keeps the one lock order of §1 rule 2.
+    await lockFlatForShare(tx, found.flat.id);
+    await lockRoster(tx, roster);
+    const locked = await lockLeaseForUpdate(tx, leaseId);
+    if (!locked) {
+      throw notFound('Lease');
+    }
+    assertDraft(locked.status, 'edited');
+
+    // The current roster, read under the Lease lock: a roster change that committed while
+    // we waited is what we diff against.
+    const current = await tx.leaseTenant.findMany({
+      where: { leaseId },
+      select: { tenantId: true, role: true },
+    });
+    const hadRole = new Map(current.map((m) => [m.tenantId, m.role]));
+    const wantedIds = new Set(roster.map((entry) => entry.tenantId));
+    const removed = current.filter((m) => !wantedIds.has(m.tenantId)).map((m) => m.tenantId);
+    const added = roster.filter((entry) => !hadRole.has(entry.tenantId));
+    const roleChanged = roster.filter(
+      (entry) => hadRole.has(entry.tenantId) && hadRole.get(entry.tenantId) !== entry.role,
+    );
+
+    if (removed.length > 0 || added.length > 0 || roleChanged.length > 0) {
+      await tx.leaseTenant.deleteMany({ where: { leaseId, tenantId: { in: removed } } });
+      // Demote before promote: LeaseTenant_one_primary is checked after every statement,
+      // so promoting first would briefly make two PRIMARYs and fail.
+      const demoted = roleChanged.filter((e) => e.role === 'CO_TENANT').map((e) => e.tenantId);
+      const promoted = roleChanged.filter((e) => e.role === 'PRIMARY').map((e) => e.tenantId);
+      await setRole(tx, leaseId, demoted, 'CO_TENANT');
+      await setRole(tx, leaseId, promoted, 'PRIMARY');
+      await tx.leaseTenant.createMany({
+        data: added.map(({ tenantId, role }) => ({ leaseId, tenantId, role })),
+      });
+      await recordAudit(tx, {
+        actorType: claims.role,
+        actorUserId: claims.userId,
+        action: 'LEASE_UPDATED',
+        entityType: 'LEASE',
+        entityId: leaseId,
+        before: { tenants: auditRoster(current) },
+        after: { tenants: auditRoster(roster) },
+        ip,
+      });
+    }
+    return flatOccupiedWarning(tx, found.flat);
+  });
+  return { lease: await getLease(leaseId), warnings };
+}
+
+// POST /leases/:id/cancel. DRAFT → CANCELLED, no money involved. Only the Lease lock: the
+// status is the only change, and the roster stays for history. A cancelled draft no
+// longer blocks a tenant or flat archive.
+export async function cancelLease(
+  leaseId: string,
+  claims: AccessTokenClaims,
+  ip: string,
+): Promise<{ lease: LeaseDetail }> {
+  await prisma.$transaction(async (tx) => {
+    const locked = await lockLeaseForUpdate(tx, leaseId);
+    if (!locked) {
+      throw notFound('Lease');
+    }
+    assertDraft(locked.status, 'cancelled');
+    const now = new Date(); // read after the lock (§1)
+    await tx.lease.update({
+      where: { id: leaseId },
+      data: { status: 'CANCELLED', cancelledAt: now },
+    });
+    await recordAudit(tx, {
+      actorType: claims.role,
+      actorUserId: claims.userId,
+      action: 'LEASE_CANCELLED',
+      entityType: 'LEASE',
+      entityId: leaseId,
+      before: { status: 'DRAFT' },
+      after: { status: 'CANCELLED', cancelledAt: now.toISOString() },
+      ip,
+    });
+  });
+  return { lease: await getLease(leaseId) };
 }
 
 // ── Read ──

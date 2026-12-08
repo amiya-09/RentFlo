@@ -24,7 +24,8 @@ export type ErrorCode =
   | 'ARCHIVE_BLOCKED' // a flat underneath has an ACTIVE, NOTICE or DRAFT lease (message lists them)
   | 'DELETE_BLOCKED' // history (a lease, expense, ...) refers to it, so it can only be archived
   | 'LOGIN_ALREADY_DISABLED' // disable-login on a tenant whose login is already disabled
-  | 'LOGIN_ALREADY_ENABLED'; // enable-login on a tenant whose login is already enabled
+  | 'LOGIN_ALREADY_ENABLED' // enable-login on a tenant whose login is already enabled
+  | 'INVALID_STATUS'; // the record's status doesn't allow this action (the message names it) → refresh
 
 // Which request field an error is about, so a form can show the message next to it.
 // `path` is the field's location in the body: ['endDate'], ['coTenantIds', 2]. Zod's 400s
@@ -71,4 +72,11 @@ export class RateLimitedError extends AppError {
     super(429, message, 'RATE_LIMITED');
     this.name = 'RateLimitedError';
   }
+}
+
+// A 400 in exactly the shape of a Zod failure ({ message: 'Validation failed', details },
+// no code), for a rule the service checks against stored values, e.g. a PATCH that sends
+// only startDate, which must not pass the stored endDate. One form renderer handles both.
+export function validationFailed(details: ErrorDetail[]): AppError {
+  return new AppError(400, 'Validation failed', undefined, details);
 }
