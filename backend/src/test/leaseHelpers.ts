@@ -1,6 +1,7 @@
+import { expect } from 'vitest';
 import type { LeaseStatus, LeaseTenantRole } from '../../generated/prisma/enums.js';
 import { prisma } from '../lib/prisma.js';
-import { newBuilding, newFlat, newFloor } from './propertyHelpers.js';
+import { api, newBuilding, newFlat, newFloor } from './propertyHelpers.js';
 
 // Shared by the tenant-archival and lease test files.
 
@@ -33,4 +34,33 @@ export async function addLeaseWithRoster(
     },
   });
   return lease.id;
+}
+
+// A tenant with no invite sent. Returns the Tenant id.
+export async function newTenant(owner: string, name: string, email: string): Promise<string> {
+  const res = await api(owner).post('/tenants', { name, email, sendInvite: false });
+  expect(res.status).toBe(201);
+  return res.body.tenant.id;
+}
+
+// A valid POST /leases body; `extra` overrides or adds fields.
+export function leaseBody(flatId: string, primaryTenantId: string, extra: object = {}) {
+  return {
+    flatId,
+    primaryTenantId,
+    startDate: '2026-07-01',
+    endDate: '2027-05-31',
+    monthlyRentPaise: 2_500_000,
+    depositPaise: 5_000_000,
+    ...extra,
+  };
+}
+
+export function createLease(owner: string, body: object) {
+  return api(owner).post('/leases', body);
+}
+
+// The error body for a refusal about one request field.
+export function fieldError(code: string, message: string, path: (string | number)[]) {
+  return { code, message, details: [{ path, message }] };
 }

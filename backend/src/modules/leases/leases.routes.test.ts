@@ -7,8 +7,16 @@ import { prisma } from '../../lib/prisma.js';
 import { lockLeasesOfTenantForShare, lockTenantsForShare } from '../../lib/tenantLocks.js';
 import { createUser } from '../../test/authHelpers.js';
 import { fakeMailer } from '../../test/fakeMailer.js';
-import { addLeaseWithRoster, flatsOnOneFloor } from '../../test/leaseHelpers.js';
+import {
+  addLeaseWithRoster,
+  createLease,
+  fieldError,
+  flatsOnOneFloor,
+  leaseBody,
+  newTenant,
+} from '../../test/leaseHelpers.js';
 import { api, ownerToken, wait } from '../../test/propertyHelpers.js';
+import { pauseAfter, track } from '../../test/raceHelpers.js';
 import { lockFlatForShare } from '../property/property.locks.js';
 
 // Piece 13: create and read draft leases, against the real app, test Postgres and Redis db 1.
@@ -47,60 +55,6 @@ afterEach(() => {
 });
 
 // ── Helpers ──
-
-async function newTenant(owner: string, name: string, email: string): Promise<string> {
-  const res = await api(owner).post('/tenants', { name, email, sendInvite: false });
-  expect(res.status).toBe(201);
-  return res.body.tenant.id;
-}
-
-// A valid body; `extra` overrides or adds fields.
-function leaseBody(flatId: string, primaryTenantId: string, extra: object = {}) {
-  return {
-    flatId,
-    primaryTenantId,
-    startDate: '2026-07-01',
-    endDate: '2027-05-31',
-    monthlyRentPaise: 2_500_000,
-    depositPaise: 5_000_000,
-    ...extra,
-  };
-}
-
-function createLease(owner: string, body: object) {
-  return api(owner).post('/leases', body);
-}
-
-// The error body for a refusal about one request field.
-function fieldError(code: string, message: string, path: (string | number)[]) {
-  return { code, message, details: [{ path, message }] };
-}
-
-function track<T>(req: PromiseLike<T>) {
-  let done = false;
-  const promise = Promise.resolve(req).then((value) => {
-    done = true;
-    return value;
-  });
-  return { promise, isDone: () => done };
-}
-
-// Pauses the next call of `spy` for `ms` right after the real lock has been taken.
-function pauseAfter<A extends unknown[], R>(
-  spy: { mockImplementationOnce: (fn: (...args: A) => Promise<R>) => unknown },
-  real: (...args: A) => Promise<R>,
-  ms = 500,
-): Promise<void> {
-  let reached!: () => void;
-  const locked = new Promise<void>((resolve) => (reached = resolve));
-  spy.mockImplementationOnce(async (...args: A) => {
-    const result = await real(...args);
-    reached();
-    await wait(ms);
-    return result;
-  });
-  return locked;
-}
 
 async function realLocks() {
   return {

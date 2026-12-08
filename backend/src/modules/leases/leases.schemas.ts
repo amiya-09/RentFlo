@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { LeaseStatus } from '../../../generated/prisma/enums.js';
+import type { ErrorDetail } from '../../lib/AppError.js';
 import { dateOnlySchema } from '../../lib/dates.js';
 import { pageQuerySchema } from '../../lib/pagination.js';
 import { nonNegativePaiseSchema, positivePaiseSchema } from '../../lib/validation.js';
@@ -11,6 +12,37 @@ export const MAX_CO_TENANTS = 9;
 // check below and the lookup of locked rows (which Postgres returns lowercase) must too.
 const idSchema = z.uuid().transform((id) => id.toLowerCase());
 
+// The roster fields, shared by POST /leases and PUT /leases/:id/tenants.
+const rosterFields = {
+  primaryTenantId: idSchema,
+  coTenantIds: z.array(idSchema).max(MAX_CO_TENANTS),
+};
+
+interface RosterIds {
+  primaryTenantId: string;
+  coTenantIds: string[];
+}
+
+// Each repeated person on a roster, pointed at the second copy (`coTenantIds[i]`), so the
+// form marks that picker. Returned as plain { path, message } issues for a superRefine.
+function rosterDuplicates(body: RosterIds): ErrorDetail[] {
+  const issues: ErrorDetail[] = [];
+  const seen = new Set<string>([body.primaryTenantId]);
+  body.coTenantIds.forEach((id, index) => {
+    if (seen.has(id)) {
+      issues.push({
+        path: ['coTenantIds', index],
+        message:
+          id === body.primaryTenantId
+            ? 'The primary tenant is already on the lease'
+            : 'This tenant is already on the lease',
+      });
+    }
+    seen.add(id);
+  });
+  return issues;
+}
+
 // POST /leases: a DRAFT with its roster. Rent and deposit are required, not copied from the
 // flat's defaults: the contract states its own numbers, and a forgotten deposit can't
 // silently become ₹0 (the form pre-fills them from GET /flats/:id). Unknown keys are
@@ -18,8 +50,8 @@ const idSchema = z.uuid().transform((id) => id.toLowerCase());
 export const createLeaseBodySchema = z
   .object({
     flatId: idSchema,
-    primaryTenantId: idSchema,
-    coTenantIds: z.array(idSchema).max(MAX_CO_TENANTS).default([]),
+    primaryTenantId: rosterFields.primaryTenantId,
+    coTenantIds: rosterFields.coTenantIds.default([]),
     startDate: dateOnlySchema,
     endDate: dateOnlySchema,
     monthlyRentPaise: positivePaiseSchema,
@@ -37,20 +69,9 @@ export const createLeaseBodySchema = z
         message: 'End date must be on or after the start date',
       });
     }
-    const seen = new Set<string>([body.primaryTenantId]);
-    body.coTenantIds.forEach((id, index) => {
-      if (seen.has(id)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['coTenantIds', index],
-          message:
-            id === body.primaryTenantId
-              ? 'The primary tenant is already on the lease'
-              : 'This tenant is already on the lease',
-        });
-      }
-      seen.add(id);
-    });
+    for (const issue of rosterDuplicates(body)) {
+      ctx.addIssue({ code: 'custom', ...issue });
+    }
   });
 
 export type CreateLeaseBody = z.infer<typeof createLeaseBodySchema>;

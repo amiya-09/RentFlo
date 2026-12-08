@@ -192,7 +192,7 @@ interface RosterEntry {
   path: ErrorDetail['path'];
 }
 
-function rosterOf(body: CreateLeaseBody): RosterEntry[] {
+function rosterOf(body: { primaryTenantId: string; coTenantIds: string[] }): RosterEntry[] {
   return [
     { tenantId: body.primaryTenantId, role: 'PRIMARY', path: ['primaryTenantId'] },
     ...body.coTenantIds.map((tenantId, index): RosterEntry => ({
@@ -200,6 +200,50 @@ function rosterOf(body: CreateLeaseBody): RosterEntry[] {
       role: 'CO_TENANT',
       path: ['coTenantIds', index],
     })),
+  ];
+}
+
+// Locks the roster's Tenants FOR SHARE in id order (after the Flat lock, ARCHITECTURE §1)
+// and refuses a missing or archived one, pointed at that entry's request field. Used by
+// lease create and the roster replace.
+async function lockRoster(tx: Prisma.TransactionClient, roster: RosterEntry[]): Promise<void> {
+  const locked = await lockTenantsForShare(
+    tx,
+    roster.map((entry) => entry.tenantId),
+  );
+  // Map<K, V>: a lookup from tenant id to its locked row, so each roster entry (in the
+  // order the request gave them) finds its row and, if something is wrong, its own path.
+  const byId = new Map<string, RosterTenant>(locked.map((tenant) => [tenant.id, tenant]));
+  for (const entry of roster) {
+    const tenant = byId.get(entry.tenantId);
+    if (tenant === undefined) {
+      // Also the Owner's own user id: it has no Tenant row.
+      throw atField(notFound('Tenant'), entry.path);
+    }
+    if (tenant.archivedAt !== null) {
+      throw archivedAt(`${tenant.name} is archived. Unarchive them first.`, entry.path);
+    }
+  }
+}
+
+// Advice, not a refusal: several drafts may exist for a flat (the next tenant's, a
+// renewal), and activation is what checks for a live lease (Phase 4).
+async function flatOccupiedWarning(
+  tx: Prisma.TransactionClient,
+  flat: { id: string; number: string },
+): Promise<Warning[]> {
+  const live = await tx.lease.findFirst({
+    where: { flatId: flat.id, ...liveLeaseWhere },
+    select: { status: true },
+  });
+  if (live === null) {
+    return [];
+  }
+  return [
+    {
+      code: 'FLAT_OCCUPIED',
+      message: `Flat ${flat.number} already has a live lease (${live.status}). This draft can be activated only after it ends.`,
+    },
   ];
 }
 
@@ -222,23 +266,7 @@ export async function createLease(
       throw archivedAt(`Flat ${flat.number} is archived. Unarchive it first.`, ['flatId']);
     }
 
-    const locked = await lockTenantsForShare(
-      tx,
-      roster.map((entry) => entry.tenantId),
-    );
-    // Map<K, V>: a lookup from tenant id to its locked row, so each roster entry (in the
-    // order the request gave them) finds its row and, if something is wrong, its own path.
-    const byId = new Map<string, RosterTenant>(locked.map((tenant) => [tenant.id, tenant]));
-    for (const entry of roster) {
-      const tenant = byId.get(entry.tenantId);
-      if (tenant === undefined) {
-        // Also the Owner's own user id: it has no Tenant row.
-        throw atField(notFound('Tenant'), entry.path);
-      }
-      if (tenant.archivedAt !== null) {
-        throw archivedAt(`${tenant.name} is archived. Unarchive them first.`, entry.path);
-      }
-    }
+    await lockRoster(tx, roster);
 
     const lease = await tx.lease.create({
       data: {
@@ -255,21 +283,7 @@ export async function createLease(
       select: { id: true },
     });
 
-    // Advice, not a refusal: several drafts may exist for a flat (the next tenant's, a
-    // renewal), and activation is what checks for a live lease (Phase 4).
-    const live = await tx.lease.findFirst({
-      where: { flatId: body.flatId, ...liveLeaseWhere },
-      select: { status: true },
-    });
-    const found: Warning[] =
-      live === null
-        ? []
-        : [
-            {
-              code: 'FLAT_OCCUPIED',
-              message: `Flat ${flat.number} already has a live lease (${live.status}). This draft can be activated only after it ends.`,
-            },
-          ];
+    const found = await flatOccupiedWarning(tx, { id: body.flatId, number: flat.number });
 
     await recordAudit(tx, {
       actorType: claims.role,
