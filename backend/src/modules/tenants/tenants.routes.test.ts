@@ -340,7 +340,9 @@ describe('POST /api/v1/tenants/:id/invite', () => {
       where: { tokenHash: sha256(firstRaw) },
     });
     expect(first.expiresAt.getTime()).toBeLessThanOrEqual(Date.now()); // kept, but expired
-    expect((await prisma.auditLog.findMany({ orderBy: { createdAt: 'asc' } }))[1]?.after).toMatchObject({
+    expect(
+      (await prisma.auditLog.findMany({ orderBy: { createdAt: 'asc' } }))[1]?.after,
+    ).toMatchObject({
       replacedInvites: 1,
     });
   });
@@ -365,7 +367,9 @@ describe('POST /api/v1/tenants/:id/invite', () => {
     expect((await postInvite(token, tenant.id)).status).toBe(200);
 
     expect(await prisma.authToken.findUniqueOrThrow({ where: { id: used.id } })).toEqual(used);
-    expect(await prisma.authToken.findUniqueOrThrow({ where: { id: expired.id } })).toEqual(expired);
+    expect(await prisma.authToken.findUniqueOrThrow({ where: { id: expired.id } })).toEqual(
+      expired,
+    );
   });
 
   it('leaves exactly one live invite when a second re-send arrives mid-transaction', async () => {

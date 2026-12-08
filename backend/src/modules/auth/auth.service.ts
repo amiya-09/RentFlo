@@ -57,7 +57,14 @@ export async function login(
 
   const user = await prisma.user.findUnique({
     where: { email },
-    select: { id: true, email: true, name: true, role: true, passwordHash: true, loginEnabled: true },
+    select: {
+      id: true,
+      email: true,
+      name: true,
+      role: true,
+      passwordHash: true,
+      loginEnabled: true,
+    },
   });
 
   // `!user?.passwordHash` is true both when there's no user and when passwordHash is null

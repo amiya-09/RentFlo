@@ -71,10 +71,7 @@ export function inviteLink(rawToken: string): string {
 // Called only after the transaction has committed, so no email ever goes out for a tenant
 // or token that was rolled back. Returns whether the email went out. On failure it logs
 // without the link, even if the provider's error message repeats it.
-async function deliverInvite(
-  tenant: TenantView,
-  invite: IssuedInvite,
-): Promise<boolean> {
+async function deliverInvite(tenant: TenantView, invite: IssuedInvite): Promise<boolean> {
   try {
     await mailer.sendInvite({
       to: tenant.email,
@@ -189,7 +186,9 @@ export async function resendInvite(
       throw inviteNotAllowed('This tenant is archived. Unarchive them before sending an invite.');
     }
     if (!row.user.loginEnabled) {
-      throw inviteNotAllowed('Login is disabled for this tenant. Enable it before sending an invite.');
+      throw inviteNotAllowed(
+        'Login is disabled for this tenant. Enable it before sending an invite.',
+      );
     }
     if (row.user.passwordHash !== null) {
       throw inviteNotAllowed('This tenant has already accepted an invite and set a password.');

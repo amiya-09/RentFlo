@@ -47,7 +47,10 @@ function isFloorNumberTaken(err: unknown): boolean {
 
 // Every floor of the building, sorted by number (basement, ground, 1, 2, ...). Not
 // paginated: at most 206 floors (-5..200). The caller checks the building exists.
-export async function listFloors(buildingId: string, includeArchived: boolean): Promise<FloorView[]> {
+export async function listFloors(
+  buildingId: string,
+  includeArchived: boolean,
+): Promise<FloorView[]> {
   const rows = await prisma.floor.findMany({
     where: { buildingId, ...(includeArchived ? {} : { archivedAt: null }) },
     orderBy: { number: 'asc' },
@@ -60,7 +63,10 @@ export async function listFloorsOfBuilding(
   buildingId: string,
   includeArchived: boolean,
 ): Promise<FloorView[]> {
-  const exists = await prisma.building.findUnique({ where: { id: buildingId }, select: { id: true } });
+  const exists = await prisma.building.findUnique({
+    where: { id: buildingId },
+    select: { id: true },
+  });
   if (!exists) {
     throw notFound('Building');
   }

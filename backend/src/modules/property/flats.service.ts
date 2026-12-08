@@ -106,7 +106,11 @@ async function numberWarnings(
   flat: { number: string; floorId: string; buildingId: string },
 ): Promise<Warning[]> {
   const others = await tx.flat.findMany({
-    where: { number: flat.number, floorId: { not: flat.floorId }, floor: { buildingId: flat.buildingId } },
+    where: {
+      number: flat.number,
+      floorId: { not: flat.floorId },
+      floor: { buildingId: flat.buildingId },
+    },
     select: { archivedAt: true, floor: { select: { number: true } } },
     orderBy: { floor: { number: 'asc' } },
   });
@@ -127,7 +131,9 @@ async function numberWarnings(
 
 // ["1", "2", "3"] → "1, 2 and 3"
 function joinList(items: string[]): string {
-  return items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
+  return items.length <= 1
+    ? items.join('')
+    : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
 }
 
 // Oldest first (id ascending, the cursor order). Each filter is its own object inside an
@@ -179,7 +185,10 @@ export async function createFlat(
       // 1. Which building? Read without a lock: a floor's buildingId never changes (floor
       //    PATCH rejects it), so this can't go stale. Knowing it lets us lock the building
       //    *before* the floor, as the global lock order requires.
-      const floorRef = await tx.floor.findUnique({ where: { id: floorId }, select: { buildingId: true } });
+      const floorRef = await tx.floor.findUnique({
+        where: { id: floorId },
+        select: { buildingId: true },
+      });
       if (!floorRef) {
         throw notFound('Floor');
       }

@@ -132,7 +132,8 @@ describe('POST /api/v1/auth/refresh', () => {
     ]);
     const winner = responses.find((r) => r.status === 200);
     const loser = responses.find((r) => r.status === 409);
-    if (!winner || !loser) throw new Error(`expected 200 + 409, got ${responses.map((r) => r.status)}`);
+    if (!winner || !loser)
+      throw new Error(`expected 200 + 409, got ${responses.map((r) => r.status)}`);
 
     expect(loser.body.error.code).toBe('REFRESH_CONFLICT');
     // The loser must not touch the cookie: the jar now holds the winner's new token.

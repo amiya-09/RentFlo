@@ -20,9 +20,7 @@ export const newPasswordSchema = z.string().min(12).max(128);
 export const indianMobileSchema = z
   .string()
   .transform((value) => value.replace(/[\s-]/g, ''))
-  .pipe(
-    z.string().regex(/^(?:\+91|91|0)?[6-9]\d{9}$/, 'Enter a 10-digit Indian mobile number'),
-  )
+  .pipe(z.string().regex(/^(?:\+91|91|0)?[6-9]\d{9}$/, 'Enter a 10-digit Indian mobile number'))
   .transform((digits) => `+91${digits.slice(-10)}`);
 
 // Route params for /:id routes. Every id is a UUID (ARCHITECTURE §1).

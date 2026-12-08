@@ -145,7 +145,8 @@ describe('create', () => {
     expect(sameCase.status).toBe(409);
     expect(sameCase.body.error).toEqual({
       code: 'FLAT_NUMBER_TAKEN',
-      message: 'Flat A-101 already exists on this floor (it may be archived). Unarchive it or use another number.',
+      message:
+        'Flat A-101 already exists on this floor (it may be archived). Unarchive it or use another number.',
     });
 
     await archiveFlat(first);
@@ -194,7 +195,10 @@ describe('create', () => {
     const second = await api(token).post(`/floors/${floor2}/flats`, { number: '101' });
     expect(second.status).toBe(201);
     expect(second.body.warnings).toEqual([
-      { code: 'FLAT_NUMBER_IN_BUILDING', message: 'Flat 101 also exists on floor 1 of this building.' },
+      {
+        code: 'FLAT_NUMBER_IN_BUILDING',
+        message: 'Flat 101 also exists on floor 1 of this building.',
+      },
     ]);
 
     // An archived "101" on the ground floor still counts: unarchiving it brings the clash back.
@@ -290,7 +294,10 @@ describe('update', () => {
     const renumbered = await api(token).patch(`/flats/${flat201}`, { number: '101' });
     expect(renumbered.status).toBe(200);
     expect(renumbered.body.warnings).toEqual([
-      { code: 'FLAT_NUMBER_IN_BUILDING', message: 'Flat 101 also exists on floor 1 of this building.' },
+      {
+        code: 'FLAT_NUMBER_IN_BUILDING',
+        message: 'Flat 101 also exists on floor 1 of this building.',
+      },
     ]);
 
     // Changing only the rent doesn't repeat the old warning.
@@ -385,7 +392,10 @@ describe('list', () => {
 
     const all = await api(token).get('/flats');
     const occupied = Object.fromEntries(
-      all.body.items.map((item: { number: string; occupied: boolean }) => [item.number, item.occupied]),
+      all.body.items.map((item: { number: string; occupied: boolean }) => [
+        item.number,
+        item.occupied,
+      ]),
     );
     expect(occupied).toEqual({
       ACT: true,
@@ -470,7 +480,8 @@ describe('races', () => {
     let reached!: () => void;
     const locked = new Promise<void>((resolve) => (reached = resolve));
     floorLockSpy.mockImplementationOnce(async (...args) => {
-      const real = await vi.importActual<typeof import('./property.locks.js')>('./property.locks.js');
+      const real =
+        await vi.importActual<typeof import('./property.locks.js')>('./property.locks.js');
       const result = await real.lockFloorForShare(...args);
       reached();
       await wait(300);
@@ -483,9 +494,15 @@ describe('races', () => {
   // UPDATE takes a few milliseconds; with the lock it must still be waiting at 200 ms.
   // Then both finish: the flat was created while its parents were live, and the archive
   // ran after it (piece 10's cascade would then archive the new flat too).
-  async function expectArchiveToWait(token: string, floorId: string, archive: () => Promise<unknown>) {
+  async function expectArchiveToWait(
+    token: string,
+    floorId: string,
+    archive: () => Promise<unknown>,
+  ) {
     const locked = pauseAfterFloorLock();
-    const create = api(token).post(`/floors/${floorId}/flats`, { number: '101' }).then((r) => r);
+    const create = api(token)
+      .post(`/floors/${floorId}/flats`, { number: '101' })
+      .then((r) => r);
     await locked;
 
     let archiveDone = false;

@@ -11,8 +11,7 @@ export interface FixedWindowOptions {
 }
 
 export type HitResult =
-  | { allowed: true; count: number }
-  | { allowed: false; count: number; retryAfterSeconds: number };
+  { allowed: true; count: number } | { allowed: false; count: number; retryAfterSeconds: number };
 
 export interface FixedWindowLimiter {
   // Counts one attempt and says whether it is within the limit.
@@ -38,12 +37,7 @@ export function createFixedWindowLimiter(
       // - EXPIRE ... NX sets the expiry only if the key has none, so the window starts
       //   at the first hit and further hits (even blocked ones) never extend it.
       // - TTL says how long until the window ends, for Retry-After.
-      const results = await client
-        .multi()
-        .incr(k)
-        .expire(k, windowSeconds, 'NX')
-        .ttl(k)
-        .exec();
+      const results = await client.multi().incr(k).expire(k, windowSeconds, 'NX').ttl(k).exec();
       if (!results) {
         throw new Error('Redis MULTI was aborted');
       }

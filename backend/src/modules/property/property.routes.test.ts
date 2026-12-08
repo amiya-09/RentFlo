@@ -60,7 +60,9 @@ describe('buildings', () => {
 
   it('rejects missing fields, a bad PIN code and over-long values', async () => {
     const token = await ownerToken();
-    const noName = Object.fromEntries(Object.entries(VALID_BUILDING).filter(([key]) => key !== 'name'));
+    const noName = Object.fromEntries(
+      Object.entries(VALID_BUILDING).filter(([key]) => key !== 'name'),
+    );
 
     for (const body of [
       noName,
@@ -156,7 +158,10 @@ describe('buildings', () => {
     const token = await ownerToken();
     const id = await newBuilding(token, { addressLine2: 'Near the park' });
 
-    const res = await api(token).patch(`/buildings/${id}`, { city: ' Mysuru ', addressLine2: null });
+    const res = await api(token).patch(`/buildings/${id}`, {
+      city: ' Mysuru ',
+      addressLine2: null,
+    });
     expect(res.status).toBe(200);
     expect(res.body.building).toMatchObject({
       name: VALID_BUILDING.name,
@@ -184,7 +189,9 @@ describe('buildings', () => {
       message: 'This building is archived. Unarchive it first.',
       code: 'ARCHIVED',
     });
-    expect((await prisma.building.findUniqueOrThrow({ where: { id } })).name).toBe(VALID_BUILDING.name);
+    expect((await prisma.building.findUniqueOrThrow({ where: { id } })).name).toBe(
+      VALID_BUILDING.name,
+    );
   });
 });
 
@@ -314,14 +321,17 @@ describe('floors', () => {
     let reached!: () => void;
     const locked = new Promise<void>((resolve) => (reached = resolve));
     lockSpy.mockImplementationOnce(async (...args) => {
-      const real = await vi.importActual<typeof import('./property.locks.js')>('./property.locks.js');
+      const real =
+        await vi.importActual<typeof import('./property.locks.js')>('./property.locks.js');
       const result = await real.lockBuildingForShare(...args);
       reached();
       await wait(300);
       return result;
     });
 
-    const create = api(token).post(`/buildings/${building}/floors`, { number: 0 }).then((r) => r);
+    const create = api(token)
+      .post(`/buildings/${building}/floors`, { number: 0 })
+      .then((r) => r);
     await locked;
     // Another connection archives the building while the floor transaction is paused.
     // Unblocked, this UPDATE takes a few milliseconds; with the lock it must still be

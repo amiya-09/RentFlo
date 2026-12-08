@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX, pageQuerySchema, pageWhere, toPage } from './pagination.js';
+import {
+  PAGE_LIMIT_DEFAULT,
+  PAGE_LIMIT_MAX,
+  pageQuerySchema,
+  pageWhere,
+  toPage,
+} from './pagination.js';
 
 describe('pageQuerySchema', () => {
   it('defaults the limit and converts it from a query string', () => {

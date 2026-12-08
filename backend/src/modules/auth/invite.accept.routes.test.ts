@@ -240,7 +240,10 @@ describe('POST /api/v1/auth/invite/accept', () => {
 
   it('refuses an archived tenant with 403 and keeps the link usable', async () => {
     const tenant = await invitedTenant(await ownerToken());
-    await prisma.tenant.update({ where: { id: tenant.tenantId }, data: { archivedAt: new Date() } });
+    await prisma.tenant.update({
+      where: { id: tenant.tenantId },
+      data: { archivedAt: new Date() },
+    });
 
     const res = await postAccept({ token: tenant.token, password: NEW_PASSWORD });
 
@@ -250,7 +253,7 @@ describe('POST /api/v1/auth/invite/accept', () => {
     expect(await isLive(tenant.token)).toBe(true);
   });
 
-  it("refuses an invite token that belongs to the Owner (not a tenant)", async () => {
+  it('refuses an invite token that belongs to the Owner (not a tenant)', async () => {
     const owner = await createUser({ email: 'owner@example.com', role: 'OWNER' });
     const raw = 'o'.repeat(43);
     await prisma.authToken.create({
@@ -299,7 +302,9 @@ describe('POST /api/v1/auth/invite/accept', () => {
     expect((await postAccept({ token: tenant.token, password: NEW_PASSWORD })).status).toBe(200);
 
     expect(await isLive(other)).toBe(false);
-    const stillThere = await prisma.authToken.findUnique({ where: { tokenHash: sha256Hex(other) } });
+    const stillThere = await prisma.authToken.findUnique({
+      where: { tokenHash: sha256Hex(other) },
+    });
     expect(stillThere?.usedAt).toBeNull(); // expired, not marked used or deleted
   });
 
@@ -335,9 +340,8 @@ describe('POST /api/v1/auth/invite/accept', () => {
     const owner = await ownerToken();
     const tenant = await invitedTenant(owner);
     // Pause the accept in scrypt, after its pre-check passed and before its transaction.
-    const real = await vi.importActual<typeof import('../../lib/password.js')>(
-      '../../lib/password.js',
-    );
+    const real =
+      await vi.importActual<typeof import('../../lib/password.js')>('../../lib/password.js');
     let reached!: () => void;
     const hashing = new Promise<void>((resolve) => (reached = resolve));
     hashSpy.mockImplementationOnce(async (password) => {

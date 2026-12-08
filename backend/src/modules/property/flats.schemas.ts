@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { pageQuerySchema } from '../../lib/pagination.js';
-import { nonNegativePaiseSchema, positivePaiseSchema, queryFlagSchema } from '../../lib/validation.js';
+import {
+  nonNegativePaiseSchema,
+  positivePaiseSchema,
+  queryFlagSchema,
+} from '../../lib/validation.js';
 
 // Flat number: trimmed, then uppercased, so "a-101" and "A-101" are the same number (the
 // unique index compares exact strings, as with lowercased emails). Letters and digits in

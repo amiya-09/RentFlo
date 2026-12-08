@@ -51,9 +51,9 @@ describe('access tokens', () => {
     const forgedPayload = Buffer.from(
       JSON.stringify({ sub: userId, role: 'OWNER', iss: 'rentflo-api', aud: 'rentflo-app' }),
     ).toString('base64url');
-    await expect(verifyAccessToken(`${header}.${forgedPayload}.${signature}`)).rejects.toMatchObject(
-      invalid,
-    );
+    await expect(
+      verifyAccessToken(`${header}.${forgedPayload}.${signature}`),
+    ).rejects.toMatchObject(invalid);
   });
 
   it('rejects a token signed with a different secret', async () => {

@@ -15,7 +15,9 @@ async function emptyTestDatabase(): Promise<void> {
   const [row] = await prisma.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`;
   // Check the database the connection actually uses, right before wiping it.
   if (!row?.db.endsWith('_test')) {
-    throw new Error(`Refusing to TRUNCATE database "${row?.db}"; tests must use a *_test database.`);
+    throw new Error(
+      `Refusing to TRUNCATE database "${row?.db}"; tests must use a *_test database.`,
+    );
   }
 
   tableNames ??= (
