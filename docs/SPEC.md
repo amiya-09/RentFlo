@@ -124,7 +124,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
    - **Lease credit:** every ledger transaction
    - **Expense:** create, edit, void
    - **Archival:** archive, unarchive, hard delete (one row per entity changed, including each child a cascade touches)
-   - **Tenant and security:** tenant invite, login disable/enable, password reset, logout-all
+   - **Tenant and security:** tenant invite, login disable/enable, password reset, logout-all. Disabling also expires any pending invite and ends every session; enabling sends no invite. Tenant profile edits are not audited.
    - **Settings:** changes
 9. **Roommates.** A lease has one **primary** tenant and any number of **co-tenants**.
    - The roster is editable in DRAFT and frozen once ACTIVE. A roommate change mid-term is a renewal.

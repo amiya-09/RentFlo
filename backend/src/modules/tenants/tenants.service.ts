@@ -1,16 +1,17 @@
-import type { Tenant, User } from '../../../generated/prisma/client.js';
+import type { Prisma } from '../../../generated/prisma/client.js';
 import { env } from '../../config/env.js';
 import { AppError, notFound, RateLimitedError } from '../../lib/AppError.js';
 import { recordAudit } from '../../lib/audit.js';
 import { expireLiveInvites, issueInvite, type IssuedInvite } from '../../lib/inviteTokens.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { mailer } from '../../lib/mailer.js';
+import { pageWhere, toPage, type Page } from '../../lib/pagination.js';
 import { prisma } from '../../lib/prisma.js';
 import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
 import { createFixedWindowLimiter } from '../../lib/rateLimiter.js';
 import { redis } from '../../lib/redis.js';
 import { lockTenantById } from '../../lib/tenantLocks.js';
-import type { CreateTenantBody } from './tenants.schemas.js';
+import type { CreateTenantBody, ListTenantsQuery, UpdateTenantBody } from './tenants.schemas.js';
 
 // Tenants and their invites (ARCHITECTURE.md §5 "Tenants and invites").
 // Hotel terms: creating a tenant books a guest in advance; the invite is a sealed envelope
@@ -27,7 +28,46 @@ const resendLimiter = createFixedWindowLimiter(redis, {
   windowSeconds: INVITE_RESEND_WINDOW_SECONDS,
 });
 
-// What the API returns for a tenant: name, email and phone live on User.
+// Where a tenant's account stands, derived on every read (never stored, so never stale).
+// The first rule that matches wins:
+//   DISABLED        the Owner disabled login
+//   ACTIVE          the tenant has set a password (accepted an invite)
+//   INVITE_PENDING  the latest invite can still be used
+//   INVITE_EXPIRED  invites were sent, none is usable now (re-send one)
+//   NO_INVITE       never invited
+export type AccountStatus =
+  'DISABLED' | 'ACTIVE' | 'INVITE_PENDING' | 'INVITE_EXPIRED' | 'NO_INVITE';
+
+// Every tenant read loads the user and the user's *latest* invite (a re-send expires the
+// older ones, so the latest is the one that matters). For a list page, Prisma fetches the
+// invites in one extra batched query, not one per tenant.
+const tenantInclude = {
+  user: {
+    include: {
+      authTokens: {
+        where: { type: 'INVITE' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 1,
+      },
+    },
+  },
+} satisfies Prisma.TenantInclude;
+
+type TenantRow = Prisma.TenantGetPayload<{ include: typeof tenantInclude }>;
+
+function isLiveInvite(invite: { usedAt: Date | null; expiresAt: Date }, now: Date): boolean {
+  return invite.usedAt === null && invite.expiresAt > now;
+}
+
+function accountStatus(row: TenantRow, now: Date): AccountStatus {
+  if (!row.user.loginEnabled) return 'DISABLED';
+  if (row.user.passwordHash !== null) return 'ACTIVE';
+  const latest = row.user.authTokens[0];
+  if (latest === undefined) return 'NO_INVITE';
+  return isLiveInvite(latest, now) ? 'INVITE_PENDING' : 'INVITE_EXPIRED';
+}
+
+// What the API returns for a tenant in a list: name, email and phone live on User.
 export interface TenantView {
   id: string;
   userId: string;
@@ -36,8 +76,25 @@ export interface TenantView {
   phone: string | null;
   loginEnabled: boolean;
   hasPassword: boolean; // false = invite not accepted yet. The hash itself never leaves.
+  accountStatus: AccountStatus;
   archivedAt: Date | null;
   createdAt: Date;
+}
+
+// `interface TenantDetail extends TenantView`: every TenantView field, plus the ones listed
+// here. A function that accepts a TenantView also accepts a TenantDetail, and a field
+// added to TenantView appears in both without being written twice.
+// Phase 3 adds `leases` (this tenant's lease memberships) as a new key.
+export interface TenantDetail extends TenantView {
+  alternatePhone: string | null;
+  permanentAddress: string | null;
+  occupation: string | null;
+  emergencyContactName: string | null;
+  emergencyContactPhone: string | null;
+  notes: string | null; // Owner-only
+  lastLoginAt: Date | null;
+  updatedAt: Date;
+  invite: { expiresAt: Date } | null; // the live invite, if any
 }
 
 export interface InviteView {
@@ -45,19 +102,43 @@ export interface InviteView {
   emailSent: boolean;
 }
 
-// Explicit copies, like toPublicUser: a new column is never sent by accident.
-function toTenantView(tenant: Tenant & { user: User }): TenantView {
+// Explicit copies, like toPublicUser: a new column (or the password hash) is never sent
+// by accident.
+function toTenantView(row: TenantRow, now: Date): TenantView {
   return {
-    id: tenant.id,
-    userId: tenant.userId,
-    name: tenant.user.name,
-    email: tenant.user.email,
-    phone: tenant.user.phone,
-    loginEnabled: tenant.user.loginEnabled,
-    hasPassword: tenant.user.passwordHash !== null,
-    archivedAt: tenant.archivedAt,
-    createdAt: tenant.createdAt,
+    id: row.id,
+    userId: row.userId,
+    name: row.user.name,
+    email: row.user.email,
+    phone: row.user.phone,
+    loginEnabled: row.user.loginEnabled,
+    hasPassword: row.user.passwordHash !== null,
+    accountStatus: accountStatus(row, now),
+    archivedAt: row.archivedAt,
+    createdAt: row.createdAt,
   };
+}
+
+function toTenantDetail(row: TenantRow, now: Date): TenantDetail {
+  const latest = row.user.authTokens[0];
+  return {
+    ...toTenantView(row, now),
+    alternatePhone: row.alternatePhone,
+    permanentAddress: row.permanentAddress,
+    occupation: row.occupation,
+    emergencyContactName: row.emergencyContactName,
+    emergencyContactPhone: row.emergencyContactPhone,
+    notes: row.notes,
+    lastLoginAt: row.user.lastLoginAt,
+    updatedAt: row.updatedAt,
+    invite:
+      latest !== undefined && isLiveInvite(latest, now) ? { expiresAt: latest.expiresAt } : null,
+  };
+}
+
+// Archived tenants are read-only, like archived property (unarchive is piece 12).
+export function tenantArchivedError(): AppError {
+  return new AppError(409, 'This tenant is archived. Unarchive them first.', 'ARCHIVED');
 }
 
 // The token goes in the fragment (#...), which browsers never send to any server: it stays
@@ -119,11 +200,10 @@ export async function createTenant(
             },
           },
         },
-        include: { user: true },
+        include: tenantInclude,
       });
-      const view = toTenantView(tenant);
       if (!body.sendInvite) {
-        return { tenant: view, invite: null };
+        return { tenant: toTenantView(tenant, now), invite: null };
       }
 
       const invite = await issueInvite(tx, tenant.userId, now);
@@ -135,10 +215,19 @@ export async function createTenant(
         action: 'TENANT_INVITED',
         entityType: 'TENANT',
         entityId: tenant.id,
-        after: { email: view.email, expiresAt: invite.expiresAt.toISOString(), replacedInvites: 0 },
+        after: {
+          email: tenant.user.email,
+          expiresAt: invite.expiresAt.toISOString(),
+          replacedInvites: 0,
+        },
         ip,
       });
-      return { tenant: view, invite };
+      // Re-read so the view includes the invite just issued (accountStatus INVITE_PENDING).
+      const withInvite = await tx.tenant.findUniqueOrThrow({
+        where: { id: tenant.id },
+        include: tenantInclude,
+      });
+      return { tenant: toTenantView(withInvite, now), invite };
     });
   } catch (err) {
     // No "does this email exist?" query first: two requests could both see "no" and both
@@ -179,7 +268,7 @@ export async function resendInvite(
     }
     const row = await tx.tenant.findUniqueOrThrow({
       where: { id: tenantId },
-      include: { user: true },
+      include: tenantInclude,
     });
     if (row.archivedAt) {
       throw inviteNotAllowed('This tenant is archived. Unarchive them before sending an invite.');
@@ -213,7 +302,7 @@ export async function resendInvite(
       },
       ip,
     });
-    return { tenant: toTenantView(row), invite: issued };
+    return { tenant: toTenantView(row, now), invite: issued }; // for the email: name, address
   });
 
   // Sending is the whole point of this request, so a failure is an error (502). The new
@@ -226,4 +315,99 @@ export async function resendInvite(
     );
   }
   return { expiresAt: invite.expiresAt, emailSent: true };
+}
+
+// ── The register: list, search, detail, edit ──
+
+// Prisma's `contains` becomes SQL LIKE/ILIKE without escaping (checked against Postgres:
+// "a_b" matched "axb", "50%" matched "500"). So the user's text is escaped here: a
+// backslash before \, % and _, which Postgres LIKE treats as its escape character, makes
+// each one match only itself.
+function escapeLike(text: string): string {
+  return text.replace(/[\\%_]/g, (char) => `\\${char}`);
+}
+
+// A search that is all digits (ignoring spaces and dashes) may be a phone number typed in
+// a local form: "09876543210" or "919876543210". Drop the 0 or 91 so the 10 digits match
+// the stored "+919876543210". Only for full-length forms (11 digits starting 0, 12 starting
+// 91): dropping them from a short partial number like "9123" would match far too much.
+function phoneDigits(compact: string): string | undefined {
+  if (!/^\d+$/.test(compact)) return undefined;
+  if (compact.length === 11 && compact.startsWith('0')) return compact.slice(1);
+  if (compact.length === 12 && compact.startsWith('91')) return compact.slice(2);
+  return undefined;
+}
+
+// Name, email or phone contains the text, ignoring case (ILIKE). The phone is matched with
+// spaces and dashes removed, so "98765 43210" finds "+919876543210".
+function searchWhere(search: string | undefined): Prisma.TenantWhereInput {
+  if (search === undefined || search === '') {
+    return {};
+  }
+  const compact = search.replace(/[\s-]/g, '');
+  const conditions: Prisma.UserWhereInput[] = [
+    { name: { contains: escapeLike(search), mode: 'insensitive' } },
+    { email: { contains: escapeLike(search), mode: 'insensitive' } },
+  ];
+  if (compact !== '') {
+    conditions.push({ phone: { contains: escapeLike(compact) } });
+  }
+  const digits = phoneDigits(compact);
+  if (digits !== undefined) {
+    conditions.push({ phone: { contains: digits } });
+  }
+  return { user: { OR: conditions } };
+}
+
+// Oldest first (id order, the cursor). The search is one more condition next to the
+// archived filter and the cursor, so the cursor walks the matching set.
+export async function listTenants(query: ListTenantsQuery): Promise<Page<TenantView>> {
+  const now = new Date();
+  const rows = await prisma.tenant.findMany({
+    where: {
+      AND: [
+        query.archived ? {} : { archivedAt: null },
+        searchWhere(query.search),
+        pageWhere(query.cursor),
+      ],
+    },
+    orderBy: { id: 'asc' },
+    take: query.limit + 1,
+    include: tenantInclude,
+  });
+  const page = toPage(rows, query.limit);
+  return { items: page.items.map((row) => toTenantView(row, now)), nextCursor: page.nextCursor };
+}
+
+// An archived tenant is still readable. The Owner's own user has no Tenant row, so it's a
+// 404 here like any unknown id.
+export async function getTenant(id: string): Promise<TenantDetail> {
+  const row = await prisma.tenant.findUnique({ where: { id }, include: tenantInclude });
+  if (!row) {
+    throw notFound('Tenant');
+  }
+  return toTenantDetail(row, new Date());
+}
+
+// Not audited: SPEC rule 8 lists tenant invite and login disable/enable, not profile edits.
+export async function updateTenant(id: string, body: UpdateTenantBody): Promise<TenantDetail> {
+  const { name, phone, ...profile } = body; // name and phone live on User, the rest on Tenant
+  await prisma.$transaction(async (tx) => {
+    // The Tenant row first, like every tenant change (lib/tenantLocks.ts).
+    const locked = await lockTenantById(tx, id);
+    if (!locked) {
+      throw notFound('Tenant');
+    }
+    const { archivedAt } = await tx.tenant.findUniqueOrThrow({
+      where: { id },
+      select: { archivedAt: true },
+    });
+    if (archivedAt !== null) {
+      throw tenantArchivedError();
+    }
+    // Prisma skips fields that are undefined (absent from the body); null clears a field.
+    await tx.user.update({ where: { id: locked.userId }, data: { name, phone } });
+    await tx.tenant.update({ where: { id }, data: profile });
+  });
+  return getTenant(id);
 }

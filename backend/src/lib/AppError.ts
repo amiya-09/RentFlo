@@ -22,7 +22,9 @@ export type ErrorCode =
   | 'FLAT_NUMBER_TAKEN' // that flat number exists on this floor (maybe archived)
   | 'NOT_ARCHIVED' // unarchive called on a record that isn't archived
   | 'ARCHIVE_BLOCKED' // a flat underneath has an ACTIVE, NOTICE or DRAFT lease (message lists them)
-  | 'DELETE_BLOCKED'; // history (a lease, expense, ...) refers to it, so it can only be archived
+  | 'DELETE_BLOCKED' // history (a lease, expense, ...) refers to it, so it can only be archived
+  | 'LOGIN_ALREADY_DISABLED' // disable-login on a tenant whose login is already disabled
+  | 'LOGIN_ALREADY_ENABLED'; // enable-login on a tenant whose login is already enabled
 
 // An error we throw on purpose, carrying the HTTP status to reply with.
 export class AppError extends Error {

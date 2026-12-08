@@ -107,7 +107,22 @@ export async function startSession(
 
   // Redis first: if it's down, this fails before anything is written to Postgres.
   const { token: refreshToken } = await sessionStore.createSession(user.id);
-  await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
+  // Re-check loginEnabled *after* the session exists, in the same statement that records the
+  // login. The caller checked it earlier, but the Owner may have disabled the tenant since
+  // (piece 11). Disable commits loginEnabled = false, then revokes the user's sessions:
+  // - if this UPDATE matches (sees true), it ran before that commit, so our session already
+  //   existed when the revoke listed the sessions, and the revoke removes it;
+  // - if it matches nothing, we remove our own session and refuse.
+  // If the disable is still uncommitted, Postgres makes this UPDATE wait for it, then
+  // re-checks the condition. Either way no session outlives the ban.
+  const { count } = await prisma.user.updateMany({
+    where: { id: user.id, loginEnabled: true },
+    data: { lastLoginAt: new Date() },
+  });
+  if (count === 0) {
+    await sessionStore.revokeSession(refreshToken);
+    throw loginDisabled();
+  }
   const accessToken = await signAccessToken({ userId: user.id, role: user.role });
 
   return { accessToken, refreshToken, user: toPublicUser(user) };

@@ -1,8 +1,11 @@
 import { z } from 'zod';
-import { emailSchema, indianMobileSchema } from '../../lib/validation.js';
+import { pageQuerySchema } from '../../lib/pagination.js';
+import { emailSchema, indianMobileSchema, queryFlagSchema } from '../../lib/validation.js';
+
+const name = z.string().trim().min(1).max(100);
 
 export const createTenantBodySchema = z.object({
-  name: z.string().trim().min(1).max(100),
+  name,
   email: emailSchema,
   phone: indianMobileSchema.optional(),
   // Send the invite now (default) or later with POST /tenants/:id/invite.
@@ -13,3 +16,33 @@ export const createTenantBodySchema = z.object({
 // `sendInvite` is `boolean` here, never undefined, so the service needn't handle a missing
 // value. The input type (z.input) would have `sendInvite?: boolean`.
 export type CreateTenantBody = z.infer<typeof createTenantBodySchema>;
+
+// GET /tenants. `search` is trimmed; an empty one (`?search=` or spaces) means no search.
+export const listTenantsQuerySchema = pageQuerySchema.extend({
+  search: z.string().trim().max(100).optional(),
+  archived: queryFlagSchema,
+});
+
+export type ListTenantsQuery = z.infer<typeof listTenantsQuerySchema>;
+
+// PATCH /tenants/:id. Same rules as property: absent = leave it, null = clear it, `{}` or
+// an unknown key is a 400 (strict). Not accepted: email (changing the login email is a
+// later piece), loginEnabled (only through disable-login / enable-login), archivedAt
+// (piece 12), and anything secret. Phones are stored in one form (+91 and 10 digits).
+export const updateTenantBodySchema = z
+  .strictObject({
+    // On User
+    name,
+    phone: indianMobileSchema.nullable(),
+    // On Tenant
+    alternatePhone: indianMobileSchema.nullable(),
+    permanentAddress: z.string().trim().min(1).max(500).nullable(),
+    occupation: z.string().trim().min(1).max(100).nullable(),
+    emergencyContactName: z.string().trim().min(1).max(100).nullable(),
+    emergencyContactPhone: indianMobileSchema.nullable(),
+    notes: z.string().trim().min(1).max(2000).nullable(), // Owner-only, never shown to the tenant
+  })
+  .partial()
+  .refine((body) => Object.keys(body).length > 0, 'Send at least one field to change');
+
+export type UpdateTenantBody = z.infer<typeof updateTenantBodySchema>;

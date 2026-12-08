@@ -595,6 +595,8 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 | `ARCHIVE_BLOCKED` | 409 | A flat underneath has an ACTIVE, NOTICE or DRAFT lease; the message names up to 10 of them. End or cancel those leases first |
 | `NOT_ARCHIVED` | 409 | Unarchive called on a record that isn't archived; refresh (it's already live) |
 | `DELETE_BLOCKED` | 409 | Hard delete refused: history (leases, expenses, maintenance requests, documents, announcements) refers to the row or a child; the message names it. Offer "archive" instead |
+| `LOGIN_ALREADY_DISABLED` | 409 | Disable-login on a tenant whose login is already disabled; refresh (nothing changed, no audit row) |
+| `LOGIN_ALREADY_ENABLED` | 409 | Enable-login on a tenant whose login is already enabled; refresh (nothing changed, no audit row) |
 
 Client mistakes caught by `express.json()` (malformed JSON, body too large) keep their 4xx status and message, with no code; Zod failures are 400 `Validation failed` with `details`.
 
@@ -771,12 +773,12 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 ### Tenants
 | Method | Path | Who | Purpose |
 |---|---|---|---|
-| GET | /tenants | O | List (`?search&archived`) |
+| GET | /tenants | O | List (`?search&archived&limit&cursor`). **Built (piece 11)** |
 | POST | /tenants | O | Create User + Tenant (optionally send the invite). **Built (piece 6)** |
-| GET | /tenants/:id | O | Profile, lease memberships, payments made, documents |
-| PATCH | /tenants/:id | O | Update profile |
+| GET | /tenants/:id | O | Profile and account status. **Built (piece 11)**; lease memberships, payments and documents are added by their phases as new keys |
+| PATCH | /tenants/:id | O | Update name, phone and profile fields. **Built (piece 11)** |
 | POST | /tenants/:id/invite | O | (Re)send the invite. **Built (piece 6)** |
-| POST | /tenants/:id/disable-login · /enable-login | O | Toggle login (disabling revokes sessions) |
+| POST | /tenants/:id/disable-login · /enable-login | O | Toggle login (disabling expires invites and revokes sessions). **Built (piece 11)** |
 | POST | /tenants/:id/archive · /unarchive | O | Guarded archive (Rule 6) |
 | GET | /me/profile | T | Own profile |
 | PATCH | /me/profile | T | Limited fields: phone, emergency contact |
@@ -792,7 +794,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
   - Rate-limited per tenant: 5 per hour (`tenants:rl:invite:<tenantId>`, fixed window) → 429 `RATE_LIMITED`. Owner-only, so this protects the tenant's inbox and the email provider's quota and reputation, not against guessing.
   - Malformed or unknown id → 404 `NOT_FOUND` (a malformed id never reaches Postgres).
   - In one transaction: `SELECT … FROM "Tenant" … FOR UPDATE`, then 409 `INVITE_NOT_ALLOWED` if archived, login disabled, or a password is already set. Then expire every **live** INVITE token (`usedAt` null, `expiresAt > now` → `expiresAt = now`; never deleted, used and expired ones untouched), insert the new token, audit `TENANT_INVITED`. **200** `{ invite: { expiresAt, emailSent: true } }`.
-  - **Lock-order convention** (part of the global lock order, §1): any tenant state change (re-send, accepting an invite; archive, disable later) locks the Tenant row first, then touches token or user rows. Two re-sends then run one after the other and exactly one invite is live afterwards; a re-send and an accept queue instead of deadlocking. The clock is read after taking the lock.
+  - **Lock-order convention** (part of the global lock order, §1): any tenant state change (re-send, accepting an invite, PATCH, disable and enable login; archive later) locks the Tenant row first (`lockTenantById` / `lockTenantByUserId` in `src/lib/tenantLocks.ts`, `FOR UPDATE`), then touches token or user rows. Two re-sends then run one after the other and exactly one invite is live afterwards; a re-send and an accept queue instead of deadlocking. The clock is read after taking the lock.
 - **Invite token** (Decision #55): 32 random bytes (base64url, 256 bits); only `sha256` is stored in `AuthToken.tokenHash` (a fast hash is safe for 256 random bits); 7-day expiry; single use (`usedAt`, piece 7).
 - **Link:** `${APP_URL}/accept-invite#token=<raw>`. The fragment is never sent to any server, so the token stays out of access logs (ours, proxies, CDNs) and `Referer` headers, and email link scanners that prefetch GET URLs can't use it up. The accept page (piece 7) reads `location.hash`, POSTs it, and should remove it with `history.replaceState`. Remaining exposure: browser history (single use + 7 days limit it).
 - **Mailer (Strategy pattern):** `Mailer { sendInvite(email) }`. `createMailer(env)` picks the strategy at startup: today the console strategy (prints the link) outside production; in production there is none yet, so the app refuses to start (§6). Tests swap in `FakeMailer` (`src/test/fakeMailer.ts`) with `vi.mock`.
@@ -801,6 +803,24 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
   - re-send: **502 `EMAIL_SEND_FAILED`** (sending is the whole request); the new token exists, and retrying replaces it.
   - The failure is logged as `{ tenantId, error }` with the raw token redacted from the provider's message. The raw token lives only in memory between the commit and the send: never in an `Error`, the audit row, the response or a log outside dev.
 - **`APP_URL`** (env): the frontend's URL for emailed links. Defaults to `http://localhost:5173`; must be `https://` in production (validated at startup).
+
+**Tenant management (piece 11)** (`tenants.service.ts`, `tenantLogin.service.ts`, `auth/auth.service.ts` `startSession`)
+- **List** `GET /tenants`: `{ items: TenantView[], nextCursor }`, id order (oldest first), the shared cursor paging; archived tenants hidden unless `archived=true` (`queryFlagSchema`, so `archived=yes` is 400). Search, archived filter and cursor are three conditions in one `where: { AND: [...] }`, so the cursor walks the matching set.
+- **Search** `?search=`: trimmed, ≤ 100 characters (longer → 400); empty or spaces only = no search. Matches if any of these contains the text:
+  - the user's `name` or `email`, ignoring case (Prisma `contains` + `mode: 'insensitive'`, i.e. `ILIKE`);
+  - `phone`, with spaces and dashes removed from the search ("98765 43210" and "+91 98765-43210" find `+919876543210`);
+  - if the compacted search is all digits and a full-length local form (11 digits starting `0`, or 12 starting `91`), the remaining 10 digits too ("09876543210", "919876543210"). Shorter digit runs are matched as typed: dropping a leading 0 or 91 from a partial number would match far too much.
+  - **Wildcards:** Prisma's `contains` does **not** escape `%` and `_` (checked: "a_b" matched "axb", "50%" matched "500", and a lone `\` acted as an escape). `escapeLike` puts a backslash (Postgres LIKE's default escape) before `\`, `%` and `_`, so the text matches literally.
+- **Views:** `TenantView` (list) = `id, userId, name, email, phone, loginEnabled, hasPassword, accountStatus, archivedAt, createdAt`. `TenantDetail` (`interface … extends TenantView`) adds `alternatePhone, permanentAddress, occupation, emergencyContactName, emergencyContactPhone, notes, lastLoginAt, updatedAt, invite: { expiresAt } | null` (the live invite). Built from one `tenantInclude` (the user plus their latest INVITE token, `take: 1`; Prisma batches it as one extra query per page). Never a password or token hash.
+- **`accountStatus`** is derived, never stored; the first match wins: `DISABLED` (`loginEnabled` false) → `ACTIVE` (has a password) → `INVITE_PENDING` (latest invite unused and unexpired) → `INVITE_EXPIRED` (invited, nothing live: re-send) → `NO_INVITE`. Only the latest invite counts, since a re-send expires older ones. Archived is the separate `archivedAt` flag.
+- **PATCH** `/tenants/:id`: strict object, at least one key; absent = leave, `null` = clear. `name` (1–100, can't be null), `phone`, `alternatePhone`, `emergencyContactPhone` (Indian mobile → E.164), `permanentAddress` (1–500), `occupation`, `emergencyContactName` (1–100), `notes` (1–2000, Owner-only). `email`, `loginEnabled`, `archivedAt` and unknown keys → 400. One transaction: Tenant lock → 404 → **409 `ARCHIVED`** if archived → user fields to `User`, the rest to `Tenant`. Allowed while login is disabled. **Not audited** (SPEC rule 8).
+- **Disable login** `POST /tenants/:id/disable-login`. Postgres (`loginEnabled`) is the authority; Redis only holds sessions, and the two can't share a transaction, so the order is what makes the ban hold:
+  1. One transaction: Tenant lock → 404 → **409 `LOGIN_ALREADY_DISABLED`** → `loginEnabled = false` → `expireLiveInvites` → audit `TENANT_LOGIN_DISABLED` (`before: { loginEnabled: true }`, `after: { loginEnabled: false, expiredInvites }`). An archived tenant may still be disabled: a security action is never blocked.
+  2. After the commit, `revokeAllSessions`. If Redis fails: **200 with `sessionsRevoked: false`**, not 500 (a retry would only get 409). The ban still holds: refresh re-reads `loginEnabled` and kills the family, `/auth/me` refuses, and an access token lasts ≤ 15 minutes. The failure is logged as `{ tenantId, error }` only, with any run of 20+ token-like characters in the error masked.
+  3. **200** `{ tenant: TenantDetail, sessionsRevoked }`.
+- **Enable login** `POST /tenants/:id/enable-login`: one transaction: Tenant lock → 404 → **409 `ARCHIVED`** (unarchive leaves login disabled; enabling is its own step) → **409 `LOGIN_ALREADY_ENABLED`** → **`revokeAllSessions` before the commit** (a clean slate: catches any session a failed disable-time revoke left; if Redis fails, everything rolls back and a retry is safe) → `loginEnabled = true` → audit `TENANT_LOGIN_ENABLED`. Sends no invite: a tenant without a password shows `INVITE_EXPIRED`/`NO_INVITE` and the Owner uses `POST /tenants/:id/invite`. **200** `{ tenant }`.
+- **A login or accept already in flight** (`startSession`): after creating the Redis session it records the login with `updateMany({ where: { id, loginEnabled: true }, data: { lastLoginAt } })`; a count of 0 revokes the new session and answers 403 `LOGIN_DISABLED`. Both sides write, then read: login adds its session, then reads `loginEnabled`; disable commits `false`, then reads the session list. If login still sees `true`, its session existed before the revoke listed them, so the revoke removes it; if the disable is uncommitted, Postgres makes the `UPDATE` wait and re-check. No lock needed.
+- **Races tested** (each paused deterministically; mutants fail 10/10, real code passes 10/10): disable vs an accept holding the Tenant lock (disable waits; no session survives); disable vs a re-send (disable waits, then expires the new invite); disable during a login paused before `createSession` (403, no session); disable during a refresh paused after `rotateSession` (401, family gone).
 
 ### Leases
 | Method | Path | Who | Purpose |
@@ -947,7 +967,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - *Concurrent lease activation for the same flat:* the partial unique index rejects the second one, and the API returns 409.
 - *A roommate leaves mid-term:* this is a renewal with the new roster. The deposit and credit are transferred.
 - *Two flat numbers "101" on different floors of the same building:* not prevented in the DB (uniqueness is per floor). The service returns a `FLAT_NUMBER_IN_BUILDING` warning (§5 Flats).
-- *Tenant disabled while logged in:* today, the next `/auth/refresh` revokes the family and returns 401, and `/auth/me` refuses at once. When the Owner's "disable login" action is built (tenant management), it must also call `revokeAllSessions`, so every session ends at once instead of at its next refresh. The access token stays valid for at most 15 minutes either way.
+- *Tenant disabled while logged in:* disable-login revokes every session after its commit, and `/auth/me` refuses at once; an access token already issued stays valid for at most 15 minutes. A login or refresh in flight at that moment is caught too: login re-checks `loginEnabled` after creating its session, refresh re-reads it (§5 "Tenant management").
 
 **Known risks and limitations (accepted)**
 - *Owner lockout by email limit:* anyone who knows the Owner's (or a tenant's) email can send 10 bad attempts and block that login for 15 minutes, repeatedly. Accepted for now because the lockout is short and self-clearing.
@@ -964,7 +984,9 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - *Two quick re-sends send two emails:* both succeed (one after the other under the row lock), but only the later link works; the earlier one is already expired. The email should say it replaces any earlier invite, and the frontend should disable the button while a request is pending. Capped at 5 per hour per tenant.
 - *Archived tenant's email is still taken:* creating a new tenant with it gives 409. The fix is to unarchive the existing tenant (later piece), not to create a second account.
 - *Redis fails after an accept commits:* the answer is 500, but the password is set and the token used, so the link no longer works. **The future frontend must tell the tenant to log in with their new password instead of retrying the link** (retrying gives the generic 400, which would wrongly suggest asking for a new invite).
-- *Disable and archive must expire live invites:* when the Owner's disable-login and archive actions are built, they should call `expireLiveInvites` (under the Tenant lock). Accept already refuses such tenants with 403, so this is defence in depth, and it stops a forgotten link working after a later re-enable.
+- *Archive must expire live invites:* when tenant archive is built (piece 12), it should call `expireLiveInvites` under the Tenant lock, as disable-login already does. Accept already refuses such tenants with 403, so this is defence in depth, and it stops a forgotten link working after a later unarchive.
+- *Disable-login's revoke can fail after the commit:* the answer is 200 with `sessionsRevoked: false` and existing sessions live until their next refresh (the access token ≤ 15 minutes). The frontend should say "existing sessions will end within 15 minutes". Enable-login revokes again before re-enabling, so such a session can't come back.
+- *Tenant search scans the table:* `ILIKE '%text%'` can't use a b-tree index. Fine for one landlord's few hundred tenants; if it ever matters, a `pg_trgm` GIN index on name, email and phone makes it indexable.
 - *Invite accepts record when, not from where:* no audit row, so the accepting IP isn't stored (see "Accepting an invite").
 - *The duplicate-number warning can miss a race:* two flats "101" created at the same moment on two floors of one building each check before the other commits, so neither warns. The warning is advice and the database doesn't enforce it, so this is accepted; the next edit of either number shows it.
 - *Flats can't move to another floor:* a real flat never moves, and moving one with lease history would silently change the address on past agreements and receipts. A data-entry mistake (no history yet) is fixed by deleting and recreating the flat (piece 10's hard delete).
