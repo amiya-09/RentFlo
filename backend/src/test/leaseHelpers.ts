@@ -1,7 +1,14 @@
 import { expect } from 'vitest';
 import type { LeaseStatus, LeaseTenantRole } from '../../generated/prisma/enums.js';
 import { prisma } from '../lib/prisma.js';
-import { api, newBuilding, newFlat, newFloor } from './propertyHelpers.js';
+import {
+  api,
+  leaseFixtureData,
+  newBuilding,
+  newFlat,
+  newFloor,
+  type LeaseFixture,
+} from './propertyHelpers.js';
 
 // Shared by the tenant-archival and lease test files.
 
@@ -16,22 +23,17 @@ export async function flatsOnOneFloor(owner: string, count: number): Promise<str
   return ids;
 }
 
-// A lease inserted directly, with its roster (LeaseTenant rows). Lease_money needs rent > 0
-// and Lease_dates needs end >= start. propertyHelpers' addLease makes one with no roster.
+// A lease inserted directly, with its roster (LeaseTenant rows), for statuses the API can't
+// produce yet. The fields follow what activate and end will set (propertyHelpers'
+// leaseFixtureData); `fixture` overrides the dates and terms.
 export async function addLeaseWithRoster(
   flatId: string,
   status: LeaseStatus,
   members: { tenantId: string; role: LeaseTenantRole }[],
+  fixture: LeaseFixture = {},
 ): Promise<string> {
   const lease = await prisma.lease.create({
-    data: {
-      flatId,
-      status,
-      startDate: new Date('2026-01-01'),
-      endDate: new Date('2026-11-30'),
-      monthlyRentPaise: 1_500_000,
-      tenants: { create: members },
-    },
+    data: { flatId, ...leaseFixtureData(status, fixture), tenants: { create: members } },
   });
   return lease.id;
 }

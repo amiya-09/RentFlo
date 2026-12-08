@@ -3,6 +3,7 @@ import { expect } from 'vitest';
 import type { LeaseStatus } from '../../generated/prisma/enums.js';
 import { app } from '../app.js';
 import { signAccessToken } from '../lib/jwt.js';
+import { fromDateOnly } from '../lib/dates.js';
 import { prisma } from '../lib/prisma.js';
 import { createUser } from './authHelpers.js';
 
@@ -64,18 +65,48 @@ export async function newFlat(token: string, floorId: string, body: object): Pro
   return res.body.flat.id;
 }
 
-// Leases are inserted directly (the lease endpoints come in Phase 3). Only these fields
-// are required; Lease_money needs rent > 0 and Lease_dates needs end >= start.
-export async function addLease(flatId: string, status: LeaseStatus): Promise<void> {
-  await prisma.lease.create({
-    data: {
-      flatId,
-      status,
-      startDate: new Date('2026-01-01'),
-      endDate: new Date('2026-11-30'),
-      monthlyRentPaise: 1_500_000,
-    },
-  });
+// Leases inserted directly, for statuses the API can't produce yet (activate and end come
+// in Phase 4). The fields follow what those transitions will set, so a fixture never looks
+// like a lease the app could not have: NOTICE and ENDED have a moveOutDate (default: the
+// endDate), ACTIVE does not; activatedAt is set once a lease has been ACTIVE; an ENDED one
+// has endedAt and endReason. Lease_money needs rent > 0; Lease_dates needs end >= start
+// and moveOutDate >= start. Dates are "YYYY-MM-DD".
+export interface LeaseFixture {
+  startDate?: string;
+  endDate?: string;
+  moveOutDate?: string | null;
+  noticePeriodDays?: number;
+  monthlyRentPaise?: number;
+}
+
+export function leaseFixtureData(status: LeaseStatus, fixture: LeaseFixture = {}) {
+  const startDate = fixture.startDate ?? '2026-01-01';
+  const endDate = fixture.endDate ?? '2026-11-30';
+  const hasMoveOut = status === 'NOTICE' || status === 'ENDED';
+  const moveOutDate =
+    fixture.moveOutDate !== undefined ? fixture.moveOutDate : hasMoveOut ? endDate : null;
+  const wasActive = status === 'ACTIVE' || status === 'NOTICE' || status === 'ENDED';
+  return {
+    status,
+    startDate: fromDateOnly(startDate),
+    endDate: fromDateOnly(endDate),
+    moveOutDate: moveOutDate === null ? null : fromDateOnly(moveOutDate),
+    monthlyRentPaise: fixture.monthlyRentPaise ?? 1_500_000,
+    noticePeriodDays: fixture.noticePeriodDays ?? 30,
+    activatedAt: wasActive ? fromDateOnly(startDate) : null,
+    endedAt: status === 'ENDED' && moveOutDate !== null ? fromDateOnly(moveOutDate) : null,
+    endReason: status === 'ENDED' ? ('MOVED_OUT' as const) : null,
+    cancelledAt: status === 'CANCELLED' ? fromDateOnly(startDate) : null,
+  };
+}
+
+// A lease with no roster (property tests only care about the flat's leases).
+export async function addLease(
+  flatId: string,
+  status: LeaseStatus,
+  fixture: LeaseFixture = {},
+): Promise<void> {
+  await prisma.lease.create({ data: { flatId, ...leaseFixtureData(status, fixture) } });
 }
 
 export function wait(ms: number): Promise<void> {

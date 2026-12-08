@@ -17,7 +17,13 @@ export const dateOnlySchema = z.iso
     (day) => day >= '2000-01-01' && day <= '2099-12-31',
     'Date must be between 2000-01-01 and 2099-12-31',
   )
-  .transform((day) => new Date(`${day}T00:00:00.000Z`));
+  .transform(fromDateOnly);
+
+// "YYYY-MM-DD" (already checked) to a Date at UTC midnight of that day: the one place a
+// calendar date is built, never from local time.
+export function fromDateOnly(day: string): Date {
+  return new Date(`${day}T00:00:00.000Z`);
+}
 
 // Back to "YYYY-MM-DD" for the API: the UTC date part of the stored UTC midnight.
 export function toDateOnly(date: Date): string {
