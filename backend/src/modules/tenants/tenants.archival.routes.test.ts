@@ -1,12 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  DepositStatus,
-  InvoiceStatus,
-  LeaseStatus,
-  LeaseTenantRole,
-} from '../../../generated/prisma/enums.js';
+import type { DepositStatus, InvoiceStatus } from '../../../generated/prisma/enums.js';
 import { app } from '../../app.js';
 import { signAccessToken } from '../../lib/jwt.js';
 import { prisma } from '../../lib/prisma.js';
@@ -14,14 +9,8 @@ import { redis } from '../../lib/redis.js';
 import { lockLeasesOfTenantForShare } from '../../lib/tenantLocks.js';
 import { ALLOWED_ORIGIN, createUser, getRefreshCookie, postLogin } from '../../test/authHelpers.js';
 import { fakeMailer } from '../../test/fakeMailer.js';
-import {
-  api,
-  newBuilding,
-  newFlat,
-  newFloor,
-  ownerToken,
-  wait,
-} from '../../test/propertyHelpers.js';
+import { addLeaseWithRoster, flatsOnOneFloor } from '../../test/leaseHelpers.js';
+import { api, ownerToken, wait } from '../../test/propertyHelpers.js';
 import { invitedTenant, postAccept } from '../../test/tenantHelpers.js';
 import { sessionStore } from '../auth/session.store.js';
 
@@ -65,35 +54,6 @@ async function activeTenant(owner: string, email = 'priya@example.com') {
   const res = await postAccept({ token: tenant.token, password: PASSWORD });
   expect(res.status).toBe(200);
   return { ...tenant, cookie: getRefreshCookie(res).value };
-}
-
-// Sunrise Apartments, floor 1, flats 101, 102, ... Returns the flat ids in that order.
-async function flats(owner: string, count: number): Promise<string[]> {
-  const buildingId = await newBuilding(owner);
-  const floorId = await newFloor(owner, buildingId, { number: 1 });
-  const ids: string[] = [];
-  for (let i = 1; i <= count; i += 1) {
-    ids.push(await newFlat(owner, floorId, { number: String(100 + i) }));
-  }
-  return ids;
-}
-
-async function addLease(
-  flatId: string,
-  status: LeaseStatus,
-  members: { tenantId: string; role: LeaseTenantRole }[],
-): Promise<string> {
-  const lease = await prisma.lease.create({
-    data: {
-      flatId,
-      status,
-      startDate: new Date('2026-01-01'),
-      endDate: new Date('2026-11-30'),
-      monthlyRentPaise: 1_500_000,
-      tenants: { create: members },
-    },
-  });
-  return lease.id;
 }
 
 function invoiceNumber(n: number): string {
@@ -319,13 +279,13 @@ describe('the archive guard', () => {
     const owner = await ownerToken();
     const tenant = { tenantId: (await newTenant(owner, 'priya@example.com')).id };
     const other = await newTenant(owner, 'rahul@example.com');
-    const [f101, f102, f103] = await flats(owner, 3);
-    await addLease(f101!, 'ACTIVE', [{ tenantId: tenant.tenantId, role: 'PRIMARY' }]);
-    await addLease(f102!, 'NOTICE', [
+    const [f101, f102, f103] = await flatsOnOneFloor(owner, 3);
+    await addLeaseWithRoster(f101!, 'ACTIVE', [{ tenantId: tenant.tenantId, role: 'PRIMARY' }]);
+    await addLeaseWithRoster(f102!, 'NOTICE', [
       { tenantId: other.id, role: 'PRIMARY' },
       { tenantId: tenant.tenantId, role: 'CO_TENANT' },
     ]);
-    await addLease(f103!, 'DRAFT', [{ tenantId: tenant.tenantId, role: 'PRIMARY' }]);
+    await addLeaseWithRoster(f103!, 'DRAFT', [{ tenantId: tenant.tenantId, role: 'PRIMARY' }]);
 
     const res = await archive(owner, tenant.tenantId);
     expect(res.status).toBe(409);
@@ -342,8 +302,8 @@ describe('the archive guard', () => {
   it('a refused archive changes nothing and ends no session', async () => {
     const owner = await ownerToken();
     const tenant = await activeTenant(owner);
-    const [f101] = await flats(owner, 1);
-    await addLease(f101!, 'ACTIVE', [{ tenantId: tenant.tenantId, role: 'PRIMARY' }]);
+    const [f101] = await flatsOnOneFloor(owner, 1);
+    await addLeaseWithRoster(f101!, 'ACTIVE', [{ tenantId: tenant.tenantId, role: 'PRIMARY' }]);
 
     expect((await archive(owner, tenant.tenantId)).status).toBe(409);
     const row = await prisma.tenant.findUniqueOrThrow({
@@ -361,10 +321,10 @@ describe('the archive guard', () => {
     const owner = await ownerToken();
     const { id } = await newTenant(owner, 'priya@example.com');
     const other = await newTenant(owner, 'rahul@example.com');
-    const [f101, f102] = await flats(owner, 2);
-    await addLease(f101!, 'ENDED', [{ tenantId: id, role: 'PRIMARY' }]);
-    await addLease(f101!, 'CANCELLED', [{ tenantId: id, role: 'PRIMARY' }]);
-    await addLease(f102!, 'ACTIVE', [{ tenantId: other.id, role: 'PRIMARY' }]);
+    const [f101, f102] = await flatsOnOneFloor(owner, 2);
+    await addLeaseWithRoster(f101!, 'ENDED', [{ tenantId: id, role: 'PRIMARY' }]);
+    await addLeaseWithRoster(f101!, 'CANCELLED', [{ tenantId: id, role: 'PRIMARY' }]);
+    await addLeaseWithRoster(f102!, 'ACTIVE', [{ tenantId: other.id, role: 'PRIMARY' }]);
 
     expect((await archive(owner, id)).status).toBe(200);
   });
@@ -373,13 +333,13 @@ describe('the archive guard', () => {
     const owner = await ownerToken();
     const { id } = await newTenant(owner, 'priya@example.com');
     const other = await newTenant(owner, 'rahul@example.com');
-    const [f101, f102] = await flats(owner, 2);
+    const [f101, f102] = await flatsOnOneFloor(owner, 2);
     // Joint liability: Priya was a co-tenant on Rahul's lease, so its invoices are hers too.
-    const shared = await addLease(f101!, 'ENDED', [
+    const shared = await addLeaseWithRoster(f101!, 'ENDED', [
       { tenantId: other.id, role: 'PRIMARY' },
       { tenantId: id, role: 'CO_TENANT' },
     ]);
-    const own = await addLease(f102!, 'ENDED', [{ tenantId: id, role: 'PRIMARY' }]);
+    const own = await addLeaseWithRoster(f102!, 'ENDED', [{ tenantId: id, role: 'PRIMARY' }]);
     const issued = await addInvoice(shared, 'ISSUED', 1);
     const partial = await addInvoice(shared, 'PARTIALLY_PAID', 2);
     await addInvoice(shared, 'PAID', 3);
@@ -409,12 +369,14 @@ describe('the archive guard', () => {
   it('blocks on PENDING, HELD and IN_SETTLEMENT deposits, not SETTLED', async () => {
     const owner = await ownerToken();
     const { id } = await newTenant(owner, 'priya@example.com');
-    const flatIds = await flats(owner, 4);
+    const flatIds = await flatsOnOneFloor(owner, 4);
     const deposits: string[] = [];
     for (const [i, status] of (
       ['PENDING', 'HELD', 'IN_SETTLEMENT', 'SETTLED'] as const
     ).entries()) {
-      const leaseId = await addLease(flatIds[i]!, 'ENDED', [{ tenantId: id, role: 'PRIMARY' }]);
+      const leaseId = await addLeaseWithRoster(flatIds[i]!, 'ENDED', [
+        { tenantId: id, role: 'PRIMARY' },
+      ]);
       deposits.push(await addDeposit(leaseId, status));
     }
 
@@ -432,8 +394,8 @@ describe('the archive guard', () => {
   it('names every kind of blocker in one message, at most 10 of each', async () => {
     const owner = await ownerToken();
     const { id } = await newTenant(owner, 'priya@example.com');
-    const [f101] = await flats(owner, 1);
-    const leaseId = await addLease(f101!, 'ACTIVE', [{ tenantId: id, role: 'PRIMARY' }]);
+    const [f101] = await flatsOnOneFloor(owner, 1);
+    const leaseId = await addLeaseWithRoster(f101!, 'ACTIVE', [{ tenantId: id, role: 'PRIMARY' }]);
     for (let n = 1; n <= 12; n += 1) {
       await addInvoice(leaseId, 'ISSUED', n);
     }

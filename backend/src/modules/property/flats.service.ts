@@ -4,20 +4,12 @@ import { liveLeaseWhere, occupancyWhere } from '../../lib/occupancy.js';
 import { pageWhere, toPage, type Page } from '../../lib/pagination.js';
 import { prisma } from '../../lib/prisma.js';
 import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
+import type { Warning } from '../../lib/warnings.js';
 import type { CreateFlatBody, ListFlatsQuery, UpdateFlatBody } from './flats.schemas.js';
 import { archivedError } from '../../lib/archivalErrors.js';
 import { lockBuildingForShare, lockFloorForShare } from './property.locks.js';
 
 // Flats (ARCHITECTURE §5 "Flats"). Owner-only (router guards).
-
-// Advice that rides along with a successful response (ARCHITECTURE §1 "Warnings"). A
-// separate union from ErrorCode: a warning never changes the status code.
-export type WarningCode = 'FLAT_NUMBER_IN_BUILDING';
-
-export interface Warning {
-  code: WarningCode;
-  message: string;
-}
 
 // What every flat query loads with the row, in the same SQL query: the floor and building
 // (for the summaries) and a count of live leases (occupied = count > 0).
