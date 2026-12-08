@@ -5,7 +5,7 @@ import { pageWhere, toPage, type Page } from '../../lib/pagination.js';
 import { prisma } from '../../lib/prisma.js';
 import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
 import type { CreateFlatBody, ListFlatsQuery, UpdateFlatBody } from './flats.schemas.js';
-import { archivedError } from './property.errors.js';
+import { archivedError } from '../../lib/archivalErrors.js';
 import { lockBuildingForShare, lockFloorForShare } from './property.locks.js';
 
 // Flats (ARCHITECTURE §5 "Flats"). Owner-only (router guards).

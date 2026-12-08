@@ -4,7 +4,7 @@ import { pageWhere, toPage, type Page, type PageQuery } from '../../lib/paginati
 import { prisma } from '../../lib/prisma.js';
 import type { CreateBuildingBody, UpdateBuildingBody } from './buildings.schemas.js';
 import { listFloors, type FloorView } from './floors.service.js';
-import { archivedError } from './property.errors.js';
+import { archivedError } from '../../lib/archivalErrors.js';
 
 // Buildings (ARCHITECTURE §5 "Buildings, floors, flats"). Owner-only (router guard).
 

@@ -13,7 +13,7 @@ import {
   archiveBlockedError,
   archivedError,
   notArchivedError,
-} from './property.errors.js';
+} from '../../lib/archivalErrors.js';
 import {
   lockBuildingForShare,
   lockBuildingForUpdate,

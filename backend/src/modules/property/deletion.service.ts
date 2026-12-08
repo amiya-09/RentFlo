@@ -8,7 +8,7 @@ import { buildingIdOfFloor, lockFlatAndParents } from './archival.service.js';
 import { toBuildingView } from './buildings.service.js';
 import { flatInclude, toFlatView } from './flats.service.js';
 import { toFloorView } from './floors.service.js';
-import { deleteBlockedError } from './property.errors.js';
+import { deleteBlockedError } from '../../lib/archivalErrors.js';
 import {
   lockBuildingForShare,
   lockBuildingForUpdate,

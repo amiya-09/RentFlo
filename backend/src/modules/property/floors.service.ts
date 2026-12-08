@@ -3,7 +3,7 @@ import { AppError, notFound } from '../../lib/AppError.js';
 import { prisma } from '../../lib/prisma.js';
 import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
 import type { CreateFloorBody, UpdateFloorBody } from './floors.schemas.js';
-import { archivedError } from './property.errors.js';
+import { archivedError } from '../../lib/archivalErrors.js';
 import { lockBuildingForShare } from './property.locks.js';
 
 // Floors of a building (ARCHITECTURE §5 "Buildings, floors, flats"). Owner-only.

@@ -1,11 +1,13 @@
+import type { Prisma } from '../../../generated/prisma/client.js';
 import { AppError, notFound } from '../../lib/AppError.js';
+import { tenantArchivedError } from '../../lib/archivalErrors.js';
 import { recordAudit } from '../../lib/audit.js';
 import { expireLiveInvites } from '../../lib/inviteTokens.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { prisma } from '../../lib/prisma.js';
 import { lockTenantById } from '../../lib/tenantLocks.js';
 import { sessionStore } from '../auth/session.store.js';
-import { getTenant, tenantArchivedError, type TenantDetail } from './tenants.service.js';
+import { getTenant, type TenantDetail } from './tenants.service.js';
 
 // Banning and un-banning a guest at the front desk (ARCHITECTURE §5 "Tenant management").
 //
@@ -35,6 +37,44 @@ function safeErrorMessage(err: unknown): string {
   return message.replace(/[A-Za-z0-9_-]{20,}/g, '[redacted]');
 }
 
+// The in-transaction half of ending a tenant's access, shared by disable-login and tenant
+// archive (piece 12): login off, and every unopened invite envelope stops working
+// (ARCHITECTURE §6). The caller holds the Tenant lock. `loginDisabled` says whether login
+// was on (a conditional update, so a tenant already disabled isn't touched); the invites
+// are expired either way. Audit rows are the caller's: each action records its own.
+export async function turnOffAccess(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  now: Date,
+): Promise<{ loginDisabled: boolean; expiredInvites: number }> {
+  const { count } = await tx.user.updateMany({
+    where: { id: userId, loginEnabled: true },
+    data: { loginEnabled: false },
+  });
+  const expiredInvites = await expireLiveInvites(tx, userId, now);
+  return { loginDisabled: count === 1, expiredInvites };
+}
+
+// The after-commit half. If Redis fails here, the ban still holds (see the top), so the
+// caller answers 200 with sessionsRevoked: false, not a 500 the Owner would retry into a
+// 409. The log line has the tenant id and a redacted error only: no tokens or session ids.
+export async function revokeSessionsAfterCommit(
+  tenantId: string,
+  userId: string,
+  action: 'disabling login' | 'archiving',
+): Promise<boolean> {
+  try {
+    await sessionStore.revokeAllSessions(userId);
+    return true;
+  } catch (err) {
+    console.error(`Revoking sessions after ${action} failed`, {
+      tenantId,
+      error: safeErrorMessage(err),
+    });
+    return false;
+  }
+}
+
 export async function disableLogin(
   tenantId: string,
   claims: AccessTokenClaims,
@@ -56,10 +96,7 @@ export async function disableLogin(
       throw loginAlreadyDisabled();
     }
 
-    const now = new Date();
-    await tx.user.update({ where: { id: locked.userId }, data: { loginEnabled: false } });
-    // Any unopened envelope stops working too (ARCHITECTURE §6).
-    const expiredInvites = await expireLiveInvites(tx, locked.userId, now);
+    const { expiredInvites } = await turnOffAccess(tx, locked.userId, new Date());
     await recordAudit(tx, {
       actorType: claims.role,
       actorUserId: claims.userId,
@@ -73,18 +110,7 @@ export async function disableLogin(
     return locked.userId;
   });
 
-  // After the commit. If Redis fails here, the ban still holds (see the top), so this is
-  // a 200 that says so, not a 500 the Owner would retry into "already disabled".
-  let sessionsRevoked = true;
-  try {
-    await sessionStore.revokeAllSessions(userId);
-  } catch (err) {
-    sessionsRevoked = false;
-    console.error('Revoking sessions after disabling login failed', {
-      tenantId,
-      error: safeErrorMessage(err),
-    });
-  }
+  const sessionsRevoked = await revokeSessionsAfterCommit(tenantId, userId, 'disabling login');
   return { tenant: await getTenant(tenantId), sessionsRevoked };
 }
 

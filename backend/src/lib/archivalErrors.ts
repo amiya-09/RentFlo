@@ -1,8 +1,15 @@
-import { AppError } from '../../lib/AppError.js';
+import { AppError } from './AppError.js';
 
-// Archived property is read-only until it's unarchived (piece 10).
+// The archive-related errors, shared by property (piece 10) and tenants (pieces 11-12).
+
+// Archived records are read-only until they're unarchived.
 export function archivedError(what: string): AppError {
   return new AppError(409, `This ${what} is archived. Unarchive it first.`, 'ARCHIVED');
+}
+
+// The same for a tenant: a person, so "them", not "it".
+export function tenantArchivedError(): AppError {
+  return new AppError(409, 'This tenant is archived. Unarchive them first.', 'ARCHIVED');
 }
 
 // Archiving something already archived, or unarchiving something live, is refused rather
@@ -17,7 +24,7 @@ export function notArchivedError(what: string): AppError {
   return new AppError(409, `This ${what} isn't archived.`, 'NOT_ARCHIVED');
 }
 
-// The archive guard (SPEC rule 6). The message names the blocking flats.
+// The archive guard (SPEC rule 6). The message names what blocks it.
 export function archiveBlockedError(message: string): AppError {
   return new AppError(409, message, 'ARCHIVE_BLOCKED');
 }

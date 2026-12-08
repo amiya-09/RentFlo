@@ -1,6 +1,7 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { env } from '../../config/env.js';
 import { AppError, notFound, RateLimitedError } from '../../lib/AppError.js';
+import { tenantArchivedError } from '../../lib/archivalErrors.js';
 import { recordAudit } from '../../lib/audit.js';
 import { expireLiveInvites, issueInvite, type IssuedInvite } from '../../lib/inviteTokens.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
@@ -134,11 +135,6 @@ function toTenantDetail(row: TenantRow, now: Date): TenantDetail {
     invite:
       latest !== undefined && isLiveInvite(latest, now) ? { expiresAt: latest.expiresAt } : null,
   };
-}
-
-// Archived tenants are read-only, like archived property (unarchive is piece 12).
-export function tenantArchivedError(): AppError {
-  return new AppError(409, 'This tenant is archived. Unarchive them first.', 'ARCHIVED');
 }
 
 // The token goes in the fragment (#...), which browsers never send to any server: it stays
