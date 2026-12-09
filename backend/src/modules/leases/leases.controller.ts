@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { clientIp } from '../../lib/clientIp.js';
 import { parseIdParam } from '../../lib/validation.js';
+import { getTenantId } from '../../middleware/requireActiveTenant.js';
 import { getAuth } from '../../middleware/requireAuth.js';
 import {
   createLeaseBodySchema,
@@ -21,6 +22,7 @@ import {
   updateLease,
   withdrawNotice,
 } from './leases.service.js';
+import { getMyLease, listMyLeases } from './myLeases.service.js';
 
 // ZodErrors from .parse() become 400 "Validation failed" with details (errorHandler).
 
@@ -78,4 +80,17 @@ export async function renewLeaseHandler(req: Request, res: Response): Promise<vo
   const leaseId = parseIdParam(req.params, 'Lease');
   renewLeaseBodySchema.parse(req.body);
   res.status(201).json(await renewLease(leaseId, getAuth(req), clientIp(req)));
+}
+
+// ── Tenant portal (/me, me.routes.ts) ──
+
+// 200 { items }: the logged-in tenant's leases.
+export async function listMyLeasesHandler(req: Request, res: Response): Promise<void> {
+  res.status(200).json(await listMyLeases(getTenantId(req)));
+}
+
+// 200 { lease }. A malformed id is a 404, like any lease the tenant can't see.
+export async function getMyLeaseHandler(req: Request, res: Response): Promise<void> {
+  const leaseId = parseIdParam(req.params, 'Lease');
+  res.status(200).json({ lease: await getMyLease(getTenantId(req), leaseId) });
 }

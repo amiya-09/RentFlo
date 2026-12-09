@@ -271,17 +271,22 @@ What PRIMARY means: the contact of record. They're named first in "Bill to" and 
 **Portal access and `/me` routes.** Ownership checks change from "row.tenantId = me" to "**the row's lease has me on its roster**". Every `/me` service builds its query from one helper:
 
 ```ts
-// The Prisma filter "leases that the logged-in tenant is a member of".
-const myLeases = (tenantId: string) => ({ tenants: { some: { tenantId } } });
+// The Prisma filter "leases the logged-in tenant is on and may see" (myLeases.service.ts, piece 17).
+export function myLeaseWhere(tenantId: string): Prisma.LeaseWhereInput {
+  return {
+    tenants: { some: { tenantId } },
+    status: { in: [...TENANT_VISIBLE_LEASE_STATUSES] }, // ACTIVE, NOTICE, ENDED
+  };
+}
 
-// e.g. GET /me/invoices/:id
-prisma.invoice.findFirst({ where: { id, lease: myLeases(req.user.tenantId) } });
+// e.g. GET /me/invoices/:id (Phase 5)
+prisma.invoice.findFirst({ where: { id, lease: myLeaseWhere(getTenantId(req)) } });
 ```
 
 - A lookup by ID that fails the membership filter returns **404, not 403**, so a tenant can't even confirm another lease's invoice exists.
 - Members of an ENDED lease keep read-only access to its history (invoices, receipts, deposit settlement).
 - Write actions such as pay, raise request or reopen additionally require the lease to be live, where that matters.
-- `tenantId` is still never read from the request. It comes from the verified access token.
+- `tenantId` is still never read from the request. `requireActiveTenant` finds it from the verified access token's user id (`Tenant.userId`, unique) and `getTenantId(req)` reads it.
 
 ### 2.7 Overpayments and lease credit
 
@@ -866,8 +871,8 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 | GET | /leases/:id/agreement | O | Signed URL for the agreement PDF |
 | GET | /leases/:id/credit | O | Credit balance + ledger |
 | POST | /leases/:id/credit/refunds | O | `{amountPaise, payeeTenantId, method, reference, occurredOn}` |
-| GET | /me/leases | T | Leases I'm on (current and past), with roster names |
-| GET | /me/leases/:id | T | Lease detail (member only) |
+| GET | /me/leases | T | Leases I'm on (current and past), with roommates' names. **Built (piece 17)** |
+| GET | /me/leases/:id | T | Lease detail (member only; anything else is 404). **Built (piece 17)** |
 | GET | /me/leases/:id/agreement | T | Signed URL for the agreement |
 | GET | /me/leases/:id/credit | T | Credit balance + ledger |
 
@@ -942,6 +947,15 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - **`GET /tenants`** rows gain `liveLeases: [{ id, status, flat, building }]` (ACTIVE and NOTICE, newest first; an array because one person may rent two flats). List only.
 - **No N+1:** each read is one Prisma call with nested includes; Prisma sends one SQL query per relation level, not per row. Measured with a throwaway script that counted SQL statements: `getFlat` 10 for 1 lease and 10 for 10 leases, `listFlats` 7 and 7 (1 vs 10 occupied flats), `getTenantPage` 11 and 11, `listTenants` 8 and 8.
 - **Shared view:** `LeaseView`, `toLeaseView`, `toLeaseMembers` and `leaseListInclude` live in `leases.views.ts`, which imports nothing from tenants, so `tenants.service` can use them without a circular import (`leases.service` imports `tenants.service` for the detail's account status). `isLiveStatus` in `occupancy.ts` checks one status against `LIVE_LEASE_STATUSES`.
+
+**Tenant portal leases (piece 17b)** (`src/modules/me/me.routes.ts`, `src/middleware/requireActiveTenant.ts`, `leases/myLeases.service.ts`)
+- **The `/me` router** (mounted at `/api/v1/me`) is guarded as a whole: `requireAuth` → `requireRole('TENANT')` (an Owner gets 403) → **`requireActiveTenant`**. Each feature keeps its handlers in its own module; later phases mount invoices, payments and maintenance on the same router.
+- **`requireActiveTenant`:** the access token carries only `userId` and `role`, so it finds the Tenant by `Tenant.userId` (one indexed lookup per request) and stores its id on `req.tenantId` (declared in `src/types/express.d.ts`; read with `getTenantId(req)`). **No Tenant row, or login disabled → 401 `UNAUTHENTICATED`**, the same answer `/auth/me` gives, so a disabled tenant's access token (valid for up to 15 minutes) stops working on the portal at once. Archiving disables login and enable-login refuses an archived tenant, so the one check covers archived tenants too.
+- **What a tenant sees:** their own leases (primary or co-tenant) in **ACTIVE, NOTICE or ENDED** (`TENANT_VISIBLE_LEASE_STATUSES` in `occupancy.ts`). DRAFT is the Owner's workspace until activation and CANCELLED never took effect. Everything else, whether another tenant's lease, an unknown or malformed id, or their own draft, is **404 "Lease not found"**, so a tenant can't probe which ids exist.
+- **`GET /me/leases`** → `{ items }`, newest first, not paginated (a person's leases are a short list): `id, status, startDate, endDate, moveOutDate, monthlyRentPaise, depositPaise, flat { number }, floor { number, label }, building { name }, roommates [{ name, role, isMe }]`. The portal home takes the first ACTIVE or NOTICE item as "my home".
+- **`GET /me/leases/:id`** → `{ lease }`: the same plus `building.address { line1, line2, city, state, pincode }`, `noticePeriodDays`, `terms`, `activatedAt`, `endedAt`.
+- **Left out on purpose:** roommates' email, phone and account status (personal data the Owner holds; roommates can share it themselves), tenant, flat and building ids (no `/me` route takes them), `allowedActions`, `endNote`, `cancelledAt`, and the renewal links (a roommate added in a renewal wasn't on the previous lease, so the link would 404 for them).
+- **Defence in depth:** the view narrows `status` with a type guard (`isTenantVisible`); a lease that got past the filter in a status tenants don't see becomes a 500, not a leak. The mutation run showed it: with the status filter removed, the DRAFT was refused with a 500 rather than shown.
 
 ### Invoices
 | Method | Path | Who | Purpose |

@@ -17,6 +17,20 @@ export const ARCHIVE_BLOCKING_LEASE_STATUSES = [
   'DRAFT',
 ] as const satisfies readonly LeaseStatus[];
 
+// What a tenant sees in the portal (/me/leases): their home (ACTIVE, NOTICE) and its
+// history (ENDED, kept readable: invoices and the deposit settlement hang off it). Not
+// DRAFT, the Owner's workspace until activation, nor CANCELLED, which never took effect.
+export const TENANT_VISIBLE_LEASE_STATUSES = [
+  ...LIVE_LEASE_STATUSES,
+  'ENDED',
+] as const satisfies readonly LeaseStatus[];
+
+// (typeof X)[number]: an indexed access type. `typeof` gives the tuple's type,
+// readonly ['ACTIVE', 'NOTICE', 'ENDED'], and indexing it with `number` gives the type of
+// any element: the union 'ACTIVE' | 'NOTICE' | 'ENDED'. Derived from the list, so the two
+// can't drift apart.
+export type TenantVisibleLeaseStatus = (typeof TENANT_VISIBLE_LEASE_STATUSES)[number];
+
 // "A lease whose status is live", for `some`/`none` filters and filtered counts.
 // (Prisma wants a mutable array, hence the copy.)
 export const liveLeaseWhere: Prisma.LeaseWhereInput = {

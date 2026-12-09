@@ -8,6 +8,9 @@ declare global {
   namespace Express {
     interface Request {
       auth?: AccessTokenClaims;
+      // The logged-in tenant's Tenant id, on /me routes (requireActiveTenant sets it from
+      // the token's userId). Read it with getTenantId(req).
+      tenantId?: string;
     }
   }
 }
