@@ -734,9 +734,9 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 | PATCH | /floors/:id | O | Update. **Built (piece 8)** |
 | POST | /floors/:id/archive · /unarchive | O | Archive (cascades to flats) / unarchive (restores the flats it archived); returns `{ floor, cascade: { flats } }`. **Built (piece 10a)** |
 | DELETE | /floors/:id | O | Hard delete with its flats, only if none has history; 204. **Built (piece 10b)** |
-| GET | /flats | O | List, paginated (`?buildingId&floorId&occupancy=vacant\|occupied&archived&limit&cursor`). **Built (piece 9)** |
+| GET | /flats | O | List, paginated (`?buildingId&floorId&occupancy=vacant\|occupied&archived&limit&cursor`). **Built (piece 9)**. Each row also has `currentLease: { id, status, moveOutDate, tenants } \| null` (the ACTIVE or NOTICE lease; **piece 17**) |
 | POST | /floors/:id/flats | O | Create a flat; returns `{ flat, warnings }`. **Built (piece 9)** |
-| GET | /flats/:id | O | Detail: `{ flat, floor, building, occupied }`. **Built (piece 9)**. Phase 3 adds `currentLease` and `leaseHistory`; Phase 6 adds maintenance requests; documents when built |
+| GET | /flats/:id | O | Detail: `{ flat, floor, building, occupied, currentLease, leaseHistory }`. **Built (piece 9; lease keys piece 17)**. Phase 6 adds maintenance requests; documents when built |
 | PATCH | /flats/:id | O | Update; returns `{ flat, warnings }`. **Built (piece 9)** |
 | POST | /flats/:id/archive · /unarchive | O | Archive / unarchive; returns `{ flat }`. **Built (piece 10a)** |
 | DELETE | /flats/:id | O | Hard delete if no history; 204. **Built (piece 10b)** |
@@ -783,9 +783,9 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 ### Tenants
 | Method | Path | Who | Purpose |
 |---|---|---|---|
-| GET | /tenants | O | List (`?search&archived&limit&cursor`). **Built (piece 11)** |
+| GET | /tenants | O | List (`?search&archived&limit&cursor`). **Built (piece 11)**. Each row also has `liveLeases: [{ id, status, flat { id, number }, building { id, name } }]` (**piece 17**) |
 | POST | /tenants | O | Create User + Tenant (optionally send the invite). **Built (piece 6)** |
-| GET | /tenants/:id | O | Profile and account status. **Built (piece 11)**; lease memberships, payments and documents are added by their phases as new keys |
+| GET | /tenants/:id | O | **`{ tenant, leases }`** (was `{ tenant }` until piece 17): profile and account status, and the tenant's leases. **Built (piece 11; `leases` piece 17)**; payments and documents are added by their phases as new keys |
 | PATCH | /tenants/:id | O | Update name, phone and profile fields. **Built (piece 11)** |
 | POST | /tenants/:id/invite | O | (Re)send the invite. **Built (piece 6)** |
 | POST | /tenants/:id/disable-login · /enable-login | O | Toggle login (disabling expires invites and revokes sessions). **Built (piece 11)** |
@@ -934,6 +934,14 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - **Audit:** `LEASE_CREATED` on the new lease, with create's `after` plus `previousLeaseId` (no new `AuditAction` value, which would need a migration). Nothing on the source, which doesn't change.
 - **Links:** the renewal's `previousLease { id, status }` and list rows' `previousLeaseId` ("Renewal" badge); the source's `renewedBy { id, status }`.
 - **Races tested** (real code 10/10, mutants fail 10/10): of two renews of one lease, the second waits on the source lock, then gets `ALREADY_RENEWED` from the check (with the check on the unlocked read, both passed it and the index refused the second, with the backstop's message); a tenant archive of a source member waits for a renew, then is blocked, with both results in one assertion (with the Lease locked before the Tenants the two deadlocked and Postgres aborted one).
+
+**Leases on the flat and tenant pages (piece 17a)** (`flats.service.ts` `getFlat`, `listFlats`; `tenants.service.ts` `getTenantPage`, `listTenants`; the shared list view in `leases.views.ts`)
+- **`GET /flats/:id`** gains `currentLease: LeaseView | null` (the ACTIVE or NOTICE lease; drafts don't count, as for `occupied`) and `leaseHistory: LeaseView[]` (every lease of the flat in every status, current included, newest first by `startDate`, then id). Future drafts (the next tenant, a renewal) come first; a draft whose `previousLeaseId` is the current lease is its renewal. **Not paginated:** a flat gets about one lease a year, so decades of history are a few dozen rows, like a building's floors; the paged list stays at `GET /leases?flatId=`. `currentLease` is picked from the loaded history and `occupied` follows it, so the keys can't disagree.
+- **`GET /flats`** rows gain `currentLease: { id, status, moveOutDate, tenants } | null`, so a grid shows who lives where. List only: create, update and archive still answer with the plain `FlatView`.
+- **`GET /tenants/:id` changed from `{ tenant }` to `{ tenant, leases }`.** `leases` is the tenant's leases as primary or co-tenant, every status, newest first, each a `LeaseView` plus `role` (this tenant's role on it). A sibling key, not a field of `TenantDetail`: PATCH, disable/enable login and archive/unarchive still answer `{ tenant }` (through `getTenant`), because they don't change leases; the page keeps the leases from its GET.
+- **`GET /tenants`** rows gain `liveLeases: [{ id, status, flat, building }]` (ACTIVE and NOTICE, newest first; an array because one person may rent two flats). List only.
+- **No N+1:** each read is one Prisma call with nested includes; Prisma sends one SQL query per relation level, not per row. Measured with a throwaway script that counted SQL statements: `getFlat` 10 for 1 lease and 10 for 10 leases, `listFlats` 7 and 7 (1 vs 10 occupied flats), `getTenantPage` 11 and 11, `listTenants` 8 and 8.
+- **Shared view:** `LeaseView`, `toLeaseView`, `toLeaseMembers` and `leaseListInclude` live in `leases.views.ts`, which imports nothing from tenants, so `tenants.service` can use them without a circular import (`leases.service` imports `tenants.service` for the detail's account status). `isLiveStatus` in `occupancy.ts` checks one status against `LIVE_LEASE_STATUSES`.
 
 ### Invoices
 | Method | Path | Who | Purpose |

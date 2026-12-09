@@ -1,4 +1,5 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
+import type { LeaseStatus, LeaseTenantRole } from '../../../generated/prisma/enums.js';
 import { env } from '../../config/env.js';
 import { AppError, notFound, RateLimitedError } from '../../lib/AppError.js';
 import { tenantArchivedError } from '../../lib/archivalErrors.js';
@@ -6,12 +7,19 @@ import { recordAudit } from '../../lib/audit.js';
 import { expireLiveInvites, issueInvite, type IssuedInvite } from '../../lib/inviteTokens.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { mailer } from '../../lib/mailer.js';
+import { liveLeaseWhere } from '../../lib/occupancy.js';
 import { pageWhere, toPage, type Page } from '../../lib/pagination.js';
 import { prisma } from '../../lib/prisma.js';
 import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
 import { createFixedWindowLimiter } from '../../lib/rateLimiter.js';
 import { redis } from '../../lib/redis.js';
 import { lockTenantById } from '../../lib/tenantLocks.js';
+import {
+  flatSelect,
+  leaseListInclude,
+  toLeaseView,
+  type LeaseView,
+} from '../leases/leases.views.js';
 import type { CreateTenantBody, ListTenantsQuery, UpdateTenantBody } from './tenants.schemas.js';
 
 // Tenants and their invites (ARCHITECTURE.md §5 "Tenants and invites").
@@ -373,7 +381,45 @@ function searchWhere(search: string | undefined): Prisma.TenantWhereInput {
 
 // Oldest first (id order, the cursor). The search is one more condition next to the
 // archived filter and the cursor, so the cursor walks the matching set.
-export async function listTenants(query: ListTenantsQuery): Promise<Page<TenantView>> {
+// GET /tenants rows also say where the tenant lives, so the list can show "101 · Sunrise
+// Apartments (NOTICE)" without a request per row. ACTIVE and NOTICE only; an array because
+// nothing stops one person renting two flats. List only: other tenant responses keep the
+// plain TenantView. One batched query per relation level for the whole page.
+const tenantListInclude = {
+  ...tenantInclude,
+  leaseMemberships: {
+    where: { lease: liveLeaseWhere },
+    select: { lease: { select: { id: true, status: true, startDate: true, flat: flatSelect } } },
+  },
+} satisfies Prisma.TenantInclude;
+
+type TenantListRow = Prisma.TenantGetPayload<{ include: typeof tenantListInclude }>;
+
+export interface TenantLiveLease {
+  id: string;
+  status: LeaseStatus;
+  flat: { id: string; number: string };
+  building: { id: string; name: string };
+}
+
+export interface TenantListItem extends TenantView {
+  liveLeases: TenantLiveLease[]; // newest first
+}
+
+function toTenantListItem(row: TenantListRow, now: Date): TenantListItem {
+  const liveLeases = row.leaseMemberships
+    .map(({ lease }) => lease)
+    .sort((a, b) => b.startDate.getTime() - a.startDate.getTime() || (a.id < b.id ? 1 : -1))
+    .map((lease) => ({
+      id: lease.id,
+      status: lease.status,
+      flat: { id: lease.flat.id, number: lease.flat.number },
+      building: { id: lease.flat.floor.building.id, name: lease.flat.floor.building.name },
+    }));
+  return { ...toTenantView(row, now), liveLeases };
+}
+
+export async function listTenants(query: ListTenantsQuery): Promise<Page<TenantListItem>> {
   const now = new Date();
   const rows = await prisma.tenant.findMany({
     where: {
@@ -385,10 +431,13 @@ export async function listTenants(query: ListTenantsQuery): Promise<Page<TenantV
     },
     orderBy: { id: 'asc' },
     take: query.limit + 1,
-    include: tenantInclude,
+    include: tenantListInclude,
   });
   const page = toPage(rows, query.limit);
-  return { items: page.items.map((row) => toTenantView(row, now)), nextCursor: page.nextCursor };
+  return {
+    items: page.items.map((row) => toTenantListItem(row, now)),
+    nextCursor: page.nextCursor,
+  };
 }
 
 // An archived tenant is still readable. The Owner's own user has no Tenant row, so it's a
@@ -399,6 +448,38 @@ export async function getTenant(id: string): Promise<TenantDetail> {
     throw notFound('Tenant');
   }
   return toTenantDetail(row, new Date());
+}
+
+// One lease on the tenant page: the list view plus this tenant's role on it.
+export interface TenantLeaseView extends LeaseView {
+  role: LeaseTenantRole;
+}
+
+// The tenant's leases for GET /tenants/:id, as primary or co-tenant, every status, newest
+// first. Loaded with the tenant in one findUnique (one query per relation level). Not
+// paginated: a person's leases are a short list.
+const tenantPageInclude = {
+  ...tenantInclude,
+  leaseMemberships: {
+    include: { lease: { include: leaseListInclude } },
+    orderBy: [{ lease: { startDate: 'desc' } }, { lease: { id: 'desc' } }],
+  },
+} satisfies Prisma.TenantInclude;
+
+// GET /tenants/:id: { tenant, leases }. The writes (PATCH, login, archive) still answer
+// with { tenant } only, through getTenant: they don't change leases, so the page keeps the
+// leases it loaded.
+export async function getTenantPage(
+  id: string,
+): Promise<{ tenant: TenantDetail; leases: TenantLeaseView[] }> {
+  const row = await prisma.tenant.findUnique({ where: { id }, include: tenantPageInclude });
+  if (!row) {
+    throw notFound('Tenant');
+  }
+  return {
+    tenant: toTenantDetail(row, new Date()),
+    leases: row.leaseMemberships.map(({ role, lease }) => ({ ...toLeaseView(lease), role })),
+  };
 }
 
 // Not audited: SPEC rule 8 lists tenant invite and login disable/enable, not profile edits.

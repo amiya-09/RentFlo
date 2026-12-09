@@ -23,6 +23,11 @@ export const liveLeaseWhere: Prisma.LeaseWhereInput = {
   status: { in: [...LIVE_LEASE_STATUSES] },
 };
 
+// Whether one lease is live, from the same list as the filters above.
+export function isLiveStatus(status: LeaseStatus): boolean {
+  return LIVE_LEASE_STATUSES.some((live) => live === status);
+}
+
 export type Occupancy = 'vacant' | 'occupied';
 
 // The `where` piece for ?occupancy=. Prisma turns `some` into EXISTS (...) and `none` into

@@ -11,7 +11,7 @@ import {
 } from './tenants.schemas.js';
 import {
   createTenant,
-  getTenant,
+  getTenantPage,
   listTenants,
   resendInvite,
   updateTenant,
@@ -36,7 +36,7 @@ export async function listTenantsHandler(req: Request, res: Response): Promise<v
 
 export async function getTenantHandler(req: Request, res: Response): Promise<void> {
   const tenantId = parseIdParam(req.params, 'Tenant');
-  res.status(200).json({ tenant: await getTenant(tenantId) });
+  res.status(200).json(await getTenantPage(tenantId)); // { tenant, leases }
 }
 
 export async function updateTenantHandler(req: Request, res: Response): Promise<void> {

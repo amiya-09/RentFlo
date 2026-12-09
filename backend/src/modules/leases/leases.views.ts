@@ -106,9 +106,14 @@ export function baseView(row: LeaseRowBase): Omit<LeaseView, 'tenants'> {
   };
 }
 
-export function toLeaseView(row: LeaseListRow): LeaseView {
-  const tenants = row.tenants
+// A roster loaded with leaseListInclude's `tenants`, as LeaseMembers in roster order. Also
+// used by the flat list's current-lease summary, which loads the same roster.
+export function toLeaseMembers(tenants: LeaseListRow['tenants']): LeaseMember[] {
+  return tenants
     .map((m) => ({ id: m.tenant.id, name: m.tenant.user.name, role: m.role }))
     .sort(rosterOrder);
-  return { ...baseView(row), tenants };
+}
+
+export function toLeaseView(row: LeaseListRow): LeaseView {
+  return { ...baseView(row), tenants: toLeaseMembers(row.tenants) };
 }

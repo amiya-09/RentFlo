@@ -452,6 +452,8 @@ describe('detail', () => {
       floor: { id: floor1, number: 1, label: null, archivedAt: null },
       building: { id: buildingId, name: 'Sunrise Apartments', archivedAt: null },
       occupied: false,
+      currentLease: null, // piece 17: the flat's leases (leases.pages.routes.test.ts)
+      leaseHistory: [],
     });
 
     await addLease(id, 'ACTIVE');

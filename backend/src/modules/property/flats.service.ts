@@ -1,6 +1,7 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { AppError, notFound } from '../../lib/AppError.js';
-import { liveLeaseWhere, occupancyWhere } from '../../lib/occupancy.js';
+import { toDateOnly } from '../../lib/dates.js';
+import { isLiveStatus, liveLeaseWhere, occupancyWhere } from '../../lib/occupancy.js';
 import { pageWhere, toPage, type Page } from '../../lib/pagination.js';
 import { prisma } from '../../lib/prisma.js';
 import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
@@ -8,6 +9,14 @@ import type { Warning } from '../../lib/warnings.js';
 import type { CreateFlatBody, ListFlatsQuery, UpdateFlatBody } from './flats.schemas.js';
 import { archivedError } from '../../lib/archivalErrors.js';
 import { lockBuildingForShare, lockFloorForShare } from './property.locks.js';
+import type { LeaseStatus } from '../../../generated/prisma/enums.js';
+import {
+  leaseListInclude,
+  toLeaseMembers,
+  toLeaseView,
+  type LeaseMember,
+  type LeaseView,
+} from '../leases/leases.views.js';
 
 // Flats (ARCHITECTURE §5 "Flats"). Owner-only (router guards).
 
@@ -131,7 +140,49 @@ function joinList(items: string[]): string {
 // Oldest first (id ascending, the cursor order). Each filter is its own object inside an
 // explicit AND, rather than spread into one object where two filters could overwrite
 // each other's keys. All of them are in WHERE, so the cursor pages through the filtered set.
-export async function listFlats(query: ListFlatsQuery): Promise<Page<FlatView>> {
+// GET /flats rows also say who lives there, so a flats grid needs no request per row. List
+// only: create, update and archive answer with the plain FlatView. Lease_one_live_per_flat
+// means there is at most one live lease; Prisma loads them for the whole page in one
+// batched query per level (leases, roster, tenants, users), not one per flat.
+const flatListInclude = {
+  ...flatInclude,
+  leases: {
+    where: liveLeaseWhere,
+    take: 1,
+    select: { id: true, status: true, moveOutDate: true, tenants: leaseListInclude.tenants },
+  },
+} satisfies Prisma.FlatInclude;
+
+type FlatListRow = Prisma.FlatGetPayload<{ include: typeof flatListInclude }>;
+
+export interface FlatCurrentLease {
+  id: string;
+  status: LeaseStatus;
+  moveOutDate: string | null; // YYYY-MM-DD, set under notice
+  tenants: LeaseMember[]; // primary first, then by name
+}
+
+export interface FlatListItem extends FlatView {
+  currentLease: FlatCurrentLease | null; // the ACTIVE or NOTICE lease; drafts don't count
+}
+
+function toFlatListItem(row: FlatListRow): FlatListItem {
+  const live = row.leases[0];
+  return {
+    ...toFlatView(row),
+    currentLease:
+      live === undefined
+        ? null
+        : {
+            id: live.id,
+            status: live.status,
+            moveOutDate: live.moveOutDate === null ? null : toDateOnly(live.moveOutDate),
+            tenants: toLeaseMembers(live.tenants),
+          },
+  };
+}
+
+export async function listFlats(query: ListFlatsQuery): Promise<Page<FlatListItem>> {
   const rows = await prisma.flat.findMany({
     where: {
       AND: [
@@ -144,10 +195,10 @@ export async function listFlats(query: ListFlatsQuery): Promise<Page<FlatView>> 
     },
     orderBy: { id: 'asc' },
     take: query.limit + 1,
-    include: flatInclude,
+    include: flatListInclude,
   });
   const page = toPage(rows, query.limit);
-  return { items: page.items.map(toFlatView), nextCursor: page.nextCursor };
+  return { items: page.items.map(toFlatListItem), nextCursor: page.nextCursor };
 }
 
 export interface FlatDetail {
@@ -155,17 +206,38 @@ export interface FlatDetail {
   floor: { id: string; number: number; label: string | null; archivedAt: Date | null };
   building: { id: string; name: string; archivedAt: Date | null };
   occupied: boolean;
+  currentLease: LeaseView | null; // the ACTIVE or NOTICE lease; drafts don't count
+  leaseHistory: LeaseView[]; // every lease of the flat, any status, newest first
 }
 
-// An archived flat is still readable (200). Phase 3 adds currentLease and leaseHistory as
-// new keys; later phases add maintenance requests and documents.
+// The flat's leases for the detail page, newest first: future drafts (the next tenant, a
+// renewal), then the current lease, then past ones. Not paginated: a flat gets about one
+// lease a year, so even decades of history are a few dozen rows (the full paged list is
+// GET /leases?flatId=). One query per relation level, however many leases there are.
+const flatDetailInclude = {
+  ...flatInclude,
+  leases: { include: leaseListInclude, orderBy: [{ startDate: 'desc' }, { id: 'desc' }] },
+} satisfies Prisma.FlatInclude;
+
+// An archived flat is still readable (200). Later phases add maintenance requests and
+// documents as new keys.
 export async function getFlat(id: string): Promise<FlatDetail> {
-  const row = await prisma.flat.findUnique({ where: { id }, include: flatInclude });
+  const row = await prisma.flat.findUnique({ where: { id }, include: flatDetailInclude });
   if (!row) {
     throw notFound('Flat');
   }
   const { building, ...floor } = row.floor;
-  return { flat: toFlatView(row), floor, building, occupied: row._count.leases > 0 };
+  const leaseHistory = row.leases.map(toLeaseView);
+  // Picked from the loaded history, so the two can't disagree.
+  const currentLease = leaseHistory.find((lease) => isLiveStatus(lease.status)) ?? null;
+  return {
+    flat: toFlatView(row),
+    floor,
+    building,
+    occupied: currentLease !== null,
+    currentLease,
+    leaseHistory,
+  };
 }
 
 export async function createFlat(
