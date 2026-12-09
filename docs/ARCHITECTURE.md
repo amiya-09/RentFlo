@@ -50,7 +50,7 @@ erDiagram
   Flat ||--o{ Lease : ""
   Lease ||--|{ LeaseTenant : "roster"
   Tenant ||--o{ LeaseTenant : "member of"
-  Lease |o--o| Lease : "renews"
+  Lease |o--o{ Lease : "renews"
   Lease ||--o{ Invoice : ""
   Invoice ||--|{ InvoiceLine : ""
   Invoice ||--o{ Payment : ""
@@ -85,7 +85,7 @@ Standalone tables: `AppSettings` (singleton), `WebhookEvent`, `Counter`, `AuditL
 | Floor → Flat | 1:N | A floor has flats. There's no `buildingId` on Flat: Floor → Building can't change, and the extra join is negligible at this scale. |
 | Flat → Lease | 1:N | A flat's full rental history. At most one live lease at a time (partial unique index). |
 | Lease ↔ Tenant via LeaseTenant | M:N | The lease roster: exactly one PRIMARY and any number of CO_TENANTs. A tenant can be on many leases over time. |
-| Lease → Lease (`previousLeaseId`) | 1:1 self | Renewal chain. `@unique` means a lease can be renewed only once. |
+| Lease → Lease (`previousLeaseId`) | N:1 self | Renewal chain. At most one renewal per lease that isn't CANCELLED (partial unique index, §2.5), so a cancelled renewal draft doesn't block a new one. In Prisma the back side is `renewals Lease[]`: a 1:1 relation needs a plain `@unique`, which would count the cancelled drafts. |
 | Lease → Invoice | 1:N | Every invoice is billed under one lease (so to the whole roster), not to a person. |
 | Invoice → InvoiceLine | 1:N | What the total is made of (rent, proration adjustment, deposit, future utilities). |
 | Invoice → Payment | 1:N | Several partial payments per invoice. |
@@ -123,7 +123,7 @@ Postgres creates indexes for primary keys and `@unique` automatically, but **not
 | `Flat(floorId, number)` unique | No duplicate flat numbers on a floor. Also covers "flats on floor X". |
 | `Tenant.userId` unique | Enforces the 1:1 with User. |
 | `Lease(flatId, status)` | Current lease of a flat, occupancy report, flat archival guard. |
-| `Lease.previousLeaseId` unique | A lease can be renewed only once. |
+| **Partial unique** `Lease(previousLeaseId) WHERE status <> 'CANCELLED'` (raw SQL, `Lease_one_renewal_per_lease`) | A lease has at most one renewal that isn't cancelled. Cancelled drafts keep their link for history and don't count. |
 | **Partial unique** `Lease(flatId) WHERE status IN ('ACTIVE','NOTICE')` (raw SQL) | The database guarantees a flat never has two live leases, even with concurrent requests. |
 | `LeaseTenant` primary key `(leaseId, tenantId)` | A tenant appears once per lease. Also covers "roster of lease X". |
 | `LeaseTenant(tenantId)` | "Which leases am I on?", used by every `/me` query and the tenant archival guard. |
@@ -191,6 +191,9 @@ Prisma 7.10 can't express partial indexes or CHECK constraints. The migration is
 CREATE UNIQUE INDEX "User_single_owner"          ON "User"("role")          WHERE "role" = 'OWNER';
 CREATE UNIQUE INDEX "Lease_one_live_per_flat"    ON "Lease"("flatId")       WHERE "status" IN ('ACTIVE','NOTICE');
 CREATE UNIQUE INDEX "LeaseTenant_one_primary"    ON "LeaseTenant"("leaseId") WHERE "role" = 'PRIMARY';
+-- Added by migration 20261209120000_one_renewal_per_lease (piece 16), replacing the
+-- plain "Lease_previousLeaseId_key" that @unique had made:
+CREATE UNIQUE INDEX "Lease_one_renewal_per_lease" ON "Lease"("previousLeaseId") WHERE "status" <> 'CANCELLED';
 
 -- Settings singleton + sane billing days
 ALTER TABLE "AppSettings" ADD CONSTRAINT "AppSettings_singleton" CHECK ("id" = 1);
@@ -245,6 +248,7 @@ A trigger could enforce these in the database, but it would hide business logic 
   - `prisma migrate dev` printed "Already in sync".
   - All 15 objects (3 partial indexes, 12 CHECKs) are present, and rolled-back test inserts were rejected by them.
 - Prisma 7.10 ignores CHECK constraints and partial indexes it didn't create, rather than trying to drop them.
+- Migration `20261209120000_one_renewal_per_lease` (piece 16) is hand-written: it drops `Lease_previousLeaseId_key` (what Prisma itself would generate for removing `@unique`) and creates the partial index. The schema declares no index on `previousLeaseId`, so Prisma expects none of its own and ignores the partial one. The same three checks apply: `migrate dev` must not offer another migration, `migrate diff` must print an empty migration, and `pg_indexes` must list `Lease_one_renewal_per_lease` with its `WHERE` and no `Lease_previousLeaseId_key`. `leases.indexes.test.ts` checks the rule with direct inserts.
 - **Use `migrate diff` for this check.** `migrate dev --create-only --name x` *always* writes a migration file, even an empty one, so an empty file is not a sign of drift.
 
 ### 2.6 Roommates (LeaseTenant)
@@ -878,7 +882,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
   - **201** `{ lease: LeaseDetail, warnings }`.
 - **List** `GET /leases`: `{ items: LeaseView[], nextCursor }`, id order (oldest first), the shared cursor paging. Filters, combined with AND: `status` (one `LeaseStatus`, else 400), `flatId`, `tenantId` (any roster member, primary or co-tenant: `EXISTS` on `LeaseTenant`, served by its `tenantId` index).
 - **Detail** `GET /leases/:id`: `{ lease: LeaseDetail }`; a malformed or unknown id → 404 "Lease not found".
-- **Views:** `LeaseView` = `id, status, startDate, endDate, moveOutDate, monthlyRentPaise, depositPaise, flat { id, number }, floor { id, number, label }, building { id, name }, tenants [{ id, name, role }], memberCount, previousLeaseId, createdAt`, all from one query (`include`), so a list row needs no further request. `LeaseDetail` (`interface … extends Omit<LeaseView, 'tenants'>`) adds `noticePeriodDays, terms, endReason, endNote, activatedAt, endedAt, cancelledAt, updatedAt, previousLease { id, status } | null, renewedBy { id, status } | null`, and roster members gain `email, phone, accountStatus, archived`. No invoice, deposit or credit keys until their phases add them.
+- **Views:** `LeaseView` = `id, status, startDate, endDate, moveOutDate, monthlyRentPaise, depositPaise, flat { id, number }, floor { id, number, label }, building { id, name }, tenants [{ id, name, role }], memberCount, previousLeaseId, createdAt`, all from one query (`include`), so a list row needs no further request. `LeaseDetail` (`interface … extends Omit<LeaseView, 'tenants'>`) adds `noticePeriodDays, terms, endReason, endNote, activatedAt, endedAt, cancelledAt, updatedAt, previousLease { id, status } | null, renewedBy { id, status } | null` (`renewedBy` is the renewal that isn't CANCELLED), and roster members gain `email, phone, accountStatus, archived`. No invoice, deposit or credit keys until their phases add them.
 - **Roster order:** PRIMARY first, then name (ignoring case), then tenant id, sorted in code by `rosterOrder`. "Primary first" comes from `ROLE_RANK = { PRIMARY: 0, CO_TENANT: 1 } satisfies Record<LeaseTenantRole, number>`, not from SQL `ORDER BY role`: Postgres orders an enum by its declaration order, which would make the rule an accident of how the enum is written. A new role that isn't ranked fails to compile.
 - **Races tested** (each paused after taking its lock; real code 10/10, mutants fail 10/10): a tenant archive started while a create holds the tenant waits, then gets 409 `ARCHIVE_BLOCKED` from the new DRAFT; a create started while an archive holds the tenant waits, then gets 409 `ARCHIVED`; a flat archive started while a create holds the flat waits, then gets 409 `ARCHIVE_BLOCKED`. Without the `FOR SHARE` locks each race ends with a lease on an archived tenant or flat (the foreign key's KEY SHARE doesn't conflict with an update of `archivedAt`).
 

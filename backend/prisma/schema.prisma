@@ -417,7 +417,7 @@ model Lease {
   creditBalancePaise Int             @default(0) // cached SUM(creditTransactions.amountPaise); CHECK >= 0
   noticePeriodDays   Int             @default(30)
   terms              String? // extra clauses printed in the agreement PDF
-  previousLeaseId    String?         @unique @db.Uuid // set on a renewal: the lease this one replaces
+  previousLeaseId    String?         @db.Uuid // set on a renewal: the lease this one replaces (unique among renewals that aren't CANCELLED, raw SQL below)
   endReason          LeaseEndReason?
   endNote            String?
   activatedAt        DateTime?
@@ -428,14 +428,15 @@ model Lease {
   // Tenants live in LeaseTenant. The roster, like rent and dates, is frozen once ACTIVE.
 
   flat               Flat                @relation(fields: [flatId], references: [id], onDelete: Restrict) // N:1 — the flat being rented
-  previousLease      Lease?              @relation("LeaseRenewal", fields: [previousLeaseId], references: [id], onDelete: Restrict) // 1:1 self-relation — renewal chain
-  renewedBy          Lease?              @relation("LeaseRenewal") // back side of the renewal chain
+  previousLease      Lease?              @relation("LeaseRenewal", fields: [previousLeaseId], references: [id], onDelete: Restrict) // N:1 self-relation — renewal chain
+  renewals           Lease[]             @relation("LeaseRenewal") // back side: at most one that isn't CANCELLED (partial unique index)
   tenants            LeaseTenant[] // 1:N — roster: one PRIMARY + any CO_TENANTs (Flat↔Tenant M:N goes through here)
   invoices           Invoice[] // 1:N — everything billed under this lease
   deposit            Deposit? // 1:1 — the deposit for this lease (absent when depositPaise = 0, unless created at move-out to settle credit)
   creditTransactions CreditTransaction[] // 1:N — credit ledger (overpayments, credit notes)
   documents          Document[] // 1:N — agreement PDF, signed copy
   // + partial unique index (raw SQL): one ACTIVE/NOTICE lease per flat.
+  // + partial unique index (raw SQL): one renewal per lease that isn't CANCELLED.
 
   @@index([flatId, status]) // "current lease of this flat", occupancy, flat archival guard
 }

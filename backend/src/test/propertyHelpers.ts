@@ -77,6 +77,7 @@ export interface LeaseFixture {
   moveOutDate?: string | null;
   noticePeriodDays?: number;
   monthlyRentPaise?: number;
+  previousLeaseId?: string; // makes the lease a renewal of that one
 }
 
 export function leaseFixtureData(status: LeaseStatus, fixture: LeaseFixture = {}) {
@@ -97,6 +98,7 @@ export function leaseFixtureData(status: LeaseStatus, fixture: LeaseFixture = {}
     endedAt: status === 'ENDED' && moveOutDate !== null ? fromDateOnly(moveOutDate) : null,
     endReason: status === 'ENDED' ? ('MOVED_OUT' as const) : null,
     cancelledAt: status === 'CANCELLED' ? fromDateOnly(startDate) : null,
+    previousLeaseId: fixture.previousLeaseId ?? null,
   };
 }
 

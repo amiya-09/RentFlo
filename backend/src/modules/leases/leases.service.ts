@@ -61,7 +61,13 @@ const leaseDetailInclude = {
   flat: flatSelect,
   tenants: { select: { role: true, tenant: { include: tenantInclude } } },
   previousLease: { select: { id: true, status: true } },
-  renewedBy: { select: { id: true, status: true } },
+  // A lease may have several renewals, but at most one that isn't CANCELLED (the partial
+  // unique index Lease_one_renewal_per_lease). That one is the detail's `renewedBy`.
+  renewals: {
+    where: { status: { not: 'CANCELLED' } },
+    select: { id: true, status: true },
+    take: 1,
+  },
 } satisfies Prisma.LeaseInclude;
 
 type LeaseListRow = Prisma.LeaseGetPayload<{ include: typeof leaseListInclude }>;
@@ -110,7 +116,7 @@ export interface LeaseDetail extends Omit<LeaseView, 'tenants'> {
   cancelledAt: Date | null;
   updatedAt: Date;
   previousLease: { id: string; status: LeaseStatus } | null;
-  renewedBy: { id: string; status: LeaseStatus } | null;
+  renewedBy: { id: string; status: LeaseStatus } | null; // the renewal that isn't CANCELLED
   allowedActions: LeaseAction[];
 }
 
@@ -209,7 +215,7 @@ function toLeaseDetail(row: LeaseDetailRow, now: Date): LeaseDetail {
     cancelledAt: row.cancelledAt,
     updatedAt: row.updatedAt,
     previousLease: row.previousLease,
-    renewedBy: row.renewedBy,
+    renewedBy: row.renewals[0] ?? null,
     allowedActions: [...ALLOWED_ACTIONS[row.status]],
   };
 }
