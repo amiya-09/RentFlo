@@ -11,13 +11,13 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 **Rules (from `CLAUDE.md`):**
 1. Plan before coding: approach and edge cases, then wait for my OK.
 2. One small piece at a time. Explain key decisions and list likely interview questions.
-3. The first time a TypeScript feature appears, explain it in 2–3 lines and why it's used here (see section 6 for what's already taught). Avoid `any`. On a type error, explain it before fixing.
+3. The first time a TypeScript feature appears, explain it in 2–3 lines and why it's used here (see section 7 for what's already taught). Avoid `any`. On a type error, explain it before fixing.
 4. No new libraries without asking me. Follow the existing folder structure.
 5. Never delete financial records (Invoice, Payment, Lease, Deposit); archive them.
 6. Money is integer paise. Payment webhooks are idempotent. Billing, proration and payment logic get tests.
 7. Never commit secrets; keep `.env.example` current.
 8. After each task, say what to commit and suggest a commit message. **No `Co-Authored-By` or any attribution trailer.** I commit under my own name.
-9. After each piece, update the seven Notion sections (section 8).
+9. After each piece, update the seven Notion sections (section 9).
 
 **Current workflow:**
 - **Claude Code** plans each piece and waits for my OK, then builds it. After every piece it runs, from `backend/`:
@@ -57,7 +57,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 ## 3. Status
 
-**Phase 1 (Auth) is complete. Phase 2 (Property and tenants, backend only) is complete. Tests: 233.**
+**Phase 1 (Auth), Phase 2 (Property and tenants) and Phase 3 (Leases without money) are complete, backend only. Tests: 305.**
 
 **Phase 1:**
 
@@ -97,11 +97,29 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 11 | Tenant register: search, detail, PATCH, login disable/enable | `22a1e23` | 215 |
 | Refactor | Shared archive errors and the login-off steps | `191b264` | 215 |
 | 12 | Guarded tenant archive and unarchive | `b6faa6e` | 233 |
+| (docs) | Handoff brought up to date after Phase 2 | `e817a22` | 233 |
+
+**Phase 3:**
+
+| Piece | What | Commit | Tests after |
+|---|---|---|---|
+| (docs) | Owner UI track decision; "UI fit" section required in every plan | `657f056` | 233 |
+| Refactor | Shared warning types and lease test helpers | `a01630b` | 233 |
+| 13 | Create and read lease drafts: roster locks, `FLAT_OCCUPIED`, field-level error details | `6138d0f` | 246 |
+| Refactor | Shared roster schema, roster locking and lease test helpers | `666ce9b` | 246 |
+| 14 | Edit terms, replace the roster, cancel a draft; `allowedActions` | `770b80e` | 263 |
+| Refactor | Realistic test leases and `fromDateOnly` | `53d5397` | 263 |
+| 15 | Notice and withdraw-notice, "today" in the Owner's time zone, `?expiringWithinDays` | `f34fc96` | 278 |
+| (db) | Partial unique index: one renewal per lease, not counting cancelled drafts | `accc228` | 279 |
+| 16 | Renewal drafts that copy the roster and terms | `e5df992` | 293 |
+| Refactor | Lease list view moved into `leases.views.ts` | `26da02d` | 293 |
+| 17a | Leases on the flat and tenant pages (detail and list) | `0becf9d` | 298 |
+| 17b | Tenant portal: the `/me` router, `/me/leases` and `/me/leases/:id` | `57fce2f` | 305 |
 
 **Next:**
 - **Owner UI track (decided 2026-12-09): the backend goes through Phase 5 (leases, billing, payments) first, then the Owner UI for the MVP demo in one pass.**
-- Phase 3 is leases without money, pieces 13–17: create and read drafts (13), edit and cancel drafts (14), notice and withdraw-notice (15), renewal drafts (16), leases on the flat and tenant pages and the tenant portal's `/me/leases` (17). Activate, end (move-out), renewal activation and the agreement PDF move to Phase 4, built on invoice issuance.
-- Settings moved to Phase 4. Tenant email change is a later piece.
+- **Phase 4** builds the money side of leases on top of invoice issuance: settings, activate (deposit, first invoices, agreement PDF, invites), end (move-out) and renewal activation. Every obligation already known is listed in section 8, "Phase 4 obligations". Plan it piece by piece, as with Phase 3.
+- Tenant email change is a later piece.
 
 ## 4. Auth design, pieces 1–7 (short)
 
@@ -138,7 +156,7 @@ Details and reasons are in ARCHITECTURE §5 (Auth, Tenants) and §6.
 
 Details and reasons are in ARCHITECTURE §1 (conventions, lock order), §5 (Buildings/floors/flats, Tenants) and §6.
 
-### Lock order and the Phase 3 rules (read this first)
+### Lock order and the lease rules (read this first)
 **One global order for row locks: Building → Floor → Flat → Tenant → Lease**, then rows that belong to those (User, AuthToken).
 - **How locks are taken:**
   - Rows of one level are locked in id order (`ORDER BY id FOR …`).
@@ -146,7 +164,7 @@ Details and reasons are in ARCHITECTURE §1 (conventions, lock order), §5 (Buil
   - Ancestors get `FOR SHARE`; the row being changed and everything under it get `FOR UPDATE`.
   - **Take the strongest lock first:** share-locking a row and then updating it deadlocked in 10a's mutation test (Postgres `40P01`).
 - **Every tenant change locks the Tenant row first** (`lockTenantById` / `lockTenantByUserId` in `src/lib/tenantLocks.ts`). That covers re-send, accept, PATCH, disable, enable, archive and unarchive.
-- **Phase 3 rules:**
+- **Lease rules** (written in Phase 2; every Phase 3 write follows them; ARCHITECTURE §1 numbers the tenant ones (1)–(4)):
   1. **Child rows under property:** every new row under a building, floor or flat (lease, maintenance request, document, expense) needs its phase's plan to decide whether it may attach to an *archived* parent. If not, the create share-locks the parent and checks `archivedAt` under that lock, as flat creation does.
      - A new lease or maintenance request may not.
      - An expense for an archived building may (recording past costs).
@@ -155,7 +173,8 @@ Details and reasons are in ARCHITECTURE §1 (conventions, lock order), §5 (Buil
      - Locking the Lease first and a Tenant second would deadlock against tenant archive, which holds the Tenant and then wants the Lease. That is the same reversed-order deadlock as piece 7.
   4. **Anything that can leave a lease owing money or holding an unsettled deposit** (issuing an invoice, reversing a payment, deposit transitions) locks that Lease `FOR UPDATE` first.
      - Tenant archive holds the tenant's leases `FOR SHARE` while its guard reads, so such a change either commits before the guard reads or waits for the archive.
-     - This is untested until Phase 3's first such code path, which must get a pause test against tenant archive.
+     - Phase 3 has no such code path, so this is still untested. Phase 4's first one (invoice issuance) must get a pause test against tenant archive.
+  5. **Edits that change only the Lease row** (PATCH terms, cancel, notice, withdraw-notice) take only the Lease `FOR UPDATE` (`lockLeaseForUpdate` in `src/modules/leases/leases.locks.ts`), then check the status. A single lock can't be part of a deadlock cycle.
 
 ### Conventions (ARCHITECTURE §1)
 - **Pagination:** keyset paging on every growing list.
@@ -220,7 +239,96 @@ Details and reasons are in ARCHITECTURE §1 (conventions, lock order), §5 (Buil
 - **Email of an archived tenant:** it stays taken, and `EMAIL_TAKEN` then says to unarchive them.
 - **No tenant hard delete** (a decision, ARCHITECTURE §6).
 
-## 6. TypeScript already taught (don't re-teach)
+## 6. Phase 3 design, pieces 13–17 (short)
+
+Details and reasons are in ARCHITECTURE §1 (lock order, "today", warnings, error details), §2.6 (roommates), §3.1 (lease states), §5 (Leases, Flats, Tenants, the `/me` routes) and §6.
+
+### What exists
+- **Lease writes:**
+  - DRAFT create (13);
+  - edit terms, replace the roster, cancel (14);
+  - notice and withdraw-notice (15);
+  - renewal drafts (16).
+- **Lease reads:**
+  - the Owner's list and detail (13);
+  - leases on the flat and tenant pages (17a);
+  - the tenant portal (17b).
+- **Not built until Phase 4:** activate, end (move-out) and renewal activation, because each creates or settles money.
+- **Endpoints:**
+  - `GET`/`POST /leases`, `GET`/`PATCH /leases/:id`, `PUT /leases/:id/tenants`;
+  - `POST /leases/:id/cancel`, `/notice`, `/withdraw-notice` and `/renew`;
+  - `GET /me/leases` and `GET /me/leases/:id`;
+  - new lease keys on `GET /flats`, `GET /flats/:id`, `GET /tenants` and `GET /tenants/:id`.
+
+### Writes
+- **Locks:** they follow section 5.
+  - Create, roster replace and renew: Flat `FOR SHARE` → the roster's Tenants `FOR SHARE` in id order (archived → 409 `ARCHIVED`) → Lease `FOR UPDATE`.
+  - Renew locks its source lease, which it doesn't change, so that two renews of one lease queue.
+  - PATCH, cancel, notice and withdraw take only the Lease lock (rule 5).
+- **Status is checked under the lock:** a wrong status gives 409 `INVALID_STATUS`, naming the status.
+  - An unlocked early check may refuse cheaply, but the check under the lock decides.
+  - Race tests proved why: with the status read before the lock, a PATCH that waited for a cancel edited a cancelled lease.
+- **"Today":** `ownerToday(tx)` (`src/lib/today.ts`) returns the day in the Owner's time zone and is **read after the locks**.
+  - Notice needs `today ≤ moveOutDate` and `startDate ≤ moveOutDate`.
+  - Withdraw is refused once the move-out day has passed (409 `MOVE_OUT_PASSED`; the move-out day itself is allowed).
+  - `?expiringWithinDays=N` (0–365) lists live leases whose last day is within N days.
+- **Warnings vs errors:**
+  - Advice that must not block the save is a warning:
+    - `FLAT_OCCUPIED`: a draft on a flat with a live lease. It doesn't count a renewal draft's own source, and PATCH and PUT recompute it.
+    - `NOTICE_SHORTER_THAN_AGREED`.
+  - A rule whose breach would leave bad data is a 4xx error.
+  - Errors about a field carry `error.details: [{ path, message }]` (`atField`), so a form can show them next to the input.
+- **`allowedActions`** on the lease detail comes from the status only (`ALLOWED_ACTIONS`):
+
+  | Status | Actions |
+  |---|---|
+  | DRAFT | `UPDATE`, `REPLACE_TENANTS`, `CANCEL` |
+  | ACTIVE | `RECORD_NOTICE`, `RENEW` |
+  | NOTICE | `WITHDRAW_NOTICE`, `RENEW` |
+  | ENDED, CANCELLED | none |
+
+  It's a hint for buttons. Every endpoint still checks under its lock.
+- **Renewal** (`POST /leases/:id/renew`, no body):
+  - It copies the roster and terms into a DRAFT with `previousLeaseId`.
+  - **Start:** the day after the source's last day (`moveOutDate` for a NOTICE lease, else `endDate`).
+  - **End:** the same length as the source's term, month-aware (`renewalEnd`).
+  - **One renewal per lease:** the partial unique index `Lease_one_renewal_per_lease` (`WHERE status <> 'CANCELLED'`) decides, so cancelling a renewal frees the slot.
+    - The check under the source lock answers 409 `ALREADY_RENEWED`.
+    - P2002 is the backstop, with the same code but its own message.
+  - A PATCH on a renewal draft must keep its start after the source's start.
+- **Audit:** `LEASE_CREATED`, `LEASE_UPDATED`, `LEASE_CANCELLED`, `LEASE_NOTICE_RECORDED`, `LEASE_NOTICE_WITHDRAWN`.
+
+### Owner views (17a)
+- **Flat detail:**
+  - `currentLease`: the ACTIVE or NOTICE lease, or null. Drafts don't count, the same rule as `occupied`.
+  - `leaseHistory`: every lease in every status, newest first, not paginated (a flat gets about one lease a year).
+- **Flat list:** a `currentLease` summary per row: id, status, `moveOutDate`, members.
+- **Tenant detail:** **`{ tenant, leases }`**, changed from `{ tenant }`.
+  - Each lease carries this tenant's `role`.
+  - Write responses (PATCH, login, archive) still return only `{ tenant }`, so they don't load leases. The UI keeps `leases` from the GET.
+- **Tenant list:** `liveLeases` per row (ACTIVE and NOTICE).
+- **No N+1:** each endpoint is one Prisma query with nested includes. A scratchpad check showed the same query count for 1 and for 10 leases.
+- **Shared view code:** in `leases.views.ts`, which imports nothing from tenants, so there's no import cycle.
+
+### Tenant portal (17b)
+- **The `/me` router:** `requireAuth` → `requireRole('TENANT')` → **`requireActiveTenant`**.
+  - `requireActiveTenant` finds the Tenant by `userId` on every request. No row, or login turned off, gives 401 `UNAUTHENTICATED` (archive also turns login off).
+  - That closes the 15-minute access-token window for every `/me` route.
+  - It sets `req.tenantId`. Handlers read it through `getTenantId(req)`, which **fails closed** (401) if a route forgot the middleware.
+  - A tenant id never comes from the URL, body or query.
+- **`myLeaseWhere(tenantId)`** (`myLeases.service.ts`) filters every portal lease read:
+  - membership in any role, and status ACTIVE, NOTICE or ENDED (`TENANT_VISIBLE_LEASE_STATUSES`);
+  - anything else is **404 "Lease not found"**: another tenant's lease, an unknown or malformed id, or the tenant's own DRAFT or CANCELLED one. So a tenant can't probe whether a lease exists.
+- **Fields are copied by hand** (`toMyLeaseView`), so a new column can't leak.
+  - Roommates are name, role and `isMe` only.
+  - No ids, `allowedActions`, `endNote`, `cancelledAt` or renewal links.
+
+### Testing
+- **Fixtures** insert ACTIVE, NOTICE and ENDED leases directly, since activate doesn't exist yet. They already follow the move-out CHECK that Phase 4 adds.
+- **Race tests** use `src/test/raceHelpers.ts` (`track`, `pauseAfter`) and run 10 times on the real code and 10 times on each mutant. They include the R10/R11 renewal races (two renews of one lease; a renew vs a tenant archive).
+- **Cross-tenant tests** prove each portal 404 and the 401 after disable or archive.
+
+## 7. TypeScript already taught (don't re-teach)
 
 **Phase 1:**
 - String-literal unions (`ErrorCode`)
@@ -257,28 +365,59 @@ Details and reasons are in ARCHITECTURE §1 (conventions, lock order), §5 (Buil
 - Definite assignment `!` (`let reached!: () => void` in race tests)
 - `Awaited<ReturnType<typeof fn>>` (`Blockers` in tenant archival)
 
-**Phase 3 (pieces 13–15):**
+**Phase 3 (pieces 13–17):**
 - `Map<K, V>`: a typed lookup from tenant id to its locked row (`byId` in `leases.service.ts` `lockRoster`)
 - `Partial<T>`: every field optional, so `delete` is allowed (`noRent` / `noDeposit` in `leases.routes.test.ts`)
 - `Set<T>`: unique values with a fast `has` check (`seen` in `leases.schemas.ts` `rosterDuplicates`; `wantedIds` in the roster diff, `replaceLeaseTenants`)
 - `readonly T[]`: an array that can't be changed in place (`ALLOWED_ACTIONS` in `leases.service.ts`, a table shared by every response)
 - `Intl.DateTimeFormatPartTypes` and narrowing `Array.prototype.find`'s `… | undefined` (`todayIn` in `src/lib/dates.ts`)
 - Zod `.transform().pipe()`: a schema whose input type (string) differs from its output type (number) (`expiringWithinDaysSchema` in `leases.schemas.ts`)
+- Intersection types `A & B`: a value must satisfy both. `LeaseRowBase = Omit<LeaseListRow, 'tenants'> & { tenants: readonly unknown[] }` in `leases.views.ts` lets `baseView` take both list and detail rows, whatever their roster shape
+- Indexed access on a tuple type, `(typeof TENANT_VISIBLE_LEASE_STATUSES)[number]`: the union `'ACTIVE' | 'NOTICE' | 'ENDED'` derived from the array, so the list and the type can't drift (`TenantVisibleLeaseStatus` in `src/lib/occupancy.ts`)
+- `req.tenantId` declared through the existing `express.d.ts` declaration merging, set by `requireActiveTenant` and narrowed to `string` by `getTenantId` (the same pattern as `req.auth` / `getAuth`). The user-defined type guard pattern is reused in `isTenantVisible` (`status is TenantVisibleLeaseStatus`, `myLeases.service.ts`)
 
-## 7. Open items and known risks
+## 8. Open items and known risks
 
-From ARCHITECTURE §6 (read it for the full list):
+From ARCHITECTURE §6 (read it for the full list).
+
+### Phase 4 obligations (all in one place)
+Sources: ARCHITECTURE §3.1 (the lease table) and §6 open items 7–13. Each is a promise made by an earlier piece.
+
+- **Settings:**
+  - the settings PATCH must validate `timezone` as a real IANA zone; an invalid one would make `Intl` throw, a 500, wherever "today" is read (§6 item 12).
+- **Activate (DRAFT → ACTIVE):**
+  - lock order: Flat → Tenants in id order → Lease (section 5 rule 3);
+  - exactly one PRIMARY;
+  - no other live lease on the flat: a service check, with `Lease_one_live_per_flat` as the backstop;
+  - **no tenant on the roster is archived**;
+  - side effects:
+    - a Deposit (PENDING) and a DEPOSIT invoice if `depositPaise > 0`;
+    - a prorated RENT invoice when the billing period overlaps the current month;
+    - the agreement PDF;
+    - invites to members without a password;
+    - audit `LEASE_ACTIVATED`;
+  - decide the guard for a draft whose `endDate` has already passed: refuse it, or warn and allow it as a historical record (§6 item 7).
+- **First money code path:** lock the Lease `FOR UPDATE` first (section 5 rule 4), and add **a pause test against tenant archive** for it. Rule 4 has never been tested.
+- **End (move-out), ACTIVE/NOTICE → ENDED:**
+  - a credit note for billed days after `moveOutDate`;
+  - apply the lease's credit to unpaid invoices, then sweep the rest into the deposit ledger;
+  - deposit → IN_SETTLEMENT; audit `LEASE_ENDED` (§3.1, §2.7);
+  - extend the `MOVE_OUT_PASSED` message to point at recording the move-out (§6 item 12);
+  - add the DB CHECK `(status IN ('NOTICE', 'ENDED')) = ("moveOutDate" IS NOT NULL)` (§6 item 10);
+  - a "past move-out, needs ending" list: NOTICE leases with `moveOutDate < today` (§6 item 11).
+- **Renewal activation** (§6 item 13):
+  - under the source's lock, refuse unless the source is still ACTIVE or NOTICE;
+  - re-check that the renewal starts after the source's start;
+  - set the source's `moveOutDate` to the day before the renewal starts, replacing a notice date;
+  - the source → ENDED (RENEWED);
+  - transfer the deposit and credit (TRANSFER_OUT → TRANSFER_IN), and bill any deposit increase as a top-up DEPOSIT invoice;
+  - for a renewal that starts before today: a credit note for the source's billed days after its new `moveOutDate`, and a prorated first month for the renewal.
+- **Smaller UX items to consider:**
+  - an optional reason when cancelling a draft, once owners cancel competing drafts (§6 item 8);
+  - changing the move-out date in one call instead of withdraw + notice (§6 item 9).
+
+### Other open items
 - **Owner UI track (decided 2026-12-09): the backend goes through Phase 5 (leases, billing, payments) first, then the Owner UI for the MVP demo in one pass.**
-- **Phase 3 obligations:**
-  - follow the lock rules in section 5;
-  - the flat and tenant detail views gain their lease keys then.
-- **Phase 4 (activate / invoice issuance):**
-  - DRAFT → ACTIVE also checks that no tenant on the roster is archived;
-  - add a pause test for tenant archive vs the first invoice-issue code;
-  - when `end` is built, extend the `MOVE_OUT_PASSED` message to point at recording the move-out;
-  - the settings PATCH must validate `timezone` as a real IANA zone;
-  - add the DB CHECK pairing NOTICE/ENDED with `moveOutDate` (ARCHITECTURE §6 open item 10);
-  - renewal activation (ARCHITECTURE §6 open item 13): under the source's lock, refuse unless it is still ACTIVE or NOTICE; re-check that the renewal starts after the source's start; set the source's `moveOutDate` to the day before the renewal starts (replacing a notice date); credit-note and prorate a renewal that starts before today.
 - **Resend must exist before the first deploy.** In production `createMailer` throws at startup, on purpose.
 - **Login lockout:** anyone who knows an email can lock that login for 15 minutes. Planned fix: a stricter per-(email+IP) limit plus a higher per-email limit as the botnet cap.
 - **IPv6 gap:** limits count per address, not per /64, so an IPv6 attacker can rotate addresses. Fix if needed: bucket by /64.
@@ -286,12 +425,14 @@ From ARCHITECTURE §6 (read it for the full list):
 - **Tenant email change** is a later piece. It is also the fix for a typo'd email stuck on an archived tenant, since there is no tenant hard delete.
 - **Tenant search scans the table** (`ILIKE '%x%'`). Fine at this scale; a `pg_trgm` index if it ever matters.
 - **Test helpers:** older test files keep local copies of `track` / `pauseAfter`; move them to `src/test/raceHelpers.ts` in a later refactor (the lease tests already use it).
-- **Cancel reason:** consider an optional reason in Phase 4, when owners cancel competing drafts (ARCHITECTURE §6 open item 8).
 - **For the future frontend:**
   - show "existing sessions will end within 15 minutes" when disable or archive returns `sessionsRevoked: false`;
   - after a Redis failure on invite accept, tell the tenant to log in rather than retry the link;
-  - show `warnings`;
-  - offer "unarchive" on `EMAIL_TAKEN` for an archived tenant.
+  - show `warnings`, and show `error.details` next to their fields;
+  - offer "unarchive" on `EMAIL_TAKEN` for an archived tenant;
+  - drive lease buttons from `allowedActions`;
+  - on the tenant page, keep `leases` from the GET; writes return only `tenant`;
+  - in the portal, a 401 on `/me` means "log in again"; the first ACTIVE or NOTICE item of `/me/leases` is "my home".
 - **Smaller accepted risks:**
   - access tokens outlive logout or a ban by up to 15 minutes;
   - a lost refresh response forces a re-login;
@@ -301,10 +442,13 @@ From ARCHITECTURE §6 (read it for the full list):
   - the duplicate-flat-number warning can miss a race;
   - flats can't move floors;
   - archive-guard messages list at most 10 of each blocker;
-  - a cascade archive of a large building writes one audit row per entity.
+  - a cascade archive of a large building writes one audit row per entity;
+  - a flat's `leaseHistory` is not paginated (bounded in practice; the paged list is `GET /leases?flatId=`);
+  - `requireActiveTenant` costs one indexed lookup per `/me` request;
+  - no test mounts a `/me` route without `requireActiveTenant`; `getTenantId` failing closed (401) is known from the code.
 - **Open product questions** (ARCHITECTURE §6 "Open"): Excel onboarding, GST, a departing roommate's deposit share, per-person rent split, utility billing.
 
-## 8. Notion
+## 9. Notion
 
 Workspace **"Amiya Singh's Space"**, page **RentFlo**: https://app.notion.com/p/3ca9946c2b1b808ab1f2d0ca99500990. Before any write, confirm the connector is that workspace.
 
@@ -318,4 +462,4 @@ Workspace **"Amiya Singh's Space"**, page **RentFlo**: https://app.notion.com/p/
 | Design & Strategy Patterns (page) | Each pattern the first time it appears |
 | Interview Prep (page) | Questions each piece raises, with short hints |
 
-**Notion is up to date through piece 12** (written from claude.ai on 2026-12-09). Future sessions must **search Notion before adding** a row or section, to avoid duplicates.
+Notion is up to date through piece 17b (57fce2f), written from claude.ai on 2026-12-10; the 17c docs row is added after this commit. Search before adding.
