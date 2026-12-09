@@ -27,37 +27,23 @@ import type {
   ReplaceLeaseTenantsBody,
   UpdateLeaseBody,
 } from './leases.schemas.js';
+import {
+  baseView,
+  flatSelect,
+  leaseListInclude,
+  ROLE_RANK,
+  rosterOrder,
+  toLeaseView,
+  type LeaseMember,
+  type LeaseView,
+} from './leases.views.js';
 
 // Leases, Phase 3 (ARCHITECTURE §3.1, §5 "Lease drafts"). Owner-only (router guard).
 // Piece 13: create a DRAFT with its roster, list and read. Piece 14: edit, re-roster and
 // cancel a DRAFT. Piece 15: record and withdraw notice, and the expiring filter. Piece 16:
 // renewal drafts. Activate and end come in Phase 4, with invoice issuance.
 
-// ── Views ──
-
-// Where the flat is, in every lease read: enough for a list row to show "101, floor 1,
-// Sunrise Apartments" and link to each, without another request.
-const flatSelect = {
-  select: {
-    id: true,
-    number: true,
-    floor: {
-      select: {
-        id: true,
-        number: true,
-        label: true,
-        building: { select: { id: true, name: true } },
-      },
-    },
-  },
-} satisfies Prisma.FlatDefaultArgs;
-
-const leaseListInclude = {
-  flat: flatSelect,
-  tenants: {
-    select: { role: true, tenant: { select: { id: true, user: { select: { name: true } } } } },
-  },
-} satisfies Prisma.LeaseInclude;
+// ── Views (the list view is in leases.views.ts) ──
 
 const leaseDetailInclude = {
   flat: flatSelect,
@@ -72,31 +58,7 @@ const leaseDetailInclude = {
   },
 } satisfies Prisma.LeaseInclude;
 
-type LeaseListRow = Prisma.LeaseGetPayload<{ include: typeof leaseListInclude }>;
 type LeaseDetailRow = Prisma.LeaseGetPayload<{ include: typeof leaseDetailInclude }>;
-
-export interface LeaseMember {
-  id: string; // the Tenant id
-  name: string;
-  role: LeaseTenantRole;
-}
-
-export interface LeaseView {
-  id: string;
-  status: LeaseStatus;
-  startDate: string; // YYYY-MM-DD
-  endDate: string;
-  moveOutDate: string | null;
-  monthlyRentPaise: number;
-  depositPaise: number;
-  flat: { id: string; number: string };
-  floor: { id: string; number: number; label: string | null };
-  building: { id: string; name: string };
-  tenants: LeaseMember[]; // primary first, then by name
-  memberCount: number;
-  previousLeaseId: string | null;
-  createdAt: Date;
-}
 
 export interface LeaseDetailMember extends LeaseMember {
   email: string;
@@ -143,56 +105,6 @@ const ALLOWED_ACTIONS: Record<LeaseStatus, readonly LeaseAction[]> = {
   ENDED: [],
   CANCELLED: [],
 };
-
-// Roster order, stated explicitly: PRIMARY first, then by name (ignoring case), then by
-// tenant id so two people with the same name always come out the same way. Not sorted in
-// SQL by `role`: Postgres orders an enum by its declaration order, which would make
-// "primary first" an accident of how the enum happens to be written. A Record keyed by the
-// union means adding a role without ranking it fails to compile.
-const ROLE_RANK = { PRIMARY: 0, CO_TENANT: 1 } satisfies Record<LeaseTenantRole, number>;
-
-function rosterOrder(a: LeaseMember, b: LeaseMember): number {
-  if (a.role !== b.role) {
-    return ROLE_RANK[a.role] - ROLE_RANK[b.role];
-  }
-  const byName = a.name.localeCompare(b.name, 'en', { sensitivity: 'base' });
-  if (byName !== 0) {
-    return byName;
-  }
-  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-}
-
-function placeOf(row: LeaseListRow | LeaseDetailRow) {
-  const { floor } = row.flat;
-  return {
-    flat: { id: row.flat.id, number: row.flat.number },
-    floor: { id: floor.id, number: floor.number, label: floor.label },
-    building: { id: floor.building.id, name: floor.building.name },
-  };
-}
-
-function baseView(row: LeaseListRow | LeaseDetailRow): Omit<LeaseView, 'tenants'> {
-  return {
-    id: row.id,
-    status: row.status,
-    startDate: toDateOnly(row.startDate),
-    endDate: toDateOnly(row.endDate),
-    moveOutDate: row.moveOutDate === null ? null : toDateOnly(row.moveOutDate),
-    monthlyRentPaise: row.monthlyRentPaise,
-    depositPaise: row.depositPaise,
-    ...placeOf(row),
-    memberCount: row.tenants.length,
-    previousLeaseId: row.previousLeaseId,
-    createdAt: row.createdAt,
-  };
-}
-
-function toLeaseView(row: LeaseListRow): LeaseView {
-  const tenants = row.tenants
-    .map((m) => ({ id: m.tenant.id, name: m.tenant.user.name, role: m.role }))
-    .sort(rosterOrder);
-  return { ...baseView(row), tenants };
-}
 
 function toLeaseDetail(row: LeaseDetailRow, now: Date): LeaseDetail {
   const tenants = row.tenants
