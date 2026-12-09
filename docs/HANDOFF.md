@@ -31,6 +31,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
     ```
     Run it with `npx vitest run -c vitest.noreset.config.ts`.
   - **Every Vitest run is in IST:** `vitest.config.ts` sets `TZ=Asia/Kolkata` for the whole suite (normal and no-reset runs alike), and `src/test/setup.ts` refuses to run if the offset isn't +05:30. A date built from local time (`new Date(y, m - 1, d)`, or a `YYYY-MM-DDT00:00:00` string without the `Z`) lands a day early in IST, so it fails the normal tests instead of only showing up on an Indian server (ARCHITECTURE §1 Calendar dates).
+  - **"Today" in route tests:** fake only `Date` (`vi.useFakeTimers({ toFake: ['Date'] })` + `vi.setSystemTime`), so `setTimeout`, the database driver and the race pauses run normally. Move the clock **before** signing a token: an access token lives 15 minutes, so jumping the clock hours ahead afterwards expires it (401).
   - **Mutation checks:** for each guard or race it changes one thing in the source, shows the test fails, then restores the file from a scratchpad backup and checks it is byte-identical (`cmp`). Race tests run 10 times on the real code (control) and 10 times on each mutant.
 - **I** run the full `npm test` from my own terminal and do **every commit and push** myself.
 - **claude.ai** reviews the plans and reports, explains them with the hotel analogy (below), and updates Notion. **Claude Code has no Notion connection.**
@@ -256,11 +257,13 @@ Details and reasons are in ARCHITECTURE §1 (conventions, lock order), §5 (Buil
 - Definite assignment `!` (`let reached!: () => void` in race tests)
 - `Awaited<ReturnType<typeof fn>>` (`Blockers` in tenant archival)
 
-**Phase 3 (pieces 13–14):**
+**Phase 3 (pieces 13–15):**
 - `Map<K, V>`: a typed lookup from tenant id to its locked row (`byId` in `leases.service.ts` `lockRoster`)
 - `Partial<T>`: every field optional, so `delete` is allowed (`noRent` / `noDeposit` in `leases.routes.test.ts`)
 - `Set<T>`: unique values with a fast `has` check (`seen` in `leases.schemas.ts` `rosterDuplicates`; `wantedIds` in the roster diff, `replaceLeaseTenants`)
 - `readonly T[]`: an array that can't be changed in place (`ALLOWED_ACTIONS` in `leases.service.ts`, a table shared by every response)
+- `Intl.DateTimeFormatPartTypes` and narrowing `Array.prototype.find`'s `… | undefined` (`todayIn` in `src/lib/dates.ts`)
+- Zod `.transform().pipe()`: a schema whose input type (string) differs from its output type (number) (`expiringWithinDaysSchema` in `leases.schemas.ts`)
 
 ## 7. Open items and known risks
 
@@ -271,7 +274,10 @@ From ARCHITECTURE §6 (read it for the full list):
   - the flat and tenant detail views gain their lease keys then.
 - **Phase 4 (activate / invoice issuance):**
   - DRAFT → ACTIVE also checks that no tenant on the roster is archived;
-  - add a pause test for tenant archive vs the first invoice-issue code.
+  - add a pause test for tenant archive vs the first invoice-issue code;
+  - when `end` is built, extend the `MOVE_OUT_PASSED` message to point at recording the move-out;
+  - the settings PATCH must validate `timezone` as a real IANA zone;
+  - add the DB CHECK pairing NOTICE/ENDED with `moveOutDate` (ARCHITECTURE §6 open item 10).
 - **Resend must exist before the first deploy.** In production `createMailer` throws at startup, on purpose.
 - **Login lockout:** anyone who knows an email can lock that login for 15 minutes. Planned fix: a stricter per-(email+IP) limit plus a higher per-email limit as the botnet cap.
 - **IPv6 gap:** limits count per address, not per /64, so an IPv6 attacker can rotate addresses. Fix if needed: bucket by /64.

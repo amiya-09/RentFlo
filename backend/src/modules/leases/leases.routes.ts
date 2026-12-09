@@ -5,8 +5,10 @@ import {
   createLeaseHandler,
   getLeaseHandler,
   listLeasesHandler,
+  recordNoticeHandler,
   replaceLeaseTenantsHandler,
   updateLeaseHandler,
+  withdrawNoticeHandler,
 } from './leases.controller.js';
 
 // Mounted at /api/v1/leases (app.ts). Owner-only, guarded on the whole router. The tenant
@@ -21,3 +23,5 @@ leasesRouter.get('/:id', getLeaseHandler);
 leasesRouter.patch('/:id', updateLeaseHandler);
 leasesRouter.put('/:id/tenants', replaceLeaseTenantsHandler);
 leasesRouter.post('/:id/cancel', cancelLeaseHandler);
+leasesRouter.post('/:id/notice', recordNoticeHandler);
+leasesRouter.post('/:id/withdraw-notice', withdrawNoticeHandler);

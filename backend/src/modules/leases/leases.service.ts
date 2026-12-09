@@ -8,11 +8,12 @@ import {
   type ErrorDetail,
 } from '../../lib/AppError.js';
 import { recordAudit } from '../../lib/audit.js';
-import { toDateOnly } from '../../lib/dates.js';
+import { addDays, daysFrom, toDateOnly } from '../../lib/dates.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { liveLeaseWhere } from '../../lib/occupancy.js';
 import { pageWhere, toPage, type Page } from '../../lib/pagination.js';
 import { prisma } from '../../lib/prisma.js';
+import { ownerToday } from '../../lib/today.js';
 import { lockTenantsForShare, type RosterTenant } from '../../lib/tenantLocks.js';
 import type { Warning } from '../../lib/warnings.js';
 import { lockFlatForShare } from '../property/property.locks.js';
@@ -21,13 +22,14 @@ import { lockLeaseForUpdate } from './leases.locks.js';
 import type {
   CreateLeaseBody,
   ListLeasesQuery,
+  RecordNoticeBody,
   ReplaceLeaseTenantsBody,
   UpdateLeaseBody,
 } from './leases.schemas.js';
 
 // Leases, Phase 3 (ARCHITECTURE §3.1, §5 "Lease drafts"). Owner-only (router guard).
 // Piece 13: create a DRAFT with its roster, list and read. Piece 14: edit, re-roster and
-// cancel a DRAFT. Activate and end come in Phase 4, with invoice issuance.
+// cancel a DRAFT. Piece 15: record and withdraw notice, and the expiring filter. Activate and end come in Phase 4, with invoice issuance.
 
 // ── Views ──
 
@@ -116,8 +118,10 @@ export interface LeaseDetail extends Omit<LeaseView, 'tenants'> {
 // buttons without copying the state machine (ARCHITECTURE §3.1). Derived from the status
 // only: it says "cancel is possible in this status", not "activate will succeed" (a
 // conditional refusal still comes back as an error). Each piece adds its action as the
-// endpoint is built (notice in 15, renew in 16, activate and end in Phase 4).
-export type LeaseAction = 'UPDATE' | 'REPLACE_TENANTS' | 'CANCEL';
+// endpoint is built (renew in 16, activate and end in Phase 4). Status only: a NOTICE lease
+// past its move-out date still lists WITHDRAW_NOTICE, and the click gets MOVE_OUT_PASSED.
+export type LeaseAction =
+  'UPDATE' | 'REPLACE_TENANTS' | 'CANCEL' | 'RECORD_NOTICE' | 'WITHDRAW_NOTICE';
 
 // readonly T[]: an array that can't be changed (no push, no index assignment). This table
 // is shared by every response, so code that edited one list in place would change it for
@@ -125,8 +129,8 @@ export type LeaseAction = 'UPDATE' | 'REPLACE_TENANTS' | 'CANCEL';
 // status that isn't listed here fails to compile.
 const ALLOWED_ACTIONS: Record<LeaseStatus, readonly LeaseAction[]> = {
   DRAFT: ['UPDATE', 'REPLACE_TENANTS', 'CANCEL'],
-  ACTIVE: [],
-  NOTICE: [],
+  ACTIVE: ['RECORD_NOTICE'],
+  NOTICE: ['WITHDRAW_NOTICE'],
   ENDED: [],
   CANCELLED: [],
 };
@@ -600,6 +604,169 @@ export async function cancelLease(
   return { lease: await getLease(leaseId) };
 }
 
+// ── Notice ──
+
+// "1 day", "30 days".
+function dayCount(days: number): string {
+  return days === 1 ? '1 day' : `${days} days`;
+}
+
+// Advice, not a refusal (§3.1): the tenant gives less notice than the lease asks for. The
+// notice counts from today, the day the Owner records it. Exactly noticePeriodDays away is
+// enough; a notice period of 0 never warns.
+function shorterNoticeWarning(moveOutDate: Date, today: Date, noticePeriodDays: number): Warning[] {
+  const earliest = addDays(today, noticePeriodDays);
+  if (moveOutDate >= earliest) {
+    return [];
+  }
+  const away = daysFrom(today, moveOutDate);
+  return [
+    {
+      code: 'NOTICE_SHORTER_THAN_AGREED',
+      message: `Move-out on ${toDateOnly(moveOutDate)} is ${away === 0 ? 'today' : `${dayCount(away)} away`}; the lease asks for ${noticePeriodDays === 1 ? "1 day's" : `${noticePeriodDays} days'`} notice (${toDateOnly(earliest)} or later).`,
+    },
+  ];
+}
+
+// POST /leases/:id/notice. ACTIVE → NOTICE with the tenant's last day. Only the Lease row
+// changes, so only the Lease lock (§1 rule 4). Both statuses block a tenant or flat archive,
+// so the order against an archive doesn't matter.
+export async function recordNotice(
+  leaseId: string,
+  body: RecordNoticeBody,
+  claims: AccessTokenClaims,
+  ip: string,
+): Promise<{ lease: LeaseDetail; warnings: Warning[] }> {
+  const { moveOutDate } = body;
+  const warnings = await prisma.$transaction(async (tx) => {
+    const locked = await lockLeaseForUpdate(tx, leaseId);
+    if (!locked) {
+      throw notFound('Lease');
+    }
+    if (locked.status !== 'ACTIVE') {
+      throw new AppError(
+        409,
+        `This lease is ${locked.status}. Only an ACTIVE lease can be given notice.`,
+        'INVALID_STATUS',
+      );
+    }
+    const today = await ownerToday(tx); // read after the lock (§1)
+
+    // The tenant can leave today (moveOutDate is their last billable day), not yesterday.
+    if (moveOutDate < today) {
+      throw validationFailed([
+        {
+          path: ['moveOutDate'],
+          message: `Move-out date can't be before today (${toDateOnly(today)})`,
+        },
+      ]);
+    }
+    const stored = await tx.lease.findUniqueOrThrow({
+      where: { id: leaseId },
+      select: { startDate: true, noticePeriodDays: true },
+    });
+    // Only possible for a lease activated ahead of a future start. (The DB CHECK
+    // Lease_dates is the backstop.) No rule against endDate: leaving before it is an early
+    // exit, after it ends a holdover, and both are normal.
+    if (moveOutDate < stored.startDate) {
+      throw validationFailed([
+        {
+          path: ['moveOutDate'],
+          message: `Move-out date must be on or after the start date (${toDateOnly(stored.startDate)})`,
+        },
+      ]);
+    }
+
+    await tx.lease.update({ where: { id: leaseId }, data: { status: 'NOTICE', moveOutDate } });
+    await recordAudit(tx, {
+      actorType: claims.role,
+      actorUserId: claims.userId,
+      action: 'LEASE_NOTICE_RECORDED',
+      entityType: 'LEASE',
+      entityId: leaseId,
+      before: { status: 'ACTIVE', moveOutDate: null },
+      after: { status: 'NOTICE', moveOutDate: toDateOnly(moveOutDate) },
+      ip,
+    });
+    return shorterNoticeWarning(moveOutDate, today, stored.noticePeriodDays);
+  });
+  return { lease: await getLease(leaseId), warnings };
+}
+
+// POST /leases/:id/withdraw-notice. NOTICE → ACTIVE: the tenant stays after all. Allowed up
+// to and including the move-out day (they're still in the flat on their last day); from
+// the next day the notice stands, because billing stops after moveOutDate (Phase 4) and
+// the tenant has normally left.
+export async function withdrawNotice(
+  leaseId: string,
+  claims: AccessTokenClaims,
+  ip: string,
+): Promise<{ lease: LeaseDetail }> {
+  await prisma.$transaction(async (tx) => {
+    const locked = await lockLeaseForUpdate(tx, leaseId);
+    if (!locked) {
+      throw notFound('Lease');
+    }
+    if (locked.status !== 'NOTICE') {
+      throw new AppError(
+        409,
+        `This lease is ${locked.status}. Only a lease under notice can have its notice withdrawn.`,
+        'INVALID_STATUS',
+      );
+    }
+    const today = await ownerToday(tx); // read after the lock (§1)
+    const { moveOutDate } = await tx.lease.findUniqueOrThrow({
+      where: { id: leaseId },
+      select: { moveOutDate: true },
+    });
+    if (moveOutDate !== null && today > moveOutDate) {
+      throw new AppError(
+        409,
+        `The move-out date (${toDateOnly(moveOutDate)}) has passed, so the notice can't be withdrawn.`,
+        'MOVE_OUT_PASSED',
+      );
+    }
+
+    await tx.lease.update({
+      where: { id: leaseId },
+      data: { status: 'ACTIVE', moveOutDate: null },
+    });
+    await recordAudit(tx, {
+      actorType: claims.role,
+      actorUserId: claims.userId,
+      action: 'LEASE_NOTICE_WITHDRAWN',
+      entityType: 'LEASE',
+      entityId: leaseId,
+      before: {
+        status: 'NOTICE',
+        moveOutDate: moveOutDate === null ? null : toDateOnly(moveOutDate),
+      },
+      after: { status: 'ACTIVE', moveOutDate: null },
+      ip,
+    });
+  });
+  return { lease: await getLease(leaseId) };
+}
+
+// ?expiringWithinDays=N: live leases whose expected last day is in [today, today + N], both
+// ends included, today in the Owner's time zone. The expected last day is moveOutDate for a
+// NOTICE lease (when they actually leave) and endDate for an ACTIVE one (when the term
+// ends). Past ones are left out: a holdover past its endDate is normal and would otherwise
+// stay "expiring" forever.
+async function expiringWhere(days: number | undefined): Promise<Prisma.LeaseWhereInput> {
+  if (days === undefined) {
+    return {};
+  }
+  const today = await ownerToday(prisma);
+  const window = { gte: today, lte: addDays(today, days) };
+  return {
+    OR: [
+      { status: 'ACTIVE', endDate: window },
+      { status: 'NOTICE', moveOutDate: window },
+    ],
+  };
+}
+
 // ── Read ──
 
 export async function listLeases(query: ListLeasesQuery): Promise<Page<LeaseView>> {
@@ -610,6 +777,7 @@ export async function listLeases(query: ListLeasesQuery): Promise<Page<LeaseView
         query.flatId === undefined ? {} : { flatId: query.flatId },
         // Any roster member: EXISTS on LeaseTenant, served by its tenantId index.
         query.tenantId === undefined ? {} : { tenants: { some: { tenantId: query.tenantId } } },
+        await expiringWhere(query.expiringWithinDays),
         pageWhere(query.cursor),
       ],
     },

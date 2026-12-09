@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest';
+import { addDays, daysFrom, fromDateOnly, toDateOnly, todayIn } from './dates.js';
+
+// Pure date helpers. Instants are passed in, so no fake clock is needed.
+
+const day = (iso: string) => toDateOnly(todayIn(TZ.IST, new Date(iso)));
+const TZ = {
+  IST: 'Asia/Kolkata', // UTC+5:30
+  NEW_YORK: 'America/New_York', // UTC−5 in December
+  KIRITIMATI: 'Pacific/Kiritimati', // UTC+14
+};
+
+describe('todayIn', () => {
+  it("gives the calendar day in the zone, not the UTC or the machine's day", () => {
+    // IST midnight is 18:30 UTC the day before.
+    expect(day('2026-12-09T18:29:59.999Z')).toBe('2026-12-09');
+    expect(day('2026-12-09T18:30:00.000Z')).toBe('2026-12-10');
+    expect(day('2026-12-31T18:30:00.000Z')).toBe('2027-01-01'); // a new year in India first
+
+    // Behind UTC: 02:00 UTC on the 10th is still 21:00 on the 9th in New York.
+    const ny = todayIn(TZ.NEW_YORK, new Date('2026-12-10T02:00:00Z'));
+    expect(toDateOnly(ny)).toBe('2026-12-09');
+    // Far ahead: 10:00 UTC on the 9th is already midnight on the 10th in Kiritimati.
+    const kiritimati = todayIn(TZ.KIRITIMATI, new Date('2026-12-09T10:00:00Z'));
+    expect(toDateOnly(kiritimati)).toBe('2026-12-10');
+
+    // Always UTC midnight of that day, so it compares with stored DATE values.
+    expect(todayIn(TZ.IST, new Date('2026-12-09T20:00:00Z')).toISOString()).toBe(
+      '2026-12-10T00:00:00.000Z',
+    );
+  });
+});
+
+describe('addDays, daysFrom and fromDateOnly', () => {
+  it('count calendar days across month, leap-day and year ends', () => {
+    const add = (start: string, n: number) => toDateOnly(addDays(fromDateOnly(start), n));
+    expect(add('2028-02-28', 1)).toBe('2028-02-29');
+    expect(add('2028-02-28', 2)).toBe('2028-03-01');
+    expect(add('2026-02-28', 1)).toBe('2026-03-01');
+    expect(add('2026-12-31', 1)).toBe('2027-01-01');
+    expect(add('2026-01-01', -1)).toBe('2025-12-31');
+    expect(add('2026-12-10', 30)).toBe('2027-01-09');
+
+    expect(daysFrom(fromDateOnly('2026-12-10'), fromDateOnly('2027-01-09'))).toBe(30);
+    expect(daysFrom(fromDateOnly('2026-12-10'), fromDateOnly('2026-12-10'))).toBe(0);
+    expect(daysFrom(fromDateOnly('2026-12-10'), fromDateOnly('2026-12-01'))).toBe(-9);
+
+    expect(fromDateOnly('2026-07-01').toISOString()).toBe('2026-07-01T00:00:00.000Z');
+  });
+});

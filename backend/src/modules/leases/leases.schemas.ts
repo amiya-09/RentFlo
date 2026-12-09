@@ -123,11 +123,27 @@ export const replaceLeaseTenantsBodySchema = z
 
 export type ReplaceLeaseTenantsBody = z.infer<typeof replaceLeaseTenantsBodySchema>;
 
+// POST /leases/:id/notice. Strict: the move-out date is the only thing it takes.
+export const recordNoticeBodySchema = z.strictObject({ moveOutDate: dateOnlySchema });
+
+export type RecordNoticeBody = z.infer<typeof recordNoticeBodySchema>;
+
+// ?expiringWithinDays=N, 0–365. Parsed strictly from the string rather than with
+// z.coerce.number(), which turns "" into 0 and would make `?expiringWithinDays=` silently
+// mean "today only". .pipe() hands the regex-checked, transformed number to a second schema:
+// the input type is string, the output type is number.
+const expiringWithinDaysSchema = z
+  .string()
+  .regex(/^\d{1,3}$/, 'Must be a whole number of days')
+  .transform(Number)
+  .pipe(z.number().max(365));
+
 // GET /leases. `tenantId` matches any roster member, primary or co-tenant.
 export const listLeasesQuerySchema = pageQuerySchema.extend({
   status: z.enum(LeaseStatus).optional(),
   flatId: z.uuid().optional(),
   tenantId: z.uuid().optional(),
+  expiringWithinDays: expiringWithinDaysSchema.optional(),
 });
 
 export type ListLeasesQuery = z.infer<typeof listLeasesQuerySchema>;

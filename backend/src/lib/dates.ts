@@ -29,3 +29,39 @@ export function fromDateOnly(day: string): Date {
 export function toDateOnly(date: Date): string {
   return date.toISOString().slice(0, 10);
 }
+
+const DAY_MS = 86_400_000;
+
+// `day` plus `days` calendar days (negative goes back). Plain milliseconds on the UTC
+// midnight: UTC has no daylight saving, so every day is exactly 24 hours long.
+export function addDays(day: Date, days: number): Date {
+  return new Date(day.getTime() + days * DAY_MS);
+}
+
+// The calendar day it is in `timeZone` at the instant `now`, as a Date at UTC midnight of
+// that day (so it compares directly with stored DATE values). Intl converts the instant to
+// the zone; nothing reads the machine's own time zone, so the answer is the same on a UTC
+// server and in the IST test suite. `now` is a parameter so unit tests can pass any instant.
+export function todayIn(timeZone: string, now: Date): Date {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now);
+  // formatToParts gives typed pieces ({ type: 'year', value: '2026' }, a literal, ...).
+  // `find` returns `… | undefined` (no such piece), so each one is checked before use.
+  const part = (type: Intl.DateTimeFormatPartTypes): string => {
+    const found = parts.find((p) => p.type === type);
+    if (found === undefined) {
+      throw new Error(`Intl gave no ${type} for ${timeZone}`);
+    }
+    return found.value;
+  };
+  return fromDateOnly(`${part('year')}-${part('month')}-${part('day')}`);
+}
+
+// Whole days from `from` to `to` (both UTC midnights); negative if `to` is earlier.
+export function daysFrom(from: Date, to: Date): number {
+  return Math.round((to.getTime() - from.getTime()) / DAY_MS);
+}
