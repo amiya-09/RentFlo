@@ -128,6 +128,22 @@ export const recordNoticeBodySchema = z.strictObject({ moveOutDate: dateOnlySche
 
 export type RecordNoticeBody = z.infer<typeof recordNoticeBodySchema>;
 
+// POST /leases/:id/renew takes no body: the renewal copies the lease, and the new draft is
+// then edited with PATCH /leases/:id and PUT /leases/:id/tenants. Any key is a 400, so a
+// client that tries to send a new rent here learns it can't, instead of silently getting
+// the old one. No body at all (undefined) is fine.
+export const renewLeaseBodySchema = z
+  .strictObject(
+    {},
+    {
+      error: (issue) =>
+        issue.code === 'unrecognized_keys'
+          ? 'Renew takes no body. Change the new draft with PATCH /leases/:id or PUT /leases/:id/tenants.'
+          : undefined,
+    },
+  )
+  .optional();
+
 // ?expiringWithinDays=N, 0–365. Parsed strictly from the string rather than with
 // z.coerce.number(), which turns "" into 0 and would make `?expiringWithinDays=` silently
 // mean "today only". .pipe() hands the regex-checked, transformed number to a second schema:

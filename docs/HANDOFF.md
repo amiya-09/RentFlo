@@ -277,7 +277,8 @@ From ARCHITECTURE §6 (read it for the full list):
   - add a pause test for tenant archive vs the first invoice-issue code;
   - when `end` is built, extend the `MOVE_OUT_PASSED` message to point at recording the move-out;
   - the settings PATCH must validate `timezone` as a real IANA zone;
-  - add the DB CHECK pairing NOTICE/ENDED with `moveOutDate` (ARCHITECTURE §6 open item 10).
+  - add the DB CHECK pairing NOTICE/ENDED with `moveOutDate` (ARCHITECTURE §6 open item 10);
+  - renewal activation (ARCHITECTURE §6 open item 13): under the source's lock, refuse unless it is still ACTIVE or NOTICE; re-check that the renewal starts after the source's start; set the source's `moveOutDate` to the day before the renewal starts (replacing a notice date); credit-note and prorate a renewal that starts before today.
 - **Resend must exist before the first deploy.** In production `createMailer` throws at startup, on purpose.
 - **Login lockout:** anyone who knows an email can lock that login for 15 minutes. Planned fix: a stricter per-(email+IP) limit plus a higher per-email limit as the botnet cap.
 - **IPv6 gap:** limits count per address, not per /64, so an IPv6 attacker can rotate addresses. Fix if needed: bucket by /64.

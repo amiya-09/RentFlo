@@ -6,6 +6,7 @@ import {
   getLeaseHandler,
   listLeasesHandler,
   recordNoticeHandler,
+  renewLeaseHandler,
   replaceLeaseTenantsHandler,
   updateLeaseHandler,
   withdrawNoticeHandler,
@@ -25,3 +26,4 @@ leasesRouter.put('/:id/tenants', replaceLeaseTenantsHandler);
 leasesRouter.post('/:id/cancel', cancelLeaseHandler);
 leasesRouter.post('/:id/notice', recordNoticeHandler);
 leasesRouter.post('/:id/withdraw-notice', withdrawNoticeHandler);
+leasesRouter.post('/:id/renew', renewLeaseHandler);

@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { addDays, daysFrom, fromDateOnly, toDateOnly, todayIn } from './dates.js';
+import {
+  addDays,
+  addMonths,
+  daysFrom,
+  fromDateOnly,
+  renewalEnd,
+  toDateOnly,
+  todayIn,
+} from './dates.js';
 
 // Pure date helpers. Instants are passed in, so no fake clock is needed.
 
@@ -46,5 +54,42 @@ describe('addDays, daysFrom and fromDateOnly', () => {
     expect(daysFrom(fromDateOnly('2026-12-10'), fromDateOnly('2026-12-01'))).toBe(-9);
 
     expect(fromDateOnly('2026-07-01').toISOString()).toBe('2026-07-01T00:00:00.000Z');
+  });
+});
+
+describe('addMonths', () => {
+  const plus = (from: string, months: number) => toDateOnly(addMonths(fromDateOnly(from), months));
+
+  it('keeps the day of the month, or clamps to the last day of a shorter month', () => {
+    expect(plus('2026-01-15', 1)).toBe('2026-02-15');
+    expect(plus('2026-01-31', 1)).toBe('2026-02-28');
+    expect(plus('2028-01-31', 1)).toBe('2028-02-29'); // leap year
+    expect(plus('2026-03-31', 1)).toBe('2026-04-30');
+    expect(plus('2026-12-01', 11)).toBe('2027-11-01'); // over the year end
+    expect(plus('2026-11-30', 14)).toBe('2028-01-30');
+    expect(plus('2027-03-31', -1)).toBe('2027-02-28'); // backwards
+    expect(plus('2027-01-15', -13)).toBe('2025-12-15');
+  });
+});
+
+describe('renewalEnd', () => {
+  const end = (start: string, finish: string, newStart: string) =>
+    toDateOnly(
+      renewalEnd(
+        { startDate: fromDateOnly(start), endDate: fromDateOnly(finish) },
+        fromDateOnly(newStart),
+      ),
+    );
+
+  it('keeps a term of whole months in whole months', () => {
+    // 11 months: 333 days in 2026, but the same 11 months from December are 334 days.
+    expect(end('2026-01-01', '2026-11-30', '2026-12-01')).toBe('2027-10-31');
+    expect(end('2026-07-01', '2027-06-30', '2027-07-01')).toBe('2028-06-30'); // 12 months
+    expect(end('2026-03-15', '2026-04-14', '2026-12-20')).toBe('2027-01-19'); // 1 month, mid-month
+  });
+
+  it('keeps the number of days for a term that is not whole months', () => {
+    expect(end('2026-01-01', '2026-11-20', '2026-11-21')).toBe('2027-10-10'); // 324 days, both ends
+    expect(end('2026-06-10', '2026-06-10', '2026-12-01')).toBe('2026-12-01'); // a one-day term
   });
 });

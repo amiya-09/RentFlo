@@ -6,6 +6,7 @@ import {
   createLeaseBodySchema,
   listLeasesQuerySchema,
   recordNoticeBodySchema,
+  renewLeaseBodySchema,
   replaceLeaseTenantsBodySchema,
   updateLeaseBodySchema,
 } from './leases.schemas.js';
@@ -15,6 +16,7 @@ import {
   getLease,
   listLeases,
   recordNotice,
+  renewLease,
   replaceLeaseTenants,
   updateLease,
   withdrawNotice,
@@ -69,4 +71,11 @@ export async function recordNoticeHandler(req: Request, res: Response): Promise<
 export async function withdrawNoticeHandler(req: Request, res: Response): Promise<void> {
   const leaseId = parseIdParam(req.params, 'Lease');
   res.status(200).json(await withdrawNotice(leaseId, getAuth(req), clientIp(req)));
+}
+
+// 201 { lease, warnings }: the new renewal draft. No body (any key is a 400).
+export async function renewLeaseHandler(req: Request, res: Response): Promise<void> {
+  const leaseId = parseIdParam(req.params, 'Lease');
+  renewLeaseBodySchema.parse(req.body);
+  res.status(201).json(await renewLease(leaseId, getAuth(req), clientIp(req)));
 }

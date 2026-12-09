@@ -65,3 +65,30 @@ export function todayIn(timeZone: string, now: Date): Date {
 export function daysFrom(from: Date, to: Date): number {
   return Math.round((to.getTime() - from.getTime()) / DAY_MS);
 }
+
+// `day` plus `months` calendar months, on the same day of the month, or on the month's last
+// day when that month is shorter (31 Jan + 1 month = 28 Feb, or 29 Feb in a leap year).
+// Built with Date.UTC from the UTC parts, so the machine's time zone never enters.
+export function addMonths(day: Date, months: number): Date {
+  const total = day.getUTCFullYear() * 12 + day.getUTCMonth() + months;
+  const year = Math.floor(total / 12);
+  const month = total - year * 12; // 0–11
+  const lastDayOfMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate(); // day 0 = last of the previous month
+  return new Date(Date.UTC(year, month, Math.min(day.getUTCDate(), lastDayOfMonth)));
+}
+
+// The end date of a renewal starting on `newStart` with the same term as `source`. A term
+// of whole months (1 Jan–30 Nov is 11 months) stays whole months (1 Dec–31 Oct), because
+// months differ in length and a plain day count would end a day early or late. Any other
+// term keeps its number of days.
+export function renewalEnd(source: { startDate: Date; endDate: Date }, newStart: Date): Date {
+  const dayAfterEnd = addDays(source.endDate, 1);
+  const months =
+    (dayAfterEnd.getUTCFullYear() - source.startDate.getUTCFullYear()) * 12 +
+    dayAfterEnd.getUTCMonth() -
+    source.startDate.getUTCMonth();
+  if (months > 0 && addMonths(source.startDate, months).getTime() === dayAfterEnd.getTime()) {
+    return addDays(addMonths(newStart, months), -1);
+  }
+  return addDays(newStart, daysFrom(source.startDate, source.endDate));
+}

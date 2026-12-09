@@ -8,11 +8,12 @@ import {
   type ErrorDetail,
 } from '../../lib/AppError.js';
 import { recordAudit } from '../../lib/audit.js';
-import { addDays, daysFrom, toDateOnly } from '../../lib/dates.js';
+import { addDays, daysFrom, renewalEnd, toDateOnly } from '../../lib/dates.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { liveLeaseWhere } from '../../lib/occupancy.js';
 import { pageWhere, toPage, type Page } from '../../lib/pagination.js';
 import { prisma } from '../../lib/prisma.js';
+import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
 import { ownerToday } from '../../lib/today.js';
 import { lockTenantsForShare, type RosterTenant } from '../../lib/tenantLocks.js';
 import type { Warning } from '../../lib/warnings.js';
@@ -29,7 +30,8 @@ import type {
 
 // Leases, Phase 3 (ARCHITECTURE §3.1, §5 "Lease drafts"). Owner-only (router guard).
 // Piece 13: create a DRAFT with its roster, list and read. Piece 14: edit, re-roster and
-// cancel a DRAFT. Piece 15: record and withdraw notice, and the expiring filter. Activate and end come in Phase 4, with invoice issuance.
+// cancel a DRAFT. Piece 15: record and withdraw notice, and the expiring filter. Piece 16:
+// renewal drafts. Activate and end come in Phase 4, with invoice issuance.
 
 // ── Views ──
 
@@ -124,10 +126,11 @@ export interface LeaseDetail extends Omit<LeaseView, 'tenants'> {
 // buttons without copying the state machine (ARCHITECTURE §3.1). Derived from the status
 // only: it says "cancel is possible in this status", not "activate will succeed" (a
 // conditional refusal still comes back as an error). Each piece adds its action as the
-// endpoint is built (renew in 16, activate and end in Phase 4). Status only: a NOTICE lease
-// past its move-out date still lists WITHDRAW_NOTICE, and the click gets MOVE_OUT_PASSED.
+// endpoint is built (activate and end in Phase 4). Status only: a NOTICE lease past its
+// move-out date still lists WITHDRAW_NOTICE (the click gets MOVE_OUT_PASSED), and a lease
+// that already has a renewal draft still lists RENEW (the UI shows `renewedBy` instead).
 export type LeaseAction =
-  'UPDATE' | 'REPLACE_TENANTS' | 'CANCEL' | 'RECORD_NOTICE' | 'WITHDRAW_NOTICE';
+  'UPDATE' | 'REPLACE_TENANTS' | 'CANCEL' | 'RECORD_NOTICE' | 'WITHDRAW_NOTICE' | 'RENEW';
 
 // readonly T[]: an array that can't be changed (no push, no index assignment). This table
 // is shared by every response, so code that edited one list in place would change it for
@@ -135,8 +138,8 @@ export type LeaseAction =
 // status that isn't listed here fails to compile.
 const ALLOWED_ACTIONS: Record<LeaseStatus, readonly LeaseAction[]> = {
   DRAFT: ['UPDATE', 'REPLACE_TENANTS', 'CANCEL'],
-  ACTIVE: ['RECORD_NOTICE'],
-  NOTICE: ['WITHDRAW_NOTICE'],
+  ACTIVE: ['RECORD_NOTICE', 'RENEW'],
+  NOTICE: ['WITHDRAW_NOTICE', 'RENEW'],
   ENDED: [],
   CANCELLED: [],
 };
@@ -270,13 +273,20 @@ async function lockRoster(tx: Prisma.TransactionClient, roster: RosterEntry[]): 
 }
 
 // Advice, not a refusal: several drafts may exist for a flat (the next tenant's, a
-// renewal), and activation is what checks for a live lease (Phase 4).
+// renewal), and activation is what checks for a live lease (Phase 4). A renewal draft's
+// own source doesn't count: activating the renewal is what ends it, so "can be activated
+// only after it ends" would be wrong. Any other live lease still warns.
 async function flatOccupiedWarning(
   tx: Prisma.TransactionClient,
   flat: { id: string; number: string },
+  previousLeaseId: string | null,
 ): Promise<Warning[]> {
   const live = await tx.lease.findFirst({
-    where: { flatId: flat.id, ...liveLeaseWhere },
+    where: {
+      flatId: flat.id,
+      ...liveLeaseWhere,
+      ...(previousLeaseId === null ? {} : { id: { not: previousLeaseId } }),
+    },
     select: { status: true },
   });
   if (live === null) {
@@ -326,7 +336,7 @@ export async function createLease(
       select: { id: true },
     });
 
-    const found = await flatOccupiedWarning(tx, { id: body.flatId, number: flat.number });
+    const found = await flatOccupiedWarning(tx, { id: body.flatId, number: flat.number }, null);
 
     await recordAudit(tx, {
       actorType: claims.role,
@@ -412,6 +422,29 @@ function checkDatesAgainstStored(
   }
 }
 
+// A renewal must start after the lease it renews started: activating it (Phase 4) ends that
+// lease on the day before the renewal starts, and Lease_dates needs that day to be on or
+// after the old lease's start. The old lease is never a DRAFT, so its dates are frozen and
+// need no lock.
+async function checkRenewalStart(
+  tx: Prisma.TransactionClient,
+  startDate: Date,
+  previousLeaseId: string,
+): Promise<void> {
+  const previous = await tx.lease.findUniqueOrThrow({
+    where: { id: previousLeaseId },
+    select: { startDate: true },
+  });
+  if (startDate <= previous.startDate) {
+    throw validationFailed([
+      {
+        path: ['startDate'],
+        message: `A renewal must start after the start date of the lease it renews (${toDateOnly(previous.startDate)})`,
+      },
+    ]);
+  }
+}
+
 // PATCH /leases/:id. Only the Lease row changes, so only the Lease lock is taken (§1): one
 // lock can't be part of a deadlock, and a tenant archive that holds this lease FOR SHARE
 // just makes us wait (its guard sees the DRAFT and refuses).
@@ -437,10 +470,14 @@ export async function updateLease(
         depositPaise: true,
         noticePeriodDays: true,
         terms: true,
+        previousLeaseId: true,
         flat: { select: { id: true, number: true } },
       },
     });
     checkDatesAgainstStored(body, stored);
+    if (body.startDate !== undefined && stored.previousLeaseId !== null) {
+      await checkRenewalStart(tx, body.startDate, stored.previousLeaseId);
+    }
 
     // Only the fields whose value really changes go in the audit row. Sending the stored
     // values back is a no-op: no write (updatedAt stays) and no audit row.
@@ -469,7 +506,7 @@ export async function updateLease(
         ip,
       });
     }
-    return flatOccupiedWarning(tx, stored.flat);
+    return flatOccupiedWarning(tx, stored.flat, stored.previousLeaseId);
   });
   return { lease: await getLease(leaseId), warnings };
 }
@@ -517,7 +554,11 @@ export async function replaceLeaseTenants(
   // problem with a name in the body. The status is checked again under the Lease lock.
   const found = await prisma.lease.findUnique({
     where: { id: leaseId },
-    select: { status: true, flat: { select: { id: true, number: true } } },
+    select: {
+      status: true,
+      previousLeaseId: true,
+      flat: { select: { id: true, number: true } },
+    },
   });
   if (!found) {
     throw notFound('Lease');
@@ -572,7 +613,7 @@ export async function replaceLeaseTenants(
         ip,
       });
     }
-    return flatOccupiedWarning(tx, found.flat);
+    return flatOccupiedWarning(tx, found.flat, found.previousLeaseId);
   });
   return { lease: await getLease(leaseId), warnings };
 }
@@ -771,6 +812,166 @@ async function expiringWhere(days: number | undefined): Promise<Prisma.LeaseWher
       { status: 'NOTICE', moveOutDate: window },
     ],
   };
+}
+
+// ── Renew ──
+
+// Only a live lease can be renewed. A DRAFT is edited instead; an ENDED one has its deposit
+// settled or settling, so a returning tenant gets a new lease (POST /leases).
+function assertRenewable(status: LeaseStatus): void {
+  if (status === 'ACTIVE' || status === 'NOTICE') {
+    return;
+  }
+  throw new AppError(
+    409,
+    `This lease is ${status}. Only an ACTIVE lease or one under notice can be renewed.`,
+    'INVALID_STATUS',
+  );
+}
+
+// The database's backstop (Lease_one_renewal_per_lease): reached only if two renewals got
+// past the check under the Lease lock, which the lock prevents. Same code as that check,
+// so the UI has one branch; its own message, so tests can tell which layer refused.
+function isRenewalTaken(err: unknown): boolean {
+  return uniqueViolationIndex(err) === 'Lease_one_renewal_per_lease';
+}
+
+// POST /leases/:id/renew. A new DRAFT on the same flat that copies the lease's terms and
+// roster, with previousLeaseId pointing at it. Its terms and roster are then edited like any
+// draft (PATCH, PUT). Activating it, which ends this lease and moves the deposit and credit
+// across, is Phase 4. The source lease itself doesn't change.
+//
+// It adds tenants to a lease, so it follows §1 rules 1 and 2: Flat FOR SHARE → the roster's
+// Tenants FOR SHARE in id order → the source Lease FOR UPDATE. A tenant archive holds a
+// Tenant and then wants that tenant's Leases, so taking the Lease before the Tenants would
+// deadlock with it. The Lease is FOR UPDATE although renew doesn't change it: two renews of
+// one lease queue on it, and the second then sees the first's draft.
+export async function renewLease(
+  leaseId: string,
+  claims: AccessTokenClaims,
+  ip: string,
+): Promise<{ lease: LeaseDetail; warnings: Warning[] }> {
+  // Unlocked read: 404, the flat and the roster to lock, and an early status check (a
+  // refusal needs no locks). Safe to trust once the status is checked again under the
+  // Lease lock: the flat and roster of an ACTIVE or NOTICE lease are frozen, and the only
+  // way out of those statuses is ENDED, which is final.
+  const found = await prisma.lease.findUnique({
+    where: { id: leaseId },
+    select: {
+      status: true,
+      flat: { select: { id: true, number: true } },
+      tenants: { select: { tenantId: true, role: true } },
+    },
+  });
+  if (!found) {
+    throw notFound('Lease');
+  }
+  assertRenewable(found.status);
+  // The copied roster isn't in the request, so a problem with it is reported without a
+  // field path ([]). It can't happen today: a live lease blocks its tenants' archive.
+  const roster = found.tenants.map(({ tenantId, role }): RosterEntry => ({
+    tenantId,
+    role,
+    path: [],
+  }));
+
+  let result: { renewalId: string; warnings: Warning[] };
+  try {
+    result = await prisma.$transaction(async (tx) => {
+      // The flat lock isn't needed for correctness today (a live lease already blocks a
+      // flat archive); it keeps the one lock order of §1 rule 2.
+      await lockFlatForShare(tx, found.flat.id);
+      await lockRoster(tx, roster);
+      const locked = await lockLeaseForUpdate(tx, leaseId);
+      if (!locked) {
+        throw notFound('Lease');
+      }
+      assertRenewable(locked.status);
+
+      const existing = await tx.lease.findFirst({
+        where: { previousLeaseId: leaseId, status: { not: 'CANCELLED' } },
+        select: { id: true },
+      });
+      if (existing) {
+        throw new AppError(
+          409,
+          'This lease already has a renewal draft. Edit that draft, or cancel it to start a new one.',
+          'ALREADY_RENEWED',
+        );
+      }
+
+      // Read under the lock: notice and withdraw can change moveOutDate.
+      const source = await tx.lease.findUniqueOrThrow({
+        where: { id: leaseId },
+        select: {
+          startDate: true,
+          endDate: true,
+          moveOutDate: true,
+          monthlyRentPaise: true,
+          depositPaise: true,
+          noticePeriodDays: true,
+          terms: true,
+        },
+      });
+      // The renewal starts the day after this lease's last day: the move-out date under
+      // notice, else the end of the term (even if that's past, for a holdover; the Owner can
+      // change it). Activation ends this lease the day before the renewal starts, so there's
+      // no gap and no overlap.
+      const lastDay =
+        locked.status === 'NOTICE' ? (source.moveOutDate ?? source.endDate) : source.endDate;
+      const startDate = addDays(lastDay, 1);
+      const endDate = renewalEnd(source, startDate);
+
+      const renewal = await tx.lease.create({
+        data: {
+          flatId: found.flat.id,
+          status: 'DRAFT',
+          startDate,
+          endDate,
+          monthlyRentPaise: source.monthlyRentPaise,
+          depositPaise: source.depositPaise,
+          noticePeriodDays: source.noticePeriodDays,
+          terms: source.terms,
+          previousLeaseId: leaseId,
+          tenants: { create: roster.map(({ tenantId, role }) => ({ tenantId, role })) },
+        },
+        select: { id: true },
+      });
+
+      await recordAudit(tx, {
+        actorType: claims.role,
+        actorUserId: claims.userId,
+        action: 'LEASE_CREATED',
+        entityType: 'LEASE',
+        entityId: renewal.id,
+        after: {
+          flatId: found.flat.id,
+          status: 'DRAFT',
+          startDate: toDateOnly(startDate),
+          endDate: toDateOnly(endDate),
+          monthlyRentPaise: source.monthlyRentPaise,
+          depositPaise: source.depositPaise,
+          noticePeriodDays: source.noticePeriodDays,
+          terms: source.terms,
+          tenants: auditRoster(roster),
+          previousLeaseId: leaseId,
+        },
+        ip,
+      });
+      const warnings = await flatOccupiedWarning(tx, found.flat, leaseId);
+      return { renewalId: renewal.id, warnings };
+    });
+  } catch (err) {
+    if (isRenewalTaken(err)) {
+      throw new AppError(
+        409,
+        'This lease was renewed a moment ago. Reload it to see the renewal.',
+        'ALREADY_RENEWED',
+      );
+    }
+    throw err;
+  }
+  return { lease: await getLease(result.renewalId), warnings: result.warnings };
 }
 
 // ── Read ──
