@@ -61,6 +61,23 @@ export function todayIn(timeZone: string, now: Date): Date {
   return fromDateOnly(`${part('year')}-${part('month')}-${part('day')}`);
 }
 
+// Whether `name` is a time zone todayIn can use: Intl accepts it (an unknown name makes the
+// DateTimeFormat constructor throw a RangeError, which would be a 500 wherever "today" is
+// read). Intl.supportedValuesOf('timeZone') isn't used: it lists canonical names only, and
+// leaves out Asia/Kolkata (the column default) and UTC. Offsets such as +05:30 are refused
+// although Intl accepts them: a fixed offset is not a place and ignores daylight saving.
+export function isTimeZoneName(name: string): boolean {
+  if (name.startsWith('+') || name.startsWith('-')) {
+    return false;
+  }
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: name });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // Whole days from `from` to `to` (both UTC midnights); negative if `to` is earlier.
 export function daysFrom(from: Date, to: Date): number {
   return Math.round((to.getTime() - from.getTime()) / DAY_MS);

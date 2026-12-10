@@ -9,6 +9,7 @@ import { flatsRouter } from './modules/property/flats.routes.js';
 import { leasesRouter } from './modules/leases/leases.routes.js';
 import { meRouter } from './modules/me/me.routes.js';
 import { floorsRouter } from './modules/property/floors.routes.js';
+import { settingsRouter } from './modules/settings/settings.routes.js';
 import { tenantsRouter } from './modules/tenants/tenants.routes.js';
 
 export const app = express();
@@ -32,6 +33,7 @@ apiV1.use('/buildings', buildingsRouter);
 apiV1.use('/floors', floorsRouter);
 apiV1.use('/flats', flatsRouter);
 apiV1.use('/leases', leasesRouter);
+apiV1.use('/settings', settingsRouter);
 apiV1.use('/me', meRouter); // the tenant portal
 app.use('/api/v1', apiV1);
 
