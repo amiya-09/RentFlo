@@ -85,7 +85,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
 1. **Invoice generation and due date.** Rent invoices are generated on the **1st**, for the current month, and are **due on the 5th**. Both days live in `AppSettings` (allowed range 1–28, due ≥ generation day).
    - At activation, the current month's rent is billed (prorated) if the lease starts this month or started earlier; a lease starting in a later month is billed by the monthly job when that month starts. Earlier months of a backdated lease are generated from the lease page.
    - Off-cycle invoices (activation, deposit, manual) are due `dueDay − generationDay` days (default 4) after issue.
-   - The billing job runs daily and catches up if a run was missed.
+   - The billing job runs hourly and catches up if a run was missed, within the month; earlier months are generated from the lease page.
 2. **Proration.** `amount = round(monthlyRentPaise × daysBilled ÷ daysInMonth)`, using the actual days in that month. Rounding is half up: a half paisa rounds up.
    - Days are inclusive: both the move-in and the move-out day are billed.
    - A full month is exactly the rent.

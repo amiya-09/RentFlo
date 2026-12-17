@@ -1,7 +1,7 @@
 import { Redis } from 'ioredis';
-import { env } from '../config/env.js';
+import { coreEnv } from '../config/coreEnv.js';
 
-export const redis = new Redis(env.REDIS_URL, {
+export const redis = new Redis(coreEnv.REDIS_URL, {
   // Fail a command quickly when Redis is down instead of queueing it forever.
   maxRetriesPerRequest: 1,
 });

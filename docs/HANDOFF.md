@@ -54,6 +54,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 - Remote: **https://github.com/amiya-09/RentFlo.git**, branch `main`.
 - Local path `~/Developer/RentFlo`. Never put the repo in iCloud Drive or a synced folder (iCloud eviction once hung npm, tsc and node).
 - Docker Desktop must be running for `npm test` (Postgres on host port 5433, Redis).
+- **Two processes since piece 23:** `npm run dev` (the API) and **`npm run worker`** (the BullMQ billing worker, `src/worker.ts`), each in its own terminal from `backend/`. The worker needs only `NODE_ENV`, `DATABASE_URL` and `REDIS_URL` (`src/config/coreEnv.ts`); the rest of `.env` is API-only. It registers one hourly schedule (:30 IST) in Redis and bills the current month once the Owner's generation day has come (ARCHITECTURE §4.5).
 
 ## 3. Status
 
@@ -383,6 +384,10 @@ Details and reasons are in ARCHITECTURE §1 (lock order, "today", warnings, erro
 - `Exclude<T, U>`, the opposite of `Extract`: `Record<Exclude<InviteSkipReason, 'ALREADY_INVITED'>, string>` (`SKIP_MESSAGES` in `tenants.service.ts`, piece 22a)
 - Destructured options with defaults in the parameter list: `{ path, action = '…' }: ArchivedCheckOptions = {}` (`assertNoArchivedMember`, piece 22)
 - `vi.mock` overriding a constant export with `importOriginal` (`ARCHIVE_BLOCKING_LEASE_STATUSES` in `leases.activate.layer2.routes.test.ts`, piece 22)
+- Indexed access on a union's discriminant: `EnsureRentResult['outcome']` is `'CREATED' | 'EXISTS' | 'NOT_BILLABLE'`, used as the key of a `Record`, so a new outcome won't compile until it's counted (`monthlyBilling.ts`, piece 23)
+- Top-level `await` in an ES module (`"module": "NodeNext"`): `src/worker.ts` awaits the scheduler upsert before starting the worker (piece 23)
+- A generic function with a constraint: `loadEnv<S extends z.ZodType>(schema: S): z.infer<S>` returns the type of whichever schema it's given (`src/config/coreEnv.ts`, piece 23)
+- A third-party generic class: `Worker<undefined, BillingRun>` (job data, job result), so the processor's return type is checked (`src/worker.ts`, piece 23)
 
 ## 8. Open items and known risks
 
@@ -399,6 +404,7 @@ Sources: ARCHITECTURE §3.1 (the lease table) and §6 open items 7–13. Each is
   - side effects: Deposit (PENDING) + DEPOSIT invoice; the current month's RENT (D1); invites after the commit; audit `LEASE_ACTIVATED`;
   - `endDate` already past → refused, 409 `TERM_ENDED` (§6 item 7);
   - **moved:** the agreement PDF goes to Phase 8 (piece 29 was dropped).
+- **Monthly billing job: done in piece 23** (ARCHITECTURE §4.5): BullMQ worker, hourly at :30 IST, current month only, one transaction per lease. Missed whole months show as `previousMonthUnbilled` in the log; the dashboard item is ARCHITECTURE §6 item 15. Piece 24 adds `applyLeaseCredit` to invoice issue, which the job then gets for free.
 - **Piece 26 obligation from piece 22:** the `FLAT_OCCUPIED` message on activate should point at ending the live lease once `end` exists (ARCHITECTURE §6 item 14).
 - **First money code path:** lock the Lease `FOR UPDATE` first (section 5 rule 4), and add **a pause test against tenant archive** for it. **Done in piece 20.**
 - **End (move-out), ACTIVE/NOTICE → ENDED:**

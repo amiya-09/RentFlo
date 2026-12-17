@@ -1,13 +1,13 @@
-import 'dotenv/config';
 import { z } from 'zod';
+import { coreEnvSchema, loadEnv } from './coreEnv.js';
 
-const envSchema = z
-  .object({
-    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+// The API's variables: the core ones every process needs (coreEnv.ts: NODE_ENV,
+// DATABASE_URL, REDIS_URL) plus the web server's own. `.extend` adds keys to an object
+// schema; the refine below then checks across them.
+const envSchema = coreEnvSchema
+  .extend({
     // Env vars are always strings, so coerce turns "4000" into the number 4000.
     PORT: z.coerce.number().int().positive().default(4000),
-    DATABASE_URL: z.string().min(1),
-    REDIS_URL: z.string().min(1),
     // "http://a.com,http://b.com" -> ["http://a.com", "http://b.com"]
     CORS_ORIGIN: z
       .string()
@@ -41,14 +41,4 @@ const envSchema = z
 // The type of the validated config, derived from the schema so the two never drift.
 export type Env = z.infer<typeof envSchema>;
 
-function loadEnv(): Env {
-  const result = envSchema.safeParse(process.env);
-  if (!result.success) {
-    console.error('Invalid environment variables:');
-    console.error(z.prettifyError(result.error));
-    process.exit(1);
-  }
-  return result.data;
-}
-
-export const env = loadEnv();
+export const env = loadEnv(envSchema);
