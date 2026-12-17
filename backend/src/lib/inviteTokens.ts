@@ -26,6 +26,12 @@ export async function issueInvite(
   return { rawToken, expiresAt };
 }
 
+// "This user's invites that could still be used": not used, not expired. One definition,
+// so the check below and the expiry can't disagree about what "live" means.
+function liveInvitesOf(userId: string, now: Date): Prisma.AuthTokenWhereInput {
+  return { userId, type: 'INVITE', usedAt: null, expiresAt: { gt: now } };
+}
+
 // Ends every invite of this user that could still be used, by setting its expiry to now.
 // Expired, not deleted: the rows stay as history. Used and already-expired tokens are
 // left as they are. Returns how many were expired.
@@ -35,10 +41,20 @@ export async function expireLiveInvites(
   now: Date,
 ): Promise<number> {
   const { count } = await tx.authToken.updateMany({
-    where: { userId, type: 'INVITE', usedAt: null, expiresAt: { gt: now } },
+    where: liveInvitesOf(userId, now),
     data: { expiresAt: now },
   });
   return count;
+}
+
+// Whether this user holds an invite that still works. Activation uses it to leave a live
+// invite alone rather than replace a link the tenant may be about to open.
+export async function hasLiveInvite(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  now: Date,
+): Promise<boolean> {
+  return (await tx.authToken.count({ where: liveInvitesOf(userId, now) })) > 0;
 }
 
 // Read-only check that a token is a live invite, and whose. Used before any expensive work

@@ -1,12 +1,10 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import type { LeaseStatus, LeaseTenantRole } from '../../../generated/prisma/enums.js';
-import { env } from '../../config/env.js';
 import { AppError, notFound, RateLimitedError } from '../../lib/AppError.js';
 import { tenantArchivedError } from '../../lib/archivalErrors.js';
 import { recordAudit } from '../../lib/audit.js';
-import { expireLiveInvites, issueInvite, type IssuedInvite } from '../../lib/inviteTokens.js';
+import { issueInvite, type IssuedInvite } from '../../lib/inviteTokens.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
-import { mailer } from '../../lib/mailer.js';
 import { liveLeaseWhere } from '../../lib/occupancy.js';
 import { pageWhere, toPage, type Page } from '../../lib/pagination.js';
 import { prisma } from '../../lib/prisma.js';
@@ -20,6 +18,7 @@ import {
   toLeaseView,
   type LeaseView,
 } from '../leases/leases.views.js';
+import { deliverInvite, inviteTenant, type InviteSkipReason } from './tenantInvites.js';
 import type { CreateTenantBody, ListTenantsQuery, UpdateTenantBody } from './tenants.schemas.js';
 
 // Tenants and their invites (ARCHITECTURE.md §5 "Tenants and invites").
@@ -145,40 +144,18 @@ function toTenantDetail(row: TenantRow, now: Date): TenantDetail {
   };
 }
 
-// The token goes in the fragment (#...), which browsers never send to any server: it stays
-// out of access logs and Referer headers, and link scanners that prefetch GET URLs can't
-// use it up. The accept page (piece 7) reads it from location.hash and POSTs it.
-export function inviteLink(rawToken: string): string {
-  const url = new URL('/accept-invite', env.APP_URL);
-  url.hash = `token=${rawToken}`;
-  return url.toString();
-}
-
-// Called only after the transaction has committed, so no email ever goes out for a tenant
-// or token that was rolled back. Returns whether the email went out. On failure it logs
-// without the link, even if the provider's error message repeats it.
-async function deliverInvite(tenant: TenantView, invite: IssuedInvite): Promise<boolean> {
-  try {
-    await mailer.sendInvite({
-      to: tenant.email,
-      name: tenant.name,
-      link: inviteLink(invite.rawToken),
-      expiresAt: invite.expiresAt,
-    });
-    return true;
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error('Invite email failed', {
-      tenantId: tenant.id,
-      error: message.replaceAll(invite.rawToken, '[redacted]'),
-    });
-    return false;
-  }
-}
-
 function inviteNotAllowed(reason: string): AppError {
   return new AppError(409, reason, 'INVITE_NOT_ALLOWED');
 }
+
+// Why a re-send was refused, per skip reason. Exclude<…> removes ALREADY_INVITED from the
+// union: a re-send never asks to keep a live invite, so it can't be skipped for that, and
+// the Record then needs exactly the other three messages.
+const SKIP_MESSAGES: Record<Exclude<InviteSkipReason, 'ALREADY_INVITED'>, string> = {
+  ARCHIVED: 'This tenant is archived. Unarchive them before sending an invite.',
+  LOGIN_DISABLED: 'Login is disabled for this tenant. Enable it before sending an invite.',
+  HAS_PASSWORD: 'This tenant has already accepted an invite and set a password.',
+};
 
 // The list hides archived tenants, so "already exists" alone would leave the Owner
 // wondering where. A read after the failed insert (outside the rolled-back transaction):
@@ -279,62 +256,33 @@ export async function resendInvite(
     throw new RateLimitedError(limit.retryAfterSeconds);
   }
 
-  const { tenant, invite } = await prisma.$transaction(async (tx) => {
-    // Lock this tenant's row until commit. A second re-send (or, later, an archive or a
-    // disable) for the same tenant waits here, then sees this one's result, so exactly one
-    // invite is live afterwards. Convention: tenant state changes lock the Tenant row first.
-    if (!(await lockTenantById(tx, tenantId))) {
-      throw notFound('Tenant');
-    }
-    const row = await tx.tenant.findUniqueOrThrow({
-      where: { id: tenantId },
-      include: tenantInclude,
-    });
-    if (row.archivedAt) {
-      throw inviteNotAllowed('This tenant is archived. Unarchive them before sending an invite.');
-    }
-    if (!row.user.loginEnabled) {
-      throw inviteNotAllowed(
-        'Login is disabled for this tenant. Enable it before sending an invite.',
+  const result = await inviteTenant(tenantId, actor, ip, { keepLiveInvite: false });
+  // switch on the union's tag: in each case TypeScript narrows `result` to that member, so
+  // `result.reason` exists only under SKIPPED. The `never` line fails to compile if a new
+  // outcome is added and not handled here.
+  switch (result.outcome) {
+    case 'SENT':
+      return { expiresAt: result.expiresAt, emailSent: true };
+    case 'EMAIL_FAILED':
+      // Sending is the whole point of this request, so a failure is an error (502). The new
+      // token exists, and retrying simply replaces it.
+      throw new AppError(
+        502,
+        'The invite was saved but the email could not be sent. Please try again.',
+        'EMAIL_SEND_FAILED',
       );
+    case 'SKIPPED':
+      // Narrowing: after this check `result.reason` can no longer be ALREADY_INVITED, so it
+      // fits SKIP_MESSAGES' keys. (Unreachable: we passed keepLiveInvite: false.)
+      if (result.reason === 'ALREADY_INVITED') {
+        throw new Error('A re-send never keeps a live invite');
+      }
+      throw inviteNotAllowed(SKIP_MESSAGES[result.reason]);
+    default: {
+      const unhandled: never = result;
+      throw new Error(`Unhandled invite outcome: ${JSON.stringify(unhandled)}`);
     }
-    if (row.user.passwordHash !== null) {
-      throw inviteNotAllowed('This tenant has already accepted an invite and set a password.');
-    }
-
-    // Read the clock after taking the lock, so a re-send that waited sees the earlier
-    // token as live and expires it.
-    const now = new Date();
-    // Expire, don't delete: the rows stay as history. Only live tokens are touched;
-    // used and already-expired ones are left as they are.
-    const replacedInvites = await expireLiveInvites(tx, row.userId, now);
-    const issued = await issueInvite(tx, row.userId, now);
-    await recordAudit(tx, {
-      actorType: actor.role,
-      actorUserId: actor.userId,
-      action: 'TENANT_INVITED',
-      entityType: 'TENANT',
-      entityId: row.id,
-      after: {
-        email: row.user.email,
-        expiresAt: issued.expiresAt.toISOString(),
-        replacedInvites,
-      },
-      ip,
-    });
-    return { tenant: toTenantView(row, now), invite: issued }; // for the email: name, address
-  });
-
-  // Sending is the whole point of this request, so a failure is an error (502). The new
-  // token exists, and retrying simply replaces it.
-  if (!(await deliverInvite(tenant, invite))) {
-    throw new AppError(
-      502,
-      'The invite was saved but the email could not be sent. Please try again.',
-      'EMAIL_SEND_FAILED',
-    );
   }
-  return { expiresAt: invite.expiresAt, emailSent: true };
 }
 
 // ── The register: list, search, detail, edit ──

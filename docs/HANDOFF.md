@@ -376,6 +376,12 @@ Details and reasons are in ARCHITECTURE §1 (lock order, "today", warnings, erro
 - Indexed access on a tuple type, `(typeof TENANT_VISIBLE_LEASE_STATUSES)[number]`: the union `'ACTIVE' | 'NOTICE' | 'ENDED'` derived from the array, so the list and the type can't drift (`TenantVisibleLeaseStatus` in `src/lib/occupancy.ts`)
 - `req.tenantId` declared through the existing `express.d.ts` declaration merging, set by `requireActiveTenant` and narrowed to `string` by `getTenantId` (the same pattern as `req.auth` / `getAuth`). The user-defined type guard pattern is reused in `isTenantVisible` (`status is TenantVisibleLeaseStatus`, `myLeases.service.ts`)
 
+**Phase 4 (pieces 18–):**
+- `noUncheckedIndexedAccess`: indexing an array gives `T | undefined` (`monthName` in `src/lib/dates.ts`)
+- `Pick<Lease, …>` and `Parameters<typeof fn>` as safety tools (`RentInput` leaves `endDate` out, `invoices.rent.ts`)
+- The `never` exhaustive check in a `switch` over a discriminated union (`resendInvite`, `ensureRentInvoice` callers)
+- `Exclude<T, U>`, the opposite of `Extract`: `Record<Exclude<InviteSkipReason, 'ALREADY_INVITED'>, string>` (`SKIP_MESSAGES` in `tenants.service.ts`, piece 22a)
+
 ## 8. Open items and known risks
 
 From ARCHITECTURE §6 (read it for the full list).
