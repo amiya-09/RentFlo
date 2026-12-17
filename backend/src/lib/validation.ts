@@ -42,9 +42,16 @@ export function parseIdParam(params: unknown, what: string): string {
 // - z.coerce.boolean() runs Boolean("false"), which is true (any non-empty string is).
 // - z.stringbool()'s defaults also accept yes/no, on/off, y/n and enabled/disabled in any
 //   case; a narrow list keeps the API contract small and documented.
-export const queryFlagSchema = z
-  .stringbool({ truthy: ['true', '1'], falsy: ['false', '0'], case: 'sensitive' })
-  .default(false);
+// This one has no default: a filter where "absent" means "don't filter" (`?overdue` left out
+// lists overdue and not overdue alike) adds .optional().
+export const queryFlagValueSchema = z.stringbool({
+  truthy: ['true', '1'],
+  falsy: ['false', '0'],
+  case: 'sensitive',
+});
+
+// The usual form: absent means false (`?archived` left out lists live records).
+export const queryFlagSchema = queryFlagValueSchema.default(false);
 
 // Money (ARCHITECTURE §1): integer paise, sent as a JSON number. The frontend converts
 // rupees. z.number() doesn't coerce, so "150000" (a string) is a 400, and .int() rejects

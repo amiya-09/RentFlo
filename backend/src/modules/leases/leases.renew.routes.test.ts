@@ -164,7 +164,7 @@ describe('POST /leases/:id/renew', () => {
     expect(source).toMatchObject({
       status: 'ACTIVE',
       renewedBy: { id: renewal.id, status: 'DRAFT' },
-      allowedActions: ['RECORD_NOTICE', 'RENEW'],
+      allowedActions: ['RECORD_NOTICE', 'RENEW', 'RAISE_CHARGE'],
     });
   });
 

@@ -1,0 +1,115 @@
+import type { Prisma } from '../../../generated/prisma/client.js';
+import type { AuditEntry } from '../../lib/audit.js';
+import { recordAudit } from '../../lib/audit.js';
+import type { BillingSettings } from '../../lib/billingSettings.js';
+import { allocateNumber } from '../../lib/counter.js';
+import { toDateOnly } from '../../lib/dates.js';
+import {
+  checkLines,
+  computeInvoiceStatus,
+  invoiceDueDate,
+  type NewInvoiceLine,
+} from './invoices.rules.js';
+
+// The one way an invoice comes into existence (ARCHITECTURE §3.2): the Owner's CHARGE
+// (piece 20), RENT (21), activation's DEPOSIT and first RENT (22), the monthly job (23) and
+// renewal top-ups (28) all call this. Piece 24 adds applyLeaseCredit at the end.
+//
+// PRECONDITION: the caller holds the Lease FOR UPDATE (ARCHITECTURE §1, money rows) and has
+// read the billing settings and "today" after its locks. The rule-4 race tests check the
+// CHARGE path does.
+
+// Who issued it, for the audit row: the Owner, or SYSTEM for the job (piece 23).
+export type Actor = Pick<AuditEntry, 'actorType' | 'actorUserId' | 'ip'>;
+
+// RENT only: the days billed and the proration inputs, stored so the maths can be re-checked.
+export interface RentPeriod {
+  start: Date;
+  end: Date;
+  daysBilled: number;
+  daysInMonth: number;
+}
+
+interface IssueCommon {
+  leaseId: string;
+  lines: NewInvoiceLine[];
+  issueDate: Date; // the Owner's today
+  settings: BillingSettings;
+  actor: Actor;
+}
+
+// A discriminated union on `type`: a RENT invoice must come with its period, and no other
+// type can have one (`period?: never` means the key may only be absent). So "a deposit with
+// a billing period" or "rent without one" fails to compile instead of reaching the database.
+export type IssueInvoiceInput =
+  | (IssueCommon & { type: 'RENT'; period: RentPeriod })
+  | (IssueCommon & { type: 'DEPOSIT' | 'CHARGE'; period?: never });
+
+export async function issueInvoice(
+  tx: Prisma.TransactionClient,
+  input: IssueInvoiceInput,
+): Promise<{ id: string; number: string }> {
+  const totalPaise = checkLines(input.type, input.lines);
+  const dueDate = invoiceDueDate(input.type, input.issueDate, input.settings, input.period?.start);
+  const status = computeInvoiceStatus(totalPaise, 0, null); // ISSUED
+  // The year of the Owner's issue date: issueDate is UTC midnight of their calendar day, so
+  // its UTC year is that day's year (1 Jan 00:30 in India is numbered in the new year).
+  // The LAST lock (counter.ts): everything after it touches only this invoice's own rows.
+  const number = await allocateNumber(tx, 'INVOICE', input.issueDate.getUTCFullYear());
+
+  const period = input.period ?? null;
+  const invoice = await tx.invoice.create({
+    data: {
+      number,
+      leaseId: input.leaseId,
+      type: input.type,
+      status,
+      totalPaise,
+      issueDate: input.issueDate,
+      dueDate,
+      periodStart: period?.start ?? null,
+      periodEnd: period?.end ?? null,
+      daysBilled: period?.daysBilled ?? null,
+      daysInMonth: period?.daysInMonth ?? null,
+      lines: {
+        create: input.lines.map((line, index) => ({
+          kind: line.kind,
+          description: line.description,
+          amountPaise: line.amountPaise,
+          sortOrder: index,
+        })),
+      },
+    },
+    select: { id: true, number: true },
+  });
+
+  await recordAudit(tx, {
+    ...input.actor,
+    action: 'INVOICE_ISSUED',
+    entityType: 'INVOICE',
+    entityId: invoice.id,
+    after: {
+      number,
+      leaseId: input.leaseId,
+      type: input.type,
+      totalPaise,
+      issueDate: toDateOnly(input.issueDate),
+      dueDate: toDateOnly(dueDate),
+      period:
+        period === null
+          ? null
+          : {
+              start: toDateOnly(period.start),
+              end: toDateOnly(period.end),
+              daysBilled: period.daysBilled,
+              daysInMonth: period.daysInMonth,
+            },
+      lines: input.lines.map((line) => ({
+        kind: line.kind,
+        description: line.description,
+        amountPaise: line.amountPaise,
+      })),
+    },
+  });
+  return invoice;
+}

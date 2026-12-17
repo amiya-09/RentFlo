@@ -173,7 +173,7 @@ Details and reasons are in ARCHITECTURE §1 (conventions, lock order), §5 (Buil
      - Locking the Lease first and a Tenant second would deadlock against tenant archive, which holds the Tenant and then wants the Lease. That is the same reversed-order deadlock as piece 7.
   4. **Anything that can leave a lease owing money or holding an unsettled deposit** (issuing an invoice, reversing a payment, deposit transitions) locks that Lease `FOR UPDATE` first.
      - Tenant archive holds the tenant's leases `FOR SHARE` while its guard reads, so such a change either commits before the guard reads or waits for the archive.
-     - Phase 3 has no such code path, so this is still untested. Phase 4's first one (invoice issuance) must get a pause test against tenant archive.
+     - **Tested in piece 20** (the CHARGE invoice): pause tests against tenant archive in both orders, 10/10 on the real code and 10/10 failing without the Lease lock (ARCHITECTURE §5 "Invoices (piece 20)").
   5. **Edits that change only the Lease row** (PATCH terms, cancel, notice, withdraw-notice) take only the Lease `FOR UPDATE` (`lockLeaseForUpdate` in `src/modules/leases/leases.locks.ts`), then check the status. A single lock can't be part of a deadlock cycle.
 
 ### Conventions (ARCHITECTURE §1)
@@ -397,7 +397,7 @@ Sources: ARCHITECTURE §3.1 (the lease table) and §6 open items 7–13. Each is
     - invites to members without a password;
     - audit `LEASE_ACTIVATED`;
   - decide the guard for a draft whose `endDate` has already passed: refuse it, or warn and allow it as a historical record (§6 item 7).
-- **First money code path:** lock the Lease `FOR UPDATE` first (section 5 rule 4), and add **a pause test against tenant archive** for it. Rule 4 has never been tested.
+- **First money code path:** lock the Lease `FOR UPDATE` first (section 5 rule 4), and add **a pause test against tenant archive** for it. **Done in piece 20.**
 - **End (move-out), ACTIVE/NOTICE → ENDED:**
   - a credit note for billed days after `moveOutDate`;
   - apply the lease's credit to unpaid invoices, then sweep the rest into the deposit ledger;

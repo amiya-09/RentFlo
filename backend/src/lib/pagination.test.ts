@@ -34,6 +34,12 @@ describe('pageWhere', () => {
     expect(pageWhere(undefined)).toEqual({});
     expect(pageWhere(cursor)).toEqual({ id: { gt: cursor } });
   });
+
+  it('is id < cursor for a newest-first list', () => {
+    const cursor = randomUUID();
+    expect(pageWhere(undefined, 'desc')).toEqual({});
+    expect(pageWhere(cursor, 'desc')).toEqual({ id: { lt: cursor } });
+  });
 });
 
 describe('toPage', () => {

@@ -18,6 +18,7 @@ import { ownerToday } from '../../lib/today.js';
 import { lockTenantsForShare, type RosterTenant } from '../../lib/tenantLocks.js';
 import type { Warning } from '../../lib/warnings.js';
 import { lockFlatForShare } from '../property/property.locks.js';
+import { leaseInvoices, type LeaseInvoices } from '../invoices/invoices.service.js';
 import { accountStatus, tenantInclude, type AccountStatus } from '../tenants/tenants.service.js';
 import { lockLeaseForUpdate } from './leases.locks.js';
 import type {
@@ -68,8 +69,9 @@ export interface LeaseDetailMember extends LeaseMember {
 }
 
 // Omit<LeaseView, 'tenants'> then `extends`: the detail has every list field, but its
-// roster entries carry more (contact details and account status).
-export interface LeaseDetail extends Omit<LeaseView, 'tenants'> {
+// roster entries carry more (contact details and account status). `extends` two types at
+// once: LeaseInvoices adds the latest invoices and their summary (piece 20).
+export interface LeaseDetail extends Omit<LeaseView, 'tenants'>, LeaseInvoices {
   tenants: LeaseDetailMember[];
   noticePeriodDays: number;
   terms: string | null;
@@ -90,9 +92,16 @@ export interface LeaseDetail extends Omit<LeaseView, 'tenants'> {
 // conditional refusal still comes back as an error). Each piece adds its action as the
 // endpoint is built (activate and end in Phase 4). Status only: a NOTICE lease past its
 // move-out date still lists WITHDRAW_NOTICE (the click gets MOVE_OUT_PASSED), and a lease
-// that already has a renewal draft still lists RENEW (the UI shows `renewedBy` instead).
+// that already has a renewal draft still lists RENEW (the UI shows `renewedBy` instead), and
+// an ENDED lease with an archived member still lists RAISE_CHARGE (the click gets ARCHIVED).
 export type LeaseAction =
-  'UPDATE' | 'REPLACE_TENANTS' | 'CANCEL' | 'RECORD_NOTICE' | 'WITHDRAW_NOTICE' | 'RENEW';
+  | 'UPDATE'
+  | 'REPLACE_TENANTS'
+  | 'CANCEL'
+  | 'RECORD_NOTICE'
+  | 'WITHDRAW_NOTICE'
+  | 'RENEW'
+  | 'RAISE_CHARGE'; // POST /invoices (piece 20)
 
 // readonly T[]: an array that can't be changed (no push, no index assignment). This table
 // is shared by every response, so code that edited one list in place would change it for
@@ -100,13 +109,13 @@ export type LeaseAction =
 // status that isn't listed here fails to compile.
 const ALLOWED_ACTIONS: Record<LeaseStatus, readonly LeaseAction[]> = {
   DRAFT: ['UPDATE', 'REPLACE_TENANTS', 'CANCEL'],
-  ACTIVE: ['RECORD_NOTICE', 'RENEW'],
-  NOTICE: ['WITHDRAW_NOTICE', 'RENEW'],
-  ENDED: [],
+  ACTIVE: ['RECORD_NOTICE', 'RENEW', 'RAISE_CHARGE'],
+  NOTICE: ['WITHDRAW_NOTICE', 'RENEW', 'RAISE_CHARGE'],
+  ENDED: ['RAISE_CHARGE'], // damages or a missed charge after move-out
   CANCELLED: [],
 };
 
-function toLeaseDetail(row: LeaseDetailRow, now: Date): LeaseDetail {
+function toLeaseDetail(row: LeaseDetailRow, now: Date, money: LeaseInvoices): LeaseDetail {
   const tenants = row.tenants
     .map((m): LeaseDetailMember => ({
       id: m.tenant.id,
@@ -132,6 +141,7 @@ function toLeaseDetail(row: LeaseDetailRow, now: Date): LeaseDetail {
     previousLease: row.previousLease,
     renewedBy: row.renewals[0] ?? null,
     allowedActions: [...ALLOWED_ACTIONS[row.status]],
+    ...money,
   };
 }
 
@@ -913,5 +923,5 @@ export async function getLease(id: string): Promise<LeaseDetail> {
   if (!row) {
     throw notFound('Lease');
   }
-  return toLeaseDetail(row, new Date());
+  return toLeaseDetail(row, new Date(), await leaseInvoices(id));
 }

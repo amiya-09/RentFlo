@@ -25,11 +25,23 @@ export interface Page<T> {
   nextCursor: string | null;
 }
 
-// The `where` part for "after the cursor". A plain `id > cursor` rather than Prisma's own
+// Which way a list runs. Oldest first ('asc') is the default; a list chooses newest first
+// ('desc') when its readers want the latest rows on page one (invoices: this month's bills).
+// It's a per-list choice, documented with the list (ARCHITECTURE §1 Pagination).
+export type PageOrder = 'asc' | 'desc';
+
+// The `where` part for "after the cursor": `id > cursor` oldest first, `id < cursor` newest
+// first (the list's orderBy must match). A plain condition rather than Prisma's own
 // `cursor:` option: Prisma's needs the cursor row to still exist (hard delete can remove
 // it), and a plain condition merges cleanly with each list's filters.
-export function pageWhere(cursor: string | undefined): { id?: { gt: string } } {
-  return cursor === undefined ? {} : { id: { gt: cursor } };
+export function pageWhere(
+  cursor: string | undefined,
+  order: PageOrder = 'asc',
+): { id?: { gt: string } | { lt: string } } {
+  if (cursor === undefined) {
+    return {};
+  }
+  return { id: order === 'asc' ? { gt: cursor } : { lt: cursor } };
 }
 
 // Callers fetch `limit + 1` rows ordered by id ascending. The extra row only tells us

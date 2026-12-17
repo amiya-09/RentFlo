@@ -1,5 +1,4 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
-import type { InvoiceStatus } from '../../../generated/prisma/enums.js';
 import { notFound } from '../../lib/AppError.js';
 import {
   alreadyArchivedError,
@@ -11,6 +10,7 @@ import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { ARCHIVE_BLOCKING_LEASE_STATUSES } from '../../lib/occupancy.js';
 import { prisma } from '../../lib/prisma.js';
 import { lockLeasesOfTenantForShare, lockTenantById } from '../../lib/tenantLocks.js';
+import { UNPAID_INVOICE_STATUSES } from '../invoices/invoices.rules.js';
 import { revokeSessionsAfterCommit, turnOffAccess } from './tenantLogin.service.js';
 import { getTenant, type TenantDetail } from './tenants.service.js';
 
@@ -19,12 +19,6 @@ import { getTenant, type TenantDetail } from './tenants.service.js';
 // unpaid invoice or an unsettled deposit on any lease they're on. Archiving also ends
 // their access (login off, invites expired, sessions revoked). Unarchiving puts the card
 // back but leaves login off: enabling it is a separate, deliberate step.
-
-// Invoices still owed. VOID and PAID don't count.
-const UNPAID_INVOICE_STATUSES = [
-  'ISSUED',
-  'PARTIALLY_PAID',
-] as const satisfies readonly InvoiceStatus[];
 
 const BLOCKING_LIST_MAX = 10;
 

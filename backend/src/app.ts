@@ -4,6 +4,7 @@ import { env } from './config/env.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { authRouter } from './modules/auth/auth.routes.js';
 import { healthRouter } from './modules/health/health.routes.js';
+import { invoicesRouter } from './modules/invoices/invoices.routes.js';
 import { buildingsRouter } from './modules/property/buildings.routes.js';
 import { flatsRouter } from './modules/property/flats.routes.js';
 import { leasesRouter } from './modules/leases/leases.routes.js';
@@ -34,6 +35,7 @@ apiV1.use('/floors', floorsRouter);
 apiV1.use('/flats', flatsRouter);
 apiV1.use('/leases', leasesRouter);
 apiV1.use('/settings', settingsRouter);
+apiV1.use('/invoices', invoicesRouter);
 apiV1.use('/me', meRouter); // the tenant portal
 app.use('/api/v1', apiV1);
 
