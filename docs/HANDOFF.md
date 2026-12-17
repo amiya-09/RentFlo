@@ -381,6 +381,8 @@ Details and reasons are in ARCHITECTURE §1 (lock order, "today", warnings, erro
 - `Pick<Lease, …>` and `Parameters<typeof fn>` as safety tools (`RentInput` leaves `endDate` out, `invoices.rent.ts`)
 - The `never` exhaustive check in a `switch` over a discriminated union (`resendInvite`, `ensureRentInvoice` callers)
 - `Exclude<T, U>`, the opposite of `Extract`: `Record<Exclude<InviteSkipReason, 'ALREADY_INVITED'>, string>` (`SKIP_MESSAGES` in `tenants.service.ts`, piece 22a)
+- Destructured options with defaults in the parameter list: `{ path, action = '…' }: ArchivedCheckOptions = {}` (`assertNoArchivedMember`, piece 22)
+- `vi.mock` overriding a constant export with `importOriginal` (`ARCHIVE_BLOCKING_LEASE_STATUSES` in `leases.activate.layer2.routes.test.ts`, piece 22)
 
 ## 8. Open items and known risks
 
@@ -391,18 +393,13 @@ Sources: ARCHITECTURE §3.1 (the lease table) and §6 open items 7–13. Each is
 
 - **Settings:**
   - the settings PATCH must validate `timezone` as a real IANA zone; an invalid one would make `Intl` throw, a 500, wherever "today" is read (§6 item 12).
-- **Activate (DRAFT → ACTIVE):**
-  - lock order: Flat → Tenants in id order → Lease (section 5 rule 3);
-  - exactly one PRIMARY;
-  - no other live lease on the flat: a service check, with `Lease_one_live_per_flat` as the backstop;
-  - **no tenant on the roster is archived**;
-  - side effects:
-    - a Deposit (PENDING) and a DEPOSIT invoice if `depositPaise > 0`;
-    - a prorated RENT invoice when the billing period overlaps the current month;
-    - the agreement PDF;
-    - invites to members without a password;
-    - audit `LEASE_ACTIVATED`;
-  - decide the guard for a draft whose `endDate` has already passed: refuse it, or warn and allow it as a historical record (§6 item 7).
+- **Activate (DRAFT → ACTIVE): done in piece 22** (renewal drafts refused until piece 28):
+  - locks: Flat `FOR UPDATE` (approved change from rule 3's `FOR SHARE`) → Tenants in id order → Lease;
+  - exactly one PRIMARY; no other live lease on the flat (service check, index backstop); no archived member or flat;
+  - side effects: Deposit (PENDING) + DEPOSIT invoice; the current month's RENT (D1); invites after the commit; audit `LEASE_ACTIVATED`;
+  - `endDate` already past → refused, 409 `TERM_ENDED` (§6 item 7);
+  - **moved:** the agreement PDF goes to Phase 8 (piece 29 was dropped).
+- **Piece 26 obligation from piece 22:** the `FLAT_OCCUPIED` message on activate should point at ending the live lease once `end` exists (ARCHITECTURE §6 item 14).
 - **First money code path:** lock the Lease `FOR UPDATE` first (section 5 rule 4), and add **a pause test against tenant archive** for it. **Done in piece 20.**
 - **End (move-out), ACTIVE/NOTICE → ENDED:**
   - a credit note for billed days after `moveOutDate`;

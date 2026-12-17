@@ -1,5 +1,9 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
-import type { LeaseStatus, LeaseTenantRole } from '../../../generated/prisma/enums.js';
+import type {
+  DepositStatus,
+  LeaseStatus,
+  LeaseTenantRole,
+} from '../../../generated/prisma/enums.js';
 import {
   AppError,
   atField,
@@ -42,7 +46,7 @@ import {
 // Leases, Phase 3 (ARCHITECTURE §3.1, §5 "Lease drafts"). Owner-only (router guard).
 // Piece 13: create a DRAFT with its roster, list and read. Piece 14: edit, re-roster and
 // cancel a DRAFT. Piece 15: record and withdraw notice, and the expiring filter. Piece 16:
-// renewal drafts. Activate and end come in Phase 4, with invoice issuance.
+// renewal drafts. Phase 4: activate (piece 22, leases.activate.ts); end comes in piece 26.
 
 // ── Views (the list view is in leases.views.ts) ──
 
@@ -57,6 +61,7 @@ const leaseDetailInclude = {
     select: { id: true, status: true },
     take: 1,
   },
+  deposit: { select: { id: true, status: true, balancePaise: true, invoiceId: true } },
 } satisfies Prisma.LeaseInclude;
 
 type LeaseDetailRow = Prisma.LeaseGetPayload<{ include: typeof leaseDetailInclude }>;
@@ -66,6 +71,17 @@ export interface LeaseDetailMember extends LeaseMember {
   phone: string | null;
   accountStatus: AccountStatus; // e.g. INVITE_PENDING: a badge on the roster
   archived: boolean;
+}
+
+// The lease's deposit (piece 22): created PENDING at activation when depositPaise > 0, with
+// the DEPOSIT invoice that collects it. `requiredPaise` is the lease's depositPaise, not a
+// copy on the Deposit row (one source of truth, ARCHITECTURE §2).
+export interface LeaseDeposit {
+  id: string;
+  status: DepositStatus;
+  balancePaise: number;
+  requiredPaise: number;
+  invoiceId: string | null;
 }
 
 // Omit<LeaseView, 'tenants'> then `extends`: the detail has every list field, but its
@@ -83,12 +99,13 @@ export interface LeaseDetail extends Omit<LeaseView, 'tenants'>, LeaseInvoices {
   updatedAt: Date;
   previousLease: { id: string; status: LeaseStatus } | null;
   renewedBy: { id: string; status: LeaseStatus } | null; // the renewal that isn't CANCELLED
+  deposit: LeaseDeposit | null; // null until activation, and for a lease with no deposit
   allowedActions: LeaseAction[];
 }
 
 // What the Owner can do to a lease, named after the endpoints, so the UI shows the right
 // buttons without copying the state machine (ARCHITECTURE §3.1). Derived from the status
-// only: it says "cancel is possible in this status", not "activate will succeed" (a
+// (plus one exception until piece 28: a renewal draft can't be activated yet): it says "cancel is possible in this status", not "activate will succeed" (a
 // conditional refusal still comes back as an error). Each piece adds its action as the
 // endpoint is built (activate and end in Phase 4). Status only: a NOTICE lease past its
 // move-out date still lists WITHDRAW_NOTICE (the click gets MOVE_OUT_PASSED), and a lease
@@ -102,19 +119,29 @@ export type LeaseAction =
   | 'WITHDRAW_NOTICE'
   | 'RENEW'
   | 'RAISE_CHARGE' // POST /invoices (piece 20)
-  | 'GENERATE_RENT'; // POST /invoices/generate (piece 21)
+  | 'GENERATE_RENT' // POST /invoices/generate (piece 21)
+  | 'ACTIVATE'; // POST /leases/:id/activate (piece 22)
 
 // readonly T[]: an array that can't be changed (no push, no index assignment). This table
 // is shared by every response, so code that edited one list in place would change it for
 // all later requests; the views copy it instead. The Record over LeaseStatus means a new
 // status that isn't listed here fails to compile.
 const ALLOWED_ACTIONS: Record<LeaseStatus, readonly LeaseAction[]> = {
-  DRAFT: ['UPDATE', 'REPLACE_TENANTS', 'CANCEL'],
+  DRAFT: ['UPDATE', 'REPLACE_TENANTS', 'CANCEL', 'ACTIVATE'],
   ACTIVE: ['RECORD_NOTICE', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
   NOTICE: ['WITHDRAW_NOTICE', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
   ENDED: ['RAISE_CHARGE', 'GENERATE_RENT'], // damages, or a charge or month missed before move-out
   CANCELLED: [],
 };
+
+// The status's actions, minus ACTIVATE on a renewal draft: activating a renewal ends the
+// lease it renews and moves its deposit and credit across, which is piece 28. Until then
+// the click would only get a refusal, so the button isn't offered. (A new array each time,
+// so the shared table is never handed out.)
+function allowedActionsFor(status: LeaseStatus, previousLeaseId: string | null): LeaseAction[] {
+  const actions = ALLOWED_ACTIONS[status];
+  return previousLeaseId === null ? [...actions] : actions.filter((a) => a !== 'ACTIVATE');
+}
 
 function toLeaseDetail(row: LeaseDetailRow, now: Date, money: LeaseInvoices): LeaseDetail {
   const tenants = row.tenants
@@ -141,7 +168,8 @@ function toLeaseDetail(row: LeaseDetailRow, now: Date, money: LeaseInvoices): Le
     updatedAt: row.updatedAt,
     previousLease: row.previousLease,
     renewedBy: row.renewals[0] ?? null,
-    allowedActions: [...ALLOWED_ACTIONS[row.status]],
+    deposit: row.deposit === null ? null : { ...row.deposit, requiredPaise: row.depositPaise },
+    allowedActions: allowedActionsFor(row.status, row.previousLeaseId),
     ...money,
   };
 }
@@ -288,10 +316,14 @@ export async function createLease(
 
 // ── Edit drafts ──
 
-// Only a DRAFT can be edited or cancelled (SPEC: the roster and terms freeze at ACTIVE).
+// Only a DRAFT can be edited, cancelled or activated (SPEC: the roster and terms freeze at
+// ACTIVE).
 // Called on the status read under the Lease lock, before anything else, so even an edit
 // that would change nothing is refused on a lease that is no longer a draft.
-function assertDraft(status: LeaseStatus, action: 'edited' | 'cancelled'): void {
+export function assertDraft(
+  status: LeaseStatus,
+  action: 'edited' | 'cancelled' | 'activated',
+): void {
   if (status === 'DRAFT') {
     return;
   }
@@ -435,7 +467,7 @@ export async function updateLease(
 }
 
 // Roster rows for the audit row, in a fixed order: primary first, then by tenant id.
-function auditRoster(members: { tenantId: string; role: LeaseTenantRole }[]) {
+export function auditRoster(members: { tenantId: string; role: LeaseTenantRole }[]) {
   return members
     .map(({ tenantId, role }) => ({ tenantId, role }))
     .sort((a, b) =>

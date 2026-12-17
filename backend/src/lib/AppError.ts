@@ -27,7 +27,10 @@ export type ErrorCode =
   | 'LOGIN_ALREADY_ENABLED' // enable-login on a tenant whose login is already enabled
   | 'INVALID_STATUS' // the record's status doesn't allow this action (the message names it) → refresh
   | 'MOVE_OUT_PASSED' // withdraw-notice after the move-out date: the tenant has left, the notice stands
-  | 'ALREADY_RENEWED'; // renew on a lease that already has a renewal that isn't cancelled → edit or cancel that one
+  | 'ALREADY_RENEWED' // renew on a lease that already has a renewal that isn't cancelled → edit or cancel that one
+  | 'FLAT_OCCUPIED' // activate while the flat has another ACTIVE or NOTICE lease (the message names it)
+  | 'TERM_ENDED' // activate a draft whose endDate is already past → change the end date or cancel
+  | 'NO_PRIMARY_TENANT'; // activate a lease with no PRIMARY member (not reachable through the API)
 
 // Which request field an error is about, so a form can show the message next to it.
 // `path` is the field's location in the body: ['endDate'], ['coTenantIds', 2]. Zod's 400s

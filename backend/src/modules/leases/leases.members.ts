@@ -4,11 +4,12 @@ import { rosterOrder, type LeaseMember } from './leases.views.js';
 
 // "An archived tenant owes nothing" (SPEC rule 6) must stay true after the archive, not
 // only at the moment of archiving. So money may not be added to a lease while any member is
-// archived: a CHARGE invoice now (piece 20), a payment reversal in piece 25. The Owner
-// unarchives the tenant first (Phase 4 Q5: the existing ARCHIVED code, naming them).
+// archived: a CHARGE invoice (piece 20), activation (22), a payment reversal in piece 25.
+// The Owner unarchives the tenant first (Phase 4 Q5: the existing ARCHIVED code, naming them).
 //
-// In practice only an ENDED lease can have an archived member (archive refuses open
-// leases), but the check runs for every status.
+// In practice only an ENDED lease can have an archived member (archive refuses open and
+// draft leases), but the check runs for every status: for activation it's the second layer
+// behind that archive rule.
 //
 // Call it while holding the Lease FOR UPDATE (ARCHITECTURE §1 Lock order, money rows). It's
 // a plain read, and that's enough: Prisma's transactions run at READ COMMITTED, where each
@@ -22,11 +23,19 @@ function joinNames(names: string[]): string {
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join('');
 }
 
-// `path` points the error at a request field (POST /invoices: ['leaseId']).
+export interface ArchivedCheckOptions {
+  path?: ErrorDetail['path']; // points the error at a request field (POST /invoices: ['leaseId'])
+  action?: string; // ends the message: "Unarchive them before <action>."
+}
+
+// `{ path, action = '…' }: ArchivedCheckOptions = {}` destructures the options object in the
+// parameter list. The `= '…'` after `action` is a default used when the caller leaves it
+// out, and the `= {}` at the end lets callers leave out the whole object. So the money paths
+// keep their wording, and activation (piece 22) passes its own.
 export async function assertNoArchivedMember(
   tx: Prisma.TransactionClient,
   leaseId: string,
-  path?: ErrorDetail['path'],
+  { path, action = 'adding money to this lease' }: ArchivedCheckOptions = {},
 ): Promise<void> {
   const archived = await tx.leaseTenant.findMany({
     where: { leaseId, tenant: { archivedAt: { not: null } } },
@@ -42,7 +51,7 @@ export async function assertNoArchivedMember(
   const verb = names.length === 1 ? 'is' : 'are';
   const err = new AppError(
     409,
-    `${joinNames(names)} ${verb} archived. Unarchive them before adding money to this lease.`,
+    `${joinNames(names)} ${verb} archived. Unarchive them before ${action}.`,
     'ARCHIVED',
   );
   throw path === undefined ? err : atField(err, path);

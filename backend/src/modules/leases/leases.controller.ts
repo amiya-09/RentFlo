@@ -22,6 +22,7 @@ import {
   updateLease,
   withdrawNotice,
 } from './leases.service.js';
+import { activateLease } from './leases.activate.js';
 import { getMyLease, listMyLeases } from './myLeases.service.js';
 
 // ZodErrors from .parse() become 400 "Validation failed" with details (errorHandler).
@@ -54,6 +55,12 @@ export async function replaceLeaseTenantsHandler(req: Request, res: Response): P
   const leaseId = parseIdParam(req.params, 'Lease');
   const body = replaceLeaseTenantsBodySchema.parse(req.body);
   res.status(200).json(await replaceLeaseTenants(leaseId, body, getAuth(req), clientIp(req)));
+}
+
+// 200 { lease, invites, warnings }. No body (like cancel).
+export async function activateLeaseHandler(req: Request, res: Response): Promise<void> {
+  const leaseId = parseIdParam(req.params, 'Lease');
+  res.status(200).json(await activateLease(leaseId, getAuth(req), clientIp(req)));
 }
 
 // 200 { lease }. No body.

@@ -64,7 +64,7 @@ async function lockLeaseForMoney(
       ['leaseId'],
     );
   }
-  await assertNoArchivedMember(tx, leaseId, ['leaseId']);
+  await assertNoArchivedMember(tx, leaseId, { path: ['leaseId'] });
 }
 
 // ── CHARGE ──

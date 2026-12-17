@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../../middleware/requireAuth.js';
 import {
+  activateLeaseHandler,
   cancelLeaseHandler,
   createLeaseHandler,
   getLeaseHandler,
@@ -23,6 +24,7 @@ leasesRouter.post('/', createLeaseHandler);
 leasesRouter.get('/:id', getLeaseHandler);
 leasesRouter.patch('/:id', updateLeaseHandler);
 leasesRouter.put('/:id/tenants', replaceLeaseTenantsHandler);
+leasesRouter.post('/:id/activate', activateLeaseHandler);
 leasesRouter.post('/:id/cancel', cancelLeaseHandler);
 leasesRouter.post('/:id/notice', recordNoticeHandler);
 leasesRouter.post('/:id/withdraw-notice', withdrawNoticeHandler);

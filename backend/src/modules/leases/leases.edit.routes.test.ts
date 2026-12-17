@@ -140,7 +140,7 @@ describe('PATCH /leases/:id', () => {
       monthlyRentPaise: 2_600_000,
       depositPaise: 5_000_000,
       terms: 'No pets.',
-      allowedActions: ['UPDATE', 'REPLACE_TENANTS', 'CANCEL'],
+      allowedActions: ['UPDATE', 'REPLACE_TENANTS', 'CANCEL', 'ACTIVATE'],
     });
 
     const cleared = await patchLease(owner, leaseId, { terms: null });
@@ -500,7 +500,7 @@ describe('allowedActions', () => {
     await api(owner).post(`/leases/${cancelled}/cancel`, {});
 
     const expected: [string, string[]][] = [
-      [await draft(owner, f1!, priya), ['UPDATE', 'REPLACE_TENANTS', 'CANCEL']],
+      [await draft(owner, f1!, priya), ['UPDATE', 'REPLACE_TENANTS', 'CANCEL', 'ACTIVATE']],
       [
         await addLeaseWithRoster(f1!, 'ACTIVE', member),
         ['RECORD_NOTICE', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
