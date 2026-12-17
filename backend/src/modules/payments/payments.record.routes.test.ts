@@ -90,7 +90,12 @@ describe('POST /invoices/:id/payments', () => {
     expect(res.status).toBe(201);
     expect(Object.keys(res.body).sort()).toEqual(['created', 'credit', 'invoice', 'payment']);
     expect(res.body.created).toBe(true);
-    expect(res.body.credit).toEqual({ createdPaise: 0, applied: [], balancePaise: 0 });
+    expect(res.body.credit).toEqual({
+      createdPaise: 0,
+      applied: [],
+      balancePaise: 0,
+      sweptPaise: 0,
+    });
     const view = {
       id: expect.any(String),
       method: 'UPI_DIRECT',
@@ -155,6 +160,7 @@ describe('POST /invoices/:id/payments', () => {
       deposit: null,
       creditCreatedPaise: 0,
       creditApplied: [],
+      creditSweep: null,
     });
   });
 
@@ -193,7 +199,12 @@ describe('POST /invoices/:id/payments', () => {
         amountPaise: 300_000,
       },
     ];
-    expect(res.body.credit).toEqual({ createdPaise: 500_000, applied, balancePaise: 200_000 });
+    expect(res.body.credit).toEqual({
+      createdPaise: 500_000,
+      applied,
+      balancePaise: 200_000,
+      sweptPaise: 0,
+    });
     expect(await stateOf(other)).toEqual(['PAID', 300_000]);
 
     const rows = await prisma.creditTransaction.findMany({
@@ -215,6 +226,7 @@ describe('POST /invoices/:id/payments', () => {
       appliedPaise: 1_000_000,
       creditCreatedPaise: 500_000,
       creditApplied: applied,
+      creditSweep: null,
     });
     await expectLedgerConsistent(leaseId);
   });
@@ -225,7 +237,12 @@ describe('POST /invoices/:id/payments', () => {
     const res = await pay(owner, invoiceId, bodyFor(priya, { amountPaise: 700_000 }));
     expect(res.status).toBe(201);
     expect(res.body.payment).toMatchObject({ appliedPaise: 0, creditedPaise: 700_000 });
-    expect(res.body.credit).toEqual({ createdPaise: 700_000, applied: [], balancePaise: 700_000 });
+    expect(res.body.credit).toEqual({
+      createdPaise: 700_000,
+      applied: [],
+      balancePaise: 700_000,
+      sweptPaise: 0,
+    });
     expect(res.body.invoice).toMatchObject({ status: 'PAID', paidPaise: 1_000_000 });
     await expectLedgerConsistent(leaseId);
   });

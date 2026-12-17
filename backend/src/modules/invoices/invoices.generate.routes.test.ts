@@ -148,6 +148,7 @@ describe('POST /invoices/generate', () => {
       period: { start: '2026-12-01', end: '2026-12-31', daysBilled: 31, daysInMonth: 31 },
       lines: [{ kind: 'RENT', description: 'Rent — December 2026', amountPaise: RENT }],
       creditApplied: [],
+      creditSweep: null,
     });
   });
 

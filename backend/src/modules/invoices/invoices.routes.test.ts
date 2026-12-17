@@ -212,6 +212,7 @@ describe('POST /invoices (CHARGE)', () => {
         { kind: 'UTILITY', description: 'Electricity: November', amountPaise: 90_050 },
       ],
       creditApplied: [], // no credit on this lease (credit.apply.test.ts)
+      creditSweep: null,
     });
 
     // The next one counts on.

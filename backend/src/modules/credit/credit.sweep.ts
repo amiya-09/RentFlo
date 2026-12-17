@@ -1,7 +1,8 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 
 // Moving a lease's leftover credit into its deposit once the lease has ended, so both are
-// settled as one balance (SPEC rule 10, ARCHITECTURE §2.7). Two ledger rows of the same
+// settled as one balance (SPEC rule 10, ARCHITECTURE §2.7): by endLease, and by
+// applyLeaseCredit for credit that appears afterwards. Two ledger rows of the same
 // amount, one per ledger: out of the credit, into the deposit. No money moves.
 //
 // PRECONDITION: the caller holds the Lease FOR UPDATE and the deposit is IN_SETTLEMENT.

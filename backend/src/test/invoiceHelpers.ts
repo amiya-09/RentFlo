@@ -174,5 +174,9 @@ export async function expectLedgerConsistent(
           ? 'SETTLED'
           : 'IN_SETTLEMENT',
     );
+    // Credit joins a deposit being settled. Once SETTLED (or with no deposit) it stays.
+    if (status === 'IN_SETTLEMENT' && !creditWaits) {
+      expect(lease.creditBalancePaise, 'credit left beside a deposit being settled').toBe(0);
+    }
   }
 }

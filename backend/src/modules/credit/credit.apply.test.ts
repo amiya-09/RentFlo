@@ -42,10 +42,13 @@ async function stateOf(...ids: string[]) {
   });
 }
 
+// Only on an ended lease whose deposit is being settled (credit.late.routes.test.ts).
+const NOT_SWEPT = { sweptPaise: 0, sweep: null };
+
 describe('applyLeaseCredit', () => {
   it('does nothing without credit', async () => {
     const invoice = await addInvoice(leaseId, 1);
-    expect(await apply()).toEqual({ applied: [], balancePaise: 0 });
+    expect(await apply()).toEqual({ applied: [], balancePaise: 0, ...NOT_SWEPT });
     expect(await stateOf(invoice)).toEqual([['ISSUED', 0]]);
     expect(await prisma.payment.count()).toBe(0);
   });
@@ -73,6 +76,7 @@ describe('applyLeaseCredit', () => {
         },
       ],
       balancePaise: 0,
+      ...NOT_SWEPT,
     });
     expect(await stateOf(older, later)).toEqual([
       ['PAID', 1_000_000],
@@ -186,7 +190,7 @@ describe('applyLeaseCredit', () => {
     const otherLease = await addLeaseWithRoster(otherFlat!, 'ACTIVE', []);
     const ids = [await addInvoice(leaseId, 2, { status: 'VOID' }), await addInvoice(otherLease, 3)];
     await addCredit(leaseId, 500_000);
-    expect(await apply()).toEqual({ applied: [], balancePaise: 500_000 });
+    expect(await apply()).toEqual({ applied: [], balancePaise: 500_000, ...NOT_SWEPT });
     expect(await stateOf(...ids)).toEqual([
       ['VOID', 0],
       ['ISSUED', 0],
@@ -205,6 +209,6 @@ describe('applyLeaseCredit', () => {
     await expectLedgerConsistent(leaseId);
 
     // Applying again spends nothing.
-    expect(await apply()).toEqual({ applied: [], balancePaise: 500_000 });
+    expect(await apply()).toEqual({ applied: [], balancePaise: 500_000, ...NOT_SWEPT });
   });
 });

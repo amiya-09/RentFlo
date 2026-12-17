@@ -2,11 +2,13 @@ import type { Prisma } from '../../../generated/prisma/client.js';
 import { UNPAID_INVOICE_STATUSES } from '../invoices/invoices.rules.js';
 import { OPEN_DEPOSIT_STATUSES } from '../payments/payments.rules.js';
 import { payInvoice } from '../payments/payments.settle.js';
+import { sweepCredit, type CreditSweep } from './credit.sweep.js';
 
 // Lease credit paying the lease's invoices (ARCHITECTURE §2.7, SPEC rule 10). Runs in the
 // same transaction whenever credit is created (a credit note, an overpayment)
 // or an invoice is issued, so credit is never left beside an invoice it could pay. The one
 // exception: reversing a CREDIT payment leaves its credit waiting (payments.reverse.ts).
+// On an ended lease whose deposit is being settled, what's left then goes into the deposit.
 //
 // PRECONDITION: the caller holds the Lease FOR UPDATE (ARCHITECTURE §1, money rows). Every
 // writer of this lease's invoices, payments and credit rows takes that lock first, so the
@@ -26,6 +28,14 @@ export type CreditApplication = {
 export interface AppliedCredit {
   applied: CreditApplication[];
   balancePaise: number; // credit still on the lease afterwards
+  sweptPaise: number; // moved into the deposit being settled; 0 on any other lease
+}
+
+// What applyLeaseCredit returns: the part the API shows, plus the sweep's ledger ids for the
+// caller's audit row. Callers take `sweep` out before returning the rest: TypeScript accepts
+// an object with extra fields here, so the ids would otherwise reach the response.
+export interface CreditOutcome extends AppliedCredit {
+  sweep: CreditSweep | null;
 }
 
 export interface ApplyCreditOptions {
@@ -37,15 +47,15 @@ export async function applyLeaseCredit(
   tx: Prisma.TransactionClient,
   leaseId: string,
   { today, first }: ApplyCreditOptions,
-): Promise<AppliedCredit> {
+): Promise<CreditOutcome> {
   // Through `tx`: a credit note's own credit isn't committed yet, so only tx can see it.
   const lease = await tx.lease.findUniqueOrThrow({
     where: { id: leaseId },
-    select: { creditBalancePaise: true },
+    select: { creditBalancePaise: true, deposit: { select: { id: true, status: true } } },
   });
   let balancePaise = lease.creditBalancePaise;
   if (balancePaise === 0) {
-    return { applied: [], balancePaise };
+    return { applied: [], balancePaise, sweptPaise: 0, sweep: null };
   }
 
   // Oldest unpaid first (by due date; ids are in creation order), whatever its type. A DEPOSIT
@@ -134,6 +144,16 @@ export async function applyLeaseCredit(
       data: { creditBalancePaise: { decrement: lease.creditBalancePaise - balancePaise } },
     });
   }
-  // Whatever is left waits for the next invoice, or the move-out settlement (endLease).
-  return { applied, balancePaise };
+
+  // Credit that appears after the lease ended joins the deposit being settled, so there's one
+  // balance to settle (§2.7). Only IN_SETTLEMENT: while endLease itself runs the deposit is
+  // still PENDING or HELD, and it sweeps at the end. Once the deposit is SETTLED, or if there
+  // never was one, the credit stays on the lease to be refunded from there (piece 27): a
+  // finished settlement isn't reopened, and no deposit is created after the end.
+  if (balancePaise > 0 && lease.deposit?.status === 'IN_SETTLEMENT') {
+    const sweep = await sweepCredit(tx, { leaseId, depositId: lease.deposit.id, today });
+    return { applied, balancePaise: 0, sweptPaise: balancePaise, sweep };
+  }
+  // Otherwise whatever is left waits for the next invoice, or for the lease to end.
+  return { applied, balancePaise, sweptPaise: 0, sweep: null };
 }

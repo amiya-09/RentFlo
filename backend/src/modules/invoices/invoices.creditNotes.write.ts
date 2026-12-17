@@ -42,7 +42,7 @@ export async function writeCreditNote(
     data: { creditBalancePaise: { increment: amountPaise } },
   });
   // This invoice first, then the lease's oldest unpaid ones.
-  const credit = await applyLeaseCredit(tx, leaseId, { today, first: invoiceId });
+  const { sweep, ...credit } = await applyLeaseCredit(tx, leaseId, { today, first: invoiceId });
 
   await recordAudit(tx, {
     ...actor,
@@ -55,8 +55,9 @@ export async function writeCreditNote(
       number,
       leaseId,
       amountPaise,
-      // The APPLIED ledger rows this caused (SPEC rule 8).
+      // The ledger rows this caused (SPEC rule 8): APPLIED, and both of a sweep.
       creditApplied: credit.applied,
+      creditSweep: sweep,
     },
   });
   return { id: row.id, number, credit };

@@ -90,7 +90,12 @@ describe('POST /payments/:id/reverse', () => {
       allowedActions: [],
     });
     expect(res.body.payment.receiptNumber).toBe('RCPT-2026-000001');
-    expect(res.body.credit).toEqual({ changePaise: 0, applied: [], balancePaise: 0 });
+    expect(res.body.credit).toEqual({
+      changePaise: 0,
+      applied: [],
+      balancePaise: 0,
+      sweptPaise: 0,
+    });
     expect(res.body.invoice).toMatchObject({
       status: 'ISSUED',
       paidPaise: 0,
@@ -126,6 +131,7 @@ describe('POST /payments/:id/reverse', () => {
       deposit: null,
       creditChangePaise: 0,
       creditApplied: [],
+      creditSweep: null,
     });
 
     // The corrected entry gets the next number; the reversed one is never reused.
@@ -251,7 +257,12 @@ describe('a payment that created credit', () => {
 
     const res = await reverse(owner, payment.id);
     expect(res.status).toBe(200);
-    expect(res.body.credit).toEqual({ changePaise: -500_000, applied: [], balancePaise: 0 });
+    expect(res.body.credit).toEqual({
+      changePaise: -500_000,
+      applied: [],
+      balancePaise: 0,
+      sweptPaise: 0,
+    });
     expect(await stateOf(invoiceId)).toEqual(['ISSUED', 0]);
     const rows = await prisma.creditTransaction.findMany({ orderBy: { id: 'asc' } });
     expect(rows.map((r) => [r.type, r.amountPaise, r.reason, r.occurredOn])).toEqual([
@@ -288,7 +299,12 @@ describe('a payment that created credit', () => {
     // Doing what it says works: the freed credit waits instead of being applied again.
     const [on902, on903] = credit.applied as { paymentId: string }[];
     const one = await reverse(owner, on903!.paymentId);
-    expect(one.body.credit).toEqual({ changePaise: 300_000, applied: [], balancePaise: 700_000 });
+    expect(one.body.credit).toEqual({
+      changePaise: 300_000,
+      applied: [],
+      balancePaise: 700_000,
+      sweptPaise: 0,
+    });
     const still = await reverse(owner, payment.id);
     expect(still.body.error.message).toContain(
       '₹2,000 of the credit from RCPT-2026-000001 has been used. First reverse: ₹2,000 credit on INV-2026-000902.',
@@ -296,7 +312,12 @@ describe('a payment that created credit', () => {
     await reverse(owner, on902!.paymentId);
     const done = await reverse(owner, payment.id);
     expect(done.status).toBe(200);
-    expect(done.body.credit).toEqual({ changePaise: -900_000, applied: [], balancePaise: 0 });
+    expect(done.body.credit).toEqual({
+      changePaise: -900_000,
+      applied: [],
+      balancePaise: 0,
+      sweptPaise: 0,
+    });
     await expectLedgerConsistent(leaseId);
   });
 
@@ -345,7 +366,12 @@ describe('a CREDIT payment', () => {
 
     const res = await reverse(owner, paymentId, 'Keep it for January');
     expect(res.status).toBe(200);
-    expect(res.body.credit).toEqual({ changePaise: 300_000, applied: [], balancePaise: 300_000 });
+    expect(res.body.credit).toEqual({
+      changePaise: 300_000,
+      applied: [],
+      balancePaise: 300_000,
+      sweptPaise: 0,
+    });
     expect(await stateOf(invoiceId)).toEqual(['ISSUED', 0]);
     const row = await prisma.creditTransaction.findFirstOrThrow({
       where: { type: 'APPLIED_REVERSAL' },
@@ -466,7 +492,12 @@ describe('deposit invoices', () => {
     const invoiceId = await addInvoice(leaseId, 901, { type: 'DEPOSIT', totalPaise: DEPOSIT });
     const { payment } = await pay(owner, invoiceId, priya, 6_500_000);
     const res = await reverse(owner, payment.id);
-    expect(res.body.credit).toEqual({ changePaise: -500_000, applied: [], balancePaise: 0 });
+    expect(res.body.credit).toEqual({
+      changePaise: -500_000,
+      applied: [],
+      balancePaise: 0,
+      sweptPaise: 0,
+    });
     expect(res.body.invoice.deposit).toMatchObject({ status: 'PENDING', balancePaise: 0 });
     await expectLedgerConsistent(leaseId);
   });
@@ -481,7 +512,12 @@ describe('deposit invoices', () => {
     const { credit } = await pay(owner, rent, priya, 7_000_000);
     const res = await reverse(owner, credit.applied[0].paymentId);
     expect(res.status).toBe(200);
-    expect(res.body.credit).toEqual({ changePaise: DEPOSIT, applied: [], balancePaise: DEPOSIT });
+    expect(res.body.credit).toEqual({
+      changePaise: DEPOSIT,
+      applied: [],
+      balancePaise: DEPOSIT,
+      sweptPaise: 0,
+    });
     expect(await stateOf(depositInvoice)).toEqual(['ISSUED', 0]);
     expect(await prisma.deposit.findUnique({ where: { leaseId } })).toMatchObject({
       status: 'PENDING',

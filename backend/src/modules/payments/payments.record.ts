@@ -8,7 +8,11 @@ import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { prisma } from '../../lib/prisma.js';
 import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
 import { lockTenantsForShare } from '../../lib/tenantLocks.js';
-import { applyLeaseCredit, type AppliedCredit } from '../credit/credit.apply.js';
+import {
+  applyLeaseCredit,
+  type CreditOutcome,
+  type AppliedCredit,
+} from '../credit/credit.apply.js';
 import { getInvoice } from '../invoices/invoices.service.js';
 import type { InvoiceDetail } from '../invoices/invoices.views.js';
 import { lockLeaseForUpdate } from '../leases/leases.locks.js';
@@ -169,7 +173,7 @@ async function recordInTransaction(
           occurredOn: body.paidOn, // the day the money arrived, on the deposit's statement too
         });
 
-  let applied: AppliedCredit;
+  let outcome: CreditOutcome;
   if (excessPaise > 0) {
     await tx.creditTransaction.create({
       data: {
@@ -184,15 +188,21 @@ async function recordInTransaction(
       where: { id: leaseId },
       data: { creditBalancePaise: { increment: excessPaise } },
     });
-    applied = await applyLeaseCredit(tx, leaseId, { today });
+    outcome = await applyLeaseCredit(tx, leaseId, { today });
   } else {
     // No new credit, so nothing to apply: only the balance, for the response.
     const lease = await tx.lease.findUniqueOrThrow({
       where: { id: leaseId },
       select: { creditBalancePaise: true },
     });
-    applied = { applied: [], balancePaise: lease.creditBalancePaise };
+    outcome = {
+      applied: [],
+      balancePaise: lease.creditBalancePaise,
+      sweptPaise: 0,
+      sweep: null,
+    };
   }
+  const { sweep, ...credit } = outcome;
 
   await recordAudit(tx, {
     actorType: claims.role,
@@ -211,14 +221,15 @@ async function recordInTransaction(
       appliedPaise,
       paidOn: toDateOnly(body.paidOn),
       payerTenantId: body.payerTenantId,
-      // The ledger rows this caused (SPEC rule 8): the deposit COLLECTION, the OVERPAYMENT
-      // and the APPLIED rows.
+      // The ledger rows this caused (SPEC rule 8): the deposit COLLECTION, the OVERPAYMENT,
+      // the APPLIED rows and both rows of a sweep.
       deposit,
       creditCreatedPaise: excessPaise,
-      creditApplied: applied.applied,
+      creditApplied: credit.applied,
+      creditSweep: sweep,
     },
   });
-  return { paymentId: payment.id, credit: { createdPaise: excessPaise, ...applied } };
+  return { paymentId: payment.id, credit: { createdPaise: excessPaise, ...credit } };
 }
 
 export async function recordPayment(

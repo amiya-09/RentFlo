@@ -98,7 +98,7 @@ describe('races', () => {
 
     expect([a.status, b.status]).toEqual([201, 201]);
     expect(b.body.invoice).toMatchObject({ status: 'PAID', paidPaise: 1_000_000 });
-    expect(b.body.credit).toEqual({ applied: [], balancePaise: 400_000 });
+    expect(b.body.credit).toEqual({ applied: [], balancePaise: 400_000, sweptPaise: 0 });
     await expectLedgerConsistent(leaseId);
   });
 

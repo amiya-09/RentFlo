@@ -116,6 +116,7 @@ export async function issueInvoice(
       })),
       // The credit ledger rows this issue caused (SPEC rule 8).
       creditApplied: credit.applied,
+      creditSweep: credit.sweep,
     },
   });
   return invoice;

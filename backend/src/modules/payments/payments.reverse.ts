@@ -7,7 +7,11 @@ import { todayIn } from '../../lib/dates.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { formatRupees } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
-import { applyLeaseCredit, type AppliedCredit } from '../credit/credit.apply.js';
+import {
+  applyLeaseCredit,
+  type AppliedCredit,
+  type CreditOutcome,
+} from '../credit/credit.apply.js';
 import { getInvoice } from '../invoices/invoices.service.js';
 import type { InvoiceDetail } from '../invoices/invoices.views.js';
 import { lockLeaseForUpdate } from '../leases/leases.locks.js';
@@ -63,33 +67,69 @@ function assertReversible<
 }
 
 // The credit this payment created has been used, so taking it back would leave less than
-// nothing. No silent cascade: the message names what to reverse first, newest first, until
-// the gap is covered.
+// nothing. No silent cascade: the message says where the credit went. Pieces 27 and 28 add
+// refunds and transfers here.
+// - It paid an invoice: reversing that CREDIT payment first makes this reversal possible.
+//   Newest first, until the gap is covered.
+// - It was swept into the deposit when or after the lease ended: that has no reversal, so the
+//   deposit's settlement is where the Owner corrects it (piece 27).
 async function creditSpent(
   tx: Prisma.TransactionClient,
   leaseId: string,
-  payment: { receiptNumber: string | null },
+  payment: { id: string; receiptNumber: string | null },
   gapPaise: number,
 ): Promise<AppError> {
+  // Only an overpayment's credit can be missing: reversing a CREDIT payment gives some back.
+  const source = await tx.creditTransaction.findUniqueOrThrow({
+    where: { paymentId_type: { paymentId: payment.id, type: 'OVERPAYMENT' } },
+    select: { id: true },
+  });
+  // A sweep takes everything there is, so nothing used after the first one since this payment
+  // can have been its credit.
+  const sweep = await tx.creditTransaction.findFirst({
+    where: { leaseId, type: 'SETTLEMENT_TRANSFER', id: { gt: source.id } },
+    select: { id: true },
+    orderBy: { id: 'asc' },
+  });
   const uses = await tx.payment.findMany({
-    where: { method: 'CREDIT', status: 'SUCCEEDED', invoice: { leaseId } },
+    where: {
+      method: 'CREDIT',
+      status: 'SUCCEEDED',
+      invoice: { leaseId },
+      // With a sweep: only what paid invoices between this payment and that sweep.
+      ...(sweep === null
+        ? {}
+        : {
+            creditTransactions: {
+              some: { type: 'APPLIED', id: { gt: source.id, lt: sweep.id } },
+            },
+          }),
+    },
     select: { amountPaise: true, invoice: { select: { number: true } } },
     orderBy: { id: 'desc' },
   });
-  const toReverse: string[] = [];
-  let coveredPaise = 0;
+  const onInvoices: string[] = [];
+  let missingPaise = gapPaise;
   for (const use of uses) {
-    if (coveredPaise >= gapPaise) {
+    if (missingPaise <= 0) {
       break;
     }
-    toReverse.push(`${formatRupees(use.amountPaise)} credit on ${use.invoice.number}`);
-    coveredPaise += use.amountPaise;
+    onInvoices.push(`${formatRupees(use.amountPaise)} credit on ${use.invoice.number}`);
+    missingPaise -= use.amountPaise;
   }
-  return new AppError(
-    409,
-    `${formatRupees(gapPaise)} of the credit from ${nameOf(payment)} has been used. First reverse: ${toReverse.join(', ')}.`,
-    'CREDIT_SPENT',
-  );
+
+  const gap = `${formatRupees(gapPaise)} of the credit from ${nameOf(payment)}`;
+  // What no invoice accounts for went into the deposit, perhaps in one sweep with other credit.
+  const settled =
+    "was moved into the deposit because the lease ended, so this payment can't be reversed. Correct it in the deposit settlement.";
+  let message = `${gap} has been used. First reverse: ${onInvoices.join(', ')}.`;
+  if (missingPaise > 0) {
+    message =
+      onInvoices.length === 0
+        ? `${gap} ${settled}`
+        : `${gap} has been used: ${onInvoices.join(', ')}, and ${formatRupees(missingPaise)} ${settled}`;
+  }
+  return new AppError(409, message, 'CREDIT_SPENT');
 }
 
 async function reverseInTransaction(
@@ -164,10 +204,12 @@ async function reverseInTransaction(
   // after a CREDIT one: that credit would pay the same invoice back at once, and the
   // reversal would have done nothing. It waits on the lease, so the Owner can reverse the
   // payment it came from; failing that, the next invoice issued uses it (§2.7).
-  const applied: AppliedCredit =
+  // On an ended lease it isn't swept into the deposit either, for the same reason.
+  const outcome: CreditOutcome =
     payment.method === 'CREDIT'
-      ? { applied: [], balancePaise }
+      ? { applied: [], balancePaise, sweptPaise: 0, sweep: null }
       : await applyLeaseCredit(tx, leaseId, { today });
+  const { sweep, ...credit } = outcome;
 
   await recordAudit(tx, {
     actorType: claims.role,
@@ -190,13 +232,14 @@ async function reverseInTransaction(
       amountPaise: payment.amountPaise,
       appliedPaise: payment.appliedPaise,
       // The ledger rows this caused (SPEC rule 8): the deposit REVERSAL, the credit REVERSAL
-      // or APPLIED_REVERSAL, and the APPLIED rows.
+      // or APPLIED_REVERSAL, the APPLIED rows and both rows of a sweep.
       deposit,
       creditChangePaise: changePaise,
-      creditApplied: applied.applied,
+      creditApplied: credit.applied,
+      creditSweep: sweep,
     },
   });
-  return { invoiceId: invoice.id, credit: { changePaise, ...applied } };
+  return { invoiceId: invoice.id, credit: { changePaise, ...credit } };
 }
 
 export async function reversePayment(

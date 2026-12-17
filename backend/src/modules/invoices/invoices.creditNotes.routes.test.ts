@@ -68,7 +68,7 @@ describe('POST /invoices/:id/credit-notes', () => {
         amountPaise: 300_000,
       },
     ];
-    expect(res.body.credit).toEqual({ applied, balancePaise: 0 });
+    expect(res.body.credit).toEqual({ applied, balancePaise: 0, sweptPaise: 0 });
     expect(invoice).toMatchObject({
       status: 'PARTIALLY_PAID',
       totalPaise: 1_000_000, // the invoice itself never changes
@@ -129,6 +129,7 @@ describe('POST /invoices/:id/credit-notes', () => {
       leaseId,
       amountPaise: 300_000,
       creditApplied: applied,
+      creditSweep: null,
     });
   });
 
@@ -138,7 +139,7 @@ describe('POST /invoices/:id/credit-notes', () => {
 
     const res = await credit(owner, invoiceId, 400_000);
     expect(res.status).toBe(201);
-    expect(res.body.credit).toEqual({ applied: [], balancePaise: 400_000 });
+    expect(res.body.credit).toEqual({ applied: [], balancePaise: 400_000, sweptPaise: 0 });
     expect(res.body.invoice).toMatchObject({ status: 'PAID', creditedPaise: 400_000 });
     await expectLedgerConsistent(leaseId);
 
