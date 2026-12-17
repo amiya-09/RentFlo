@@ -385,7 +385,11 @@ The tenant sees a single statement, for example: "Deposit ₹60,000 + unused cre
 
 *Why sweep into the deposit instead of settling two balances side by side?* One balance, one set of deduction and refund actions, one statement for the tenant, and one "settled" condition. **Cost:** a Deposit row may exist for a lease that never had a deposit, and the deposit ledger now holds money that wasn't originally a deposit. The `CREDIT_TRANSFER` type keeps that visible.
 
-**Reversing an offline payment that created credit** requires that credit to still be unspent (CHECK `creditBalancePaise ≥ 0`). If it has already been applied, the API returns 409 listing the CREDIT payments to reverse first. This is deliberate: no silent cascade through someone's history.
+**Reversing an offline payment that created credit** requires that credit to still be unspent (CHECK `creditBalancePaise ≥ 0`). If it has already been applied, the API returns 409 `CREDIT_SPENT` listing the CREDIT payments to reverse first. This is deliberate: no silent cascade through someone's history.
+
+**Reversing a CREDIT payment leaves its credit waiting (piece 25c).** This is the one exception to "credit is never left beside an invoice it could pay". Applying it at once would pay the same invoice back, so the reversal would do nothing, and the Owner could never free the credit to reverse the payment it came from. An *offline* reversal does run `applyLeaseCredit`: the invoice is owed again and waiting credit may pay it.
+- **The waiting credit isn't pinned.** The next event that applies credit uses it, oldest unpaid invoice first, and that can be **the same invoice again**: any invoice issued on the lease (the hourly job billing a month included), a credit note, an overpayment or another offline reversal. A run of the job that issues nothing leaves it alone.
+- So an Owner who frees credit in order to reverse its source should do both in one sitting. If a bill is issued in between, `CREDIT_SPENT` simply names the new CREDIT payment. Nothing is lost, and the ledger shows each step.
 
 **Trade-offs**
 
@@ -498,7 +502,7 @@ stateDiagram-v2
 | — → SUCCEEDED (offline) | Owner records CASH/UPI_DIRECT/BANK_TRANSFER with `paidOn`, payer, optional `reference`. **Built (piece 25b)** | `appliedPaise = min(amount, available)`. Excess → OVERPAYMENT credit, then `applyLeaseCredit`. `paidAt` stays null: the Owner knows the day, not the moment. Audit PAYMENT_RECORDED_OFFLINE. |
 | — → SUCCEEDED (internal) | `applyLeaseCredit` (CREDIT) or a deposit RENT_ADJUSTMENT (DEPOSIT_ADJUSTMENT) | `amount = applied`. No receipt number. |
 | SUCCEEDED → REFUNDED | Owner refunds a Razorpay payment in full (e.g. the wrong lease was paid) | Invoice recomputed. Deposit or credit REVERSAL row where relevant. Partial refunds aren't needed, because excess never stays on an invoice. |
-| SUCCEEDED → REVERSED | Owner `reverse` with reason | **Offline and internal payments only.** Razorpay money must be refunded. Invoice recomputed, plus a REVERSAL row in the deposit or credit ledger. Blocked (409) if the credit it created has already been spent. |
+| SUCCEEDED → REVERSED | Owner `reverse` with reason. **Built (piece 25c)** | **Offline and CREDIT payments only** (409 `NOT_REVERSIBLE` otherwise). Razorpay money must be refunded; a DEPOSIT_ADJUSTMENT belongs to the settlement (piece 27). Invoice recomputed, plus a REVERSAL row in the deposit ledger and a REVERSAL or APPLIED_REVERSAL row in the credit ledger. Blocked (409 `CREDIT_SPENT`) if the credit it created has already been spent. Terminal: a corrected entry is a new payment. |
 
 ### 3.4 Deposit
 
@@ -519,7 +523,7 @@ stateDiagram-v2
 |---|---|---|
 | — → PENDING | Lease activation | none (the DEPOSIT invoice is issued) |
 | PENDING → HELD | A payment on the DEPOSIT invoice succeeds and the balance reaches the required amount | `COLLECTION +applied` per payment, lease credit included. A part payment stays PENDING: ₹20,000 of ₹60,000 is not HELD (`depositStatusFor`, piece 25b) |
-| HELD → PENDING | A collection payment is reversed or refunded | `REVERSAL −amount` |
+| HELD → PENDING | A collection payment is reversed (piece 25c) or refunded, and the balance drops below the required amount | `REVERSAL −applied`. Refused (409) once the deposit is IN_SETTLEMENT or SETTLED |
 | PENDING/HELD → IN_SETTLEMENT | Lease ENDED (MOVED_OUT) | `CREDIT_TRANSFER +x` if the lease had unused credit |
 | — → IN_SETTLEMENT | Lease ENDED with no Deposit row but credit > 0 | `CREDIT_TRANSFER +x` |
 | *(within IN_SETTLEMENT)* | Owner records deductions, rent adjustments, refunds | `DEDUCTION −x` (reason required). `RENT_ADJUSTMENT −x` (also creates a DEPOSIT_ADJUSTMENT payment on the unpaid invoice). `REFUND −x` (payee member, method, UTR; may be split across roommates). The balance can never go below 0 (CHECK). |
@@ -693,6 +697,8 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 | `FLAT_OCCUPIED` | 409 | Activate while the flat has another ACTIVE or NOTICE lease. From the service check under the Flat lock: "Flat 101 already has a live lease (ACTIVE, from 2026-04-01). Cancel this draft, or activate it after that lease has ended." From the backstop (`Lease_one_live_per_flat`, reached only if the Flat lock were bypassed): "Another lease on flat 101 was activated a moment ago. Reload the flat to see it." Same code as the warning on drafts. **Piece 26 obligation:** once `end` exists, the message also points at ending that lease. |
 | `TERM_ENDED` | 409 | Activate a draft whose `endDate` is before today (the Owner's today). `details` point at `endDate`: "This lease's term ended on 2026-11-30, before today. Change the end date or cancel this draft." Ending today is allowed. |
 | `VOID_BLOCKED` | 409 | Void an invoice that something has happened on. The message names every reason (money paid, a payment pending, its credit notes) and the way forward: "INV-2026-000901 can't be voided: ₹10,000 has been paid on it. To lower it, issue a credit note instead." |
+| `NOT_REVERSIBLE` | 409 | Reverse an online payment (refund it instead) or a deposit adjustment. |
+| `CREDIT_SPENT` | 409 | Reverse a payment whose excess became credit that has been used. The message says how much and what to reverse first: "₹3,000 of the credit from RCPT-2026-000004 has been used. First reverse: ₹3,000 credit on INV-2026-000012." |
 | `DEPOSIT_INVOICE` | 409 | A credit note or a void on a DEPOSIT invoice. Changing a deposit comes with the deposit pieces (§6 item 17). |
 | `NO_PRIMARY_TENANT` | 409 | Activate a lease with no PRIMARY member: "This lease has no primary tenant. Set one in the roster before activating." Not reachable through the API (create and PUT require a primary); it's the "at least one" half of the PRIMARY rule (the partial unique index is "at most one"). |
 | `ALREADY_RENEWED` | 409 | Renew on a lease that already has a renewal that isn't CANCELLED. From the check under the source's lock: "This lease already has a renewal draft. Edit that draft, or cancel it to start a new one." From the database's backstop (`Lease_one_renewal_per_lease`, reached only if the lock were bypassed): "This lease was renewed a moment ago. Reload it to see the renewal." Same code, so the UI has one branch; the existing draft's id is already in the source's `renewedBy`. |
@@ -1126,7 +1132,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
   - **Refusals**, all at path `leaseId`: no such lease, 404; DRAFT or CANCELLED, 409 `INVALID_STATUS` ("This lease is DRAFT. A charge can be raised on an ACTIVE, NOTICE or ENDED lease."); an archived member, 409 `ARCHIVED` naming them in roster order ("Priya Sharma and Rahul Verma are archived. Unarchive them before adding money to this lease.").
   - **ENDED leases are chargeable** (damages beyond deposit + credit, SPEC rule 10). A charge then blocks the members' archive until it's paid or voided.
   - **Refusals spend no number:** the transaction rolls back, and so does the Counter's `+1`. The checks still come before `issueInvoice`, so the Counter isn't held while they run. (The mutation test showed it: allocating before the checks wasted no number on a refusal, only an extra one on each success.)
-- **`assertNoArchivedMember`** (`leases.members.ts`): keeps "an archived tenant owes nothing" true after the archive (Phase 4 Q5). A plain read under the Lease lock, which is enough at READ COMMITTED: tenant archive holds the lease `FOR SHARE` from before its guard until its commit. Piece 25 reuses it for reversals.
+- **`assertNoArchivedMember`** (`leases.members.ts`): keeps "an archived tenant owes nothing" true after the archive (Phase 4 Q5). A plain read under the Lease lock, which is enough at READ COMMITTED: tenant archive holds the lease `FOR SHARE` from before its guard until its commit. Reversals use it too (piece 25c).
 - **Reads:**
   - A list row: `id`, `number`, `type`, `status`, `overdue`, `issueDate`, `dueDate`, `periodStart`, `periodEnd`, `totalPaise`, `paidPaise`, `balancePaise` (0 when VOID), `lease { id, status }`, `flat`, `floor`, `building` (ids and names), `billTo { id, name }` (the PRIMARY).
   - The detail adds `lines` (in order), `daysBilled`, `daysInMonth`, `voidedAt`, `voidReason` and `createdAt`.
@@ -1186,7 +1192,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 |---|---|---|---|
 | GET | /payments | O | List (`?from&to&method&status&payerTenantId&leaseId&buildingId&internal`). **Built (piece 25b)** |
 | POST | /invoices/:id/payments | O | Record an offline payment `{method, amountPaise, paidOn, payerTenantId, requestId, reference?}` — excess becomes credit. **Built (piece 25b)** |
-| POST | /payments/:id/reverse | O | Reverse an offline or internal entry `{reason}` |
+| POST | /payments/:id/reverse | O | Reverse an offline or CREDIT payment `{reason}`. **Built (piece 25c)** |
 | POST | /payments/:id/refund | O | Full Razorpay refund `{reason}` |
 | GET | /payments/:id/receipt | O | Receipt PDF |
 | POST | /me/invoices/:id/pay | T | `{amountPaise}` (≤ available) → creates a Razorpay order, returns `orderId` and `keyId` |
@@ -1218,6 +1224,24 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - **R-payarch:** an archive holds the payer's Tenant; the payment waits for it holding nothing: archive 409, payment 201. Without the payer lock the payment holds the Lease and wants the Tenant while the archive wants the Lease: Postgres reports a deadlock and one of them gets a 500.
 - **R-dup:** the same request twice: `[201, 200]`, one payment. Without the Lease lock the second doesn't see the first.
 - **R-dup2:** the same `requestId` on two leases: `[400, 201]`, one payment, one receipt number used. With the P2002 not mapped: 500.
+
+**Reversals (piece 25c)** (`payments.reverse.ts`):
+- **`POST /payments/:id/reverse`** `{ reason }` (strict; 1–500) → **200** `{ payment, invoice, credit: { changePaise, applied, balancePaise } }`. `changePaise` is what the reversal itself did to the lease's credit: negative when an overpayment's credit was taken back, positive when a CREDIT payment's was returned.
+  - **Steps:** an unlocked read for the lease (404) → Lease `FOR UPDATE` → the payment and its invoice, read again (`readReversal`) → the checks → the payment becomes REVERSED → `unpayInvoice` → the credit ledger row → `applyLeaseCredit`, unless it was a CREDIT payment (§2.7) → audit.
+  - **No Tenant lock**, unlike recording one: nothing here writes a tenant reference, so no foreign key reaches for a Tenant row.
+  - **Refusals**, in this order: `NOT_REVERSIBLE`; already reversed, 409 `INVALID_STATUS` ("RCPT-2026-000001 is already reversed."); an archived member, 409 `ARCHIVED` (the lease would owe money again); `CREDIT_SPENT`; a deposit that isn't PENDING or HELD, 409 `INVALID_STATUS`.
+- **The payment keeps its amount, day and receipt number.** The invoice page still lists it, with the reason, and the corrected entry is a new payment with the next number.
+- **The status condition is a second guard:** the UPDATE is `WHERE id = … AND status = 'SUCCEEDED'`, and no row changed means 409. A plain payment's reversal writes no ledger row, so without it nothing in the database would stop the same payment being taken off its invoice twice.
+- **`unpayInvoice`** (`payments.settle.ts`) mirrors `payInvoice`. It's skipped when the payment was all credit: that payment never touched its invoice, which may be VOID by now.
+- **Ledger rows are dated the day of the reversal**, not `paidOn`: the original rows keep the day the money arrived, and corrections never change a past day's statement.
+- **SPEC rule 8:** `PAYMENT_REVERSED` holds the reason and every ledger row it caused: `deposit`, `creditChangePaise`, `creditApplied`.
+- **`allowedActions: ['REVERSE']`** on each payment, by method and status only. Spent credit or an archived member shows up as a 409 on the click, as `RAISE_CHARGE` does.
+
+**Race tests (piece 25c)** (`payments.reverse.races.test.ts`), each 10× on the real code (all pass) and 10× on mutants:
+- **R-spent:** a charge has spent the credit but hasn't committed; reversing its source waits, then gets `CREDIT_SPENT`: `[201, 409]`. Without the Lease lock, 10/10 fail: it reads the old balance, and `Lease_money` (`≥ 0`) refuses the write with a 500.
+- **R-rev2:** one ₹4,000 payment reversed twice at once, beside a ₹5,000 one: one 200, one 409, and ₹5,000 still paid. With neither the Lease lock nor the status condition, 10/10 fail with `[200, 200]`: the payment is taken off twice and no constraint objects.
+  - **Each guard alone is enough, so each single mutant survives, 0/10.** Without the lock, the second UPDATE waits on the payment row and then matches nothing (covered by the condition). Without the condition, the second request reads REVERSED under the lock.
+- **R-revarch:** a reversal pauses after reading "nobody is archived"; the member's archive waits on the Lease, then sees the unpaid invoice: `[200, 409 ARCHIVE_BLOCKED]`. Without the Lease lock, 10/10 fail with `[200, 200]`: an archived tenant owes money.
 
 ### Deposits
 | Method | Path | Who | Purpose |
@@ -1366,9 +1390,11 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
     - Paying a DEPOSIT invoice writes the deposit COLLECTION. Once that exists, credit may pay DEPOSIT invoices too. **Done in piece 25b.**
 17. **Changing a deposit that was billed wrongly.** A DEPOSIT invoice can't be credited or voided (409 `DEPOSIT_INVOICE`). Decide the way to change one with the deposit pieces.
 18. **Credit at move-out (piece 26):** `end` sweeps the credit left on the lease into the deposit. A credit note on an already ENDED lease leaves credit behind too: sweep it while the deposit is IN_SETTLEMENT, refund it from the credit ledger once SETTLED (§2.7).
-19. **Obligations from piece 25b:**
+19. **Obligations from piece 25:**
     - *Phase 5 (online payments):* checkout inserts a payment with a payer, so it locks that Tenant `FOR SHARE`, then the Lease (§1). A capture calls `payInvoice`, never writes the invoice itself.
     - *Piece 26 (`end`):* decide what an unpaid DEPOSIT invoice means once the deposit is IN_SETTLEMENT. Until then `payInvoice` refuses to collect on one (409), and that refusal would also stop `applyLeaseCredit`, so `end` must apply credit *before* the deposit leaves PENDING or HELD, and a later issue on that lease must not find an unpaid DEPOSIT invoice.
+    - *Pieces 26 and 27 (settlement), from 25c:* reversing a collection is refused (409) once the deposit is IN_SETTLEMENT or SETTLED, because the balance being settled must not change underneath. A wrong deposit payment found at that point therefore has no way to be undone yet; the settlement pieces must provide one, or say in the message what to do instead.
+    - *Pieces 26 to 28, from 25c:* `CREDIT_SPENT` names CREDIT payments only, because applying credit is the only way to spend it today. Once credit can also be swept into the deposit, refunded or transferred, the message must name those too. Piece 27 also decides how a DEPOSIT_ADJUSTMENT payment is undone.
     - *Piece 28 (renewal):* the new lease's Deposit row must exist before its top-up DEPOSIT invoice is issued, or waiting credit has no deposit to be collected into.
 
 ---
@@ -1444,3 +1470,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 51. A tenant pays ₹12,000 on a ₹10,000 invoice. Where does the ₹2,000 go, and which rows record it?
 52. The deposit is ₹60,000 and ₹20,000 arrives. What state is the deposit in, and why isn't it HELD?
 53. Why is a receipt numbered in the year it's recorded and not the year the money arrived?
+54. A payment was entered wrongly. Why reverse it instead of editing or deleting it? What does the reversal write?
+55. After reversing a CREDIT payment, why isn't the credit applied again straight away? When will it be used?
+56. Two requests reverse the same payment at once. Which two guards stop it counting twice, and why keep both?
+57. The credit a payment created has been spent. Why refuse the reversal instead of undoing everything that depended on it?

@@ -1,10 +1,12 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 
-// The read that decides how a payment is split. In its own module so the race tests can
-// pause a request right after it (vi.mock only intercepts calls between modules).
+// The reads that decide how a payment is split, and whether one can be reversed. In their own
+// module so the race tests can pause a request right after one (vi.mock only intercepts
+// calls between modules).
 //
-// PRECONDITION: the caller holds the invoice's Lease FOR UPDATE, so nobody can pay, credit
-// or void the invoice between this read and the caller's writes.
+// PRECONDITION for both: the caller holds the invoice's Lease FOR UPDATE, so nobody can pay,
+// credit, void or reverse anything on it between this read and the caller's writes.
+
 export async function readPayable(tx: Prisma.TransactionClient, invoiceId: string) {
   const invoice = await tx.invoice.findUniqueOrThrow({
     where: { id: invoiceId },
@@ -25,4 +27,29 @@ export async function readPayable(tx: Prisma.TransactionClient, invoiceId: strin
     invoice,
     availablePaise: invoice.totalPaise - invoice.paidPaise - pendingPaise,
   };
+}
+
+export async function readReversal(tx: Prisma.TransactionClient, paymentId: string) {
+  return tx.payment.findUniqueOrThrow({
+    where: { id: paymentId },
+    select: {
+      id: true,
+      method: true,
+      status: true,
+      amountPaise: true,
+      appliedPaise: true,
+      receiptNumber: true,
+      invoice: {
+        select: {
+          id: true,
+          leaseId: true,
+          number: true,
+          type: true,
+          totalPaise: true,
+          paidPaise: true,
+          lease: { select: { creditBalancePaise: true } },
+        },
+      },
+    },
+  });
 }

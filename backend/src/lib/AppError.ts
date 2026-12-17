@@ -31,6 +31,8 @@ export type ErrorCode =
   | 'FLAT_OCCUPIED' // activate while the flat has another ACTIVE or NOTICE lease (the message names it)
   | 'TERM_ENDED' // activate a draft whose endDate is already past → change the end date or cancel
   | 'VOID_BLOCKED' // void on an invoice with money paid, a payment pending or a credit note → credit note instead
+  | 'NOT_REVERSIBLE' // reverse on an online payment or a deposit adjustment, which are undone another way
+  | 'CREDIT_SPENT' // reverse a payment whose excess has been used as credit (the message says what to reverse first)
   | 'DEPOSIT_INVOICE' // credit note or void on a DEPOSIT invoice, which follows the deposit's own rules
   | 'NO_PRIMARY_TENANT'; // activate a lease with no PRIMARY member (not reachable through the API)
 

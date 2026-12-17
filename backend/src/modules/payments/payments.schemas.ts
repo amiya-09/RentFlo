@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { PaymentMethod, PaymentStatus } from '../../../generated/prisma/enums.js';
 import { dateOnlySchema } from '../../lib/dates.js';
 import { pageQuerySchema } from '../../lib/pagination.js';
-import { positivePaiseSchema, queryFlagValueSchema } from '../../lib/validation.js';
+import { positivePaiseSchema, queryFlagValueSchema, reasonSchema } from '../../lib/validation.js';
 import { OFFLINE_METHODS } from './payments.rules.js';
 
 // Lowercased, as in leases.schemas.ts: Postgres returns uuids lowercase.
@@ -26,6 +26,11 @@ export const recordPaymentBodySchema = z.strictObject({
 });
 
 export type RecordPaymentBody = z.infer<typeof recordPaymentBodySchema>;
+
+// POST /payments/:id/reverse
+export const reversePaymentBodySchema = z.strictObject({ reason: reasonSchema });
+
+export type ReversePaymentBody = z.infer<typeof reversePaymentBodySchema>;
 
 // GET /payments. Every filter is optional.
 export const listPaymentsQuerySchema = pageQuerySchema

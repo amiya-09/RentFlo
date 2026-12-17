@@ -2,7 +2,12 @@ import { z } from 'zod';
 import { InvoiceStatus, InvoiceType } from '../../../generated/prisma/enums.js';
 import { monthSchema } from '../../lib/dates.js';
 import { pageQuerySchema } from '../../lib/pagination.js';
-import { INT32_MAX, positivePaiseSchema, queryFlagValueSchema } from '../../lib/validation.js';
+import {
+  INT32_MAX,
+  positivePaiseSchema,
+  queryFlagValueSchema,
+  reasonSchema,
+} from '../../lib/validation.js';
 import { CHARGE_LINE_KINDS } from './invoices.rules.js';
 
 // Lowercased, as in leases.schemas.ts: Postgres returns uuids lowercase.
@@ -48,10 +53,6 @@ export const generateRentBodySchema = z.strictObject({
 });
 
 export type GenerateRentBody = z.infer<typeof generateRentBodySchema>;
-
-// Why an invoice was lowered or cancelled. Required: it's printed on the invoice page and
-// kept in the audit log.
-const reasonSchema = z.string().trim().min(1).max(500);
 
 // POST /invoices/:id/credit-notes. The limit (the total minus earlier credit notes) needs
 // the stored invoice, so the service checks it.

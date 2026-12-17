@@ -100,6 +100,7 @@ describe('POST /invoices/:id/credit-notes', () => {
           payer: null,
           reversedAt: null,
           reversalReason: null,
+          allowedActions: ['REVERSE'],
           createdAt: expect.any(String),
         },
       ],

@@ -120,8 +120,12 @@ export async function addCredit(leaseId: string, amountPaise: number): Promise<v
 }
 
 // The sums the database can't check (ARCHITECTURE §2.5), plus the rule that credit is never
-// left beside an invoice it could pay.
-export async function expectLedgerConsistent(leaseId: string): Promise<void> {
+// left beside an invoice it could pay. `creditWaits` skips that last rule, for its one
+// exception: reversing a CREDIT payment puts the credit back on the lease without using it.
+export async function expectLedgerConsistent(
+  leaseId: string,
+  { creditWaits = false }: { creditWaits?: boolean } = {},
+): Promise<void> {
   const lease = await prisma.lease.findUniqueOrThrow({
     where: { id: leaseId },
     include: {
@@ -140,7 +144,7 @@ export async function expectLedgerConsistent(leaseId: string): Promise<void> {
     );
     const payable = ['ISSUED', 'PARTIALLY_PAID'].includes(invoice.status);
     const available = invoice.totalPaise - invoice.paidPaise - sumOf('PENDING', 'amountPaise');
-    if (payable && available > 0) {
+    if (payable && available > 0 && !creditWaits) {
       expect(lease.creditBalancePaise, `credit left beside unpaid ${invoice.number}`).toBe(0);
     }
   }

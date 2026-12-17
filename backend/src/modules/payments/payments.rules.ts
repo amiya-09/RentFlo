@@ -1,4 +1,8 @@
-import type { DepositStatus, PaymentMethod } from '../../../generated/prisma/enums.js';
+import type {
+  CreditTransactionType,
+  DepositStatus,
+  PaymentMethod,
+} from '../../../generated/prisma/enums.js';
 
 // The payment rules as pure values and functions (no database). ARCHITECTURE §2.7, §3.3, §3.4.
 
@@ -16,6 +20,38 @@ export const INTERNAL_METHODS = [
   'CREDIT',
   'DEPOSIT_ADJUSTMENT',
 ] as const satisfies readonly PaymentMethod[];
+
+// What the Owner can undo with a reversal: entries made by hand, and lease credit paying an
+// invoice. Razorpay money really arrived, so it's refunded instead; deposit adjustments
+// belong to the move-out settlement (piece 27).
+export type ReversibleMethod = OfflineMethod | Extract<PaymentMethod, 'CREDIT'>;
+export const REVERSIBLE_METHODS = [
+  ...OFFLINE_METHODS,
+  'CREDIT',
+] as const satisfies readonly ReversibleMethod[];
+
+export function isReversibleMethod(method: PaymentMethod): method is ReversibleMethod {
+  const reversible: readonly PaymentMethod[] = REVERSIBLE_METHODS;
+  return reversible.includes(method);
+}
+
+// The credit ledger row that undoes a payment, or null when it never touched credit.
+// - A CREDIT payment used credit, so its reversal gives all of it back (+).
+// - An offline payment may have created credit from its excess, which is taken back (−).
+export function creditReversalFor(payment: {
+  method: ReversibleMethod;
+  amountPaise: number;
+  appliedPaise: number;
+}): {
+  type: Extract<CreditTransactionType, 'REVERSAL' | 'APPLIED_REVERSAL'>;
+  amountPaise: number;
+} | null {
+  if (payment.method === 'CREDIT') {
+    return { type: 'APPLIED_REVERSAL', amountPaise: payment.amountPaise };
+  }
+  const excessPaise = payment.amountPaise - payment.appliedPaise;
+  return excessPaise === 0 ? null : { type: 'REVERSAL', amountPaise: -excessPaise };
+}
 
 // A deposit being collected is HELD only once all of it is in: ₹20,000 of ₹60,000 stays
 // PENDING. `requiredPaise` is the lease's depositPaise.

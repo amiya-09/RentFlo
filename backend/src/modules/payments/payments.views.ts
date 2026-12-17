@@ -7,6 +7,7 @@ import type {
 } from '../../../generated/prisma/enums.js';
 import { toDateOnly } from '../../lib/dates.js';
 import { flatSelect } from '../leases/leases.views.js';
+import { isReversibleMethod } from './payments.rules.js';
 
 // A payment as the API shows it: on its invoice's page (PaymentView), and in lists, where
 // each row also says which invoice, lease and flat it's for, so the UI never fetches per row.
@@ -41,6 +42,10 @@ export const paymentListSelect = {
 type PaymentRow = Prisma.PaymentGetPayload<{ select: typeof paymentSelect }>;
 type PaymentListRow = Prisma.PaymentGetPayload<{ select: typeof paymentListSelect }>;
 
+// What the Owner can do to the payment, so the UI shows the right buttons. By method and status
+// only: spent credit or an archived member shows up as a 409 on the click.
+export type PaymentAction = 'REVERSE';
+
 export interface PaymentView {
   id: string;
   method: PaymentMethod;
@@ -54,6 +59,7 @@ export interface PaymentView {
   payer: { id: string; name: string } | null; // null on internal payments
   reversedAt: Date | null;
   reversalReason: string | null;
+  allowedActions: PaymentAction[];
   createdAt: Date;
 }
 
@@ -81,6 +87,7 @@ export function toPaymentView(row: PaymentRow): PaymentView {
     payer: row.paidBy === null ? null : { id: row.paidBy.id, name: row.paidBy.user.name },
     reversedAt: row.reversedAt,
     reversalReason: row.reversalReason,
+    allowedActions: row.status === 'SUCCEEDED' && isReversibleMethod(row.method) ? ['REVERSE'] : [],
     createdAt: row.createdAt,
   };
 }

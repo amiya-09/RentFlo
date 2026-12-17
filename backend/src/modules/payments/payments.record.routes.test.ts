@@ -104,6 +104,7 @@ describe('POST /invoices/:id/payments', () => {
       payer: { id: priya, name: 'Priya Sharma' },
       reversedAt: null,
       reversalReason: null,
+      allowedActions: ['REVERSE'],
       createdAt: expect.any(String),
     };
     expect(res.body.payment).toEqual({

@@ -115,6 +115,7 @@ describe('GET /payments', () => {
       payer: null,
       reversedAt: null,
       reversalReason: null,
+      allowedActions: ['REVERSE'],
       createdAt: expect.any(String),
       invoice: { id: second, number: invoiceNumber(902), type: 'CHARGE' },
       lease: { id: sunriseLease, status: 'ACTIVE' },
@@ -123,7 +124,12 @@ describe('GET /payments', () => {
       building: { id: sunrise, name: 'Sunrise Apartments' },
     });
     // Nothing applied yet, but none of it is credit either.
-    expect(pending).toMatchObject({ status: 'PENDING', paidOn: null, creditedPaise: 0 });
+    expect(pending).toMatchObject({
+      status: 'PENDING',
+      paidOn: null,
+      creditedPaise: 0,
+      allowedActions: [],
+    });
   });
 
   it('filters', async () => {

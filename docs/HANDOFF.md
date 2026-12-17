@@ -390,6 +390,7 @@ Details and reasons are in ARCHITECTURE §1 (lock order, "today", warnings, erro
 - A third-party generic class: `Worker<undefined, BillingRun>` (job data, job result), so the processor's return type is checked (`src/worker.ts`, piece 23)
 - Template literal types: `` `${CounterKind}:${number}` `` accepts `INVOICE:2026` but not a mistyped kind or a missing year (`counter.ts`, piece 24)
 - `type` vs `interface`: a type alias fits Prisma's JSON type ("any string key"), an interface doesn't (`CreditApplication` in `credit.apply.ts`, piece 24)
+- Assertion functions: `asserts payment is T & { method: ReversibleMethod }`. The check throws, and after it TypeScript knows the narrower type (`assertReversible` in `payments.reverse.ts`, piece 25c)
 
 ## 8. Open items and known risks
 
@@ -408,9 +409,12 @@ Sources: ARCHITECTURE §3.1 (the lease table) and §6 open items 7–13. Each is
   - **moved:** the agreement PDF goes to Phase 8 (piece 29 was dropped).
 - **Monthly billing job: done in piece 23** (ARCHITECTURE §4.5): BullMQ worker, hourly at :30 IST, current month only, one transaction per lease. Missed whole months show as `previousMonthUnbilled` in the log; the dashboard item is ARCHITECTURE §6 item 15. Credit waiting on a lease pays the new invoice (piece 24).
 - **Credit notes, void and the lease credit ledger: done in piece 24** (ARCHITECTURE §5 "Credit notes, void and lease credit").
-- **Offline payments, receipts and deposit collection: done in piece 25b** (ARCHITECTURE §5 "Offline payments"). Credit now pays DEPOSIT invoices too. Reversals are piece 25c.
+- **Offline payments, receipts and deposit collection: done in piece 25b** (ARCHITECTURE §5 "Offline payments"). Credit now pays DEPOSIT invoices too.
+- **Reversals of offline and credit payments: done in piece 25c** (ARCHITECTURE §5 "Reversals").
 - **Phase 5 obligations from pieces 24 and 25** (ARCHITECTURE §6 items 16 and 19): checkout, webhook and poll lock the payer's Tenant (when they insert a payment), then the Lease; a capture pays its invoice through `payInvoice`; a failed pending payment is followed by `applyLeaseCredit`.
 - **Piece 26 obligation from piece 25:** apply credit before the deposit leaves PENDING or HELD, and decide what an unpaid DEPOSIT invoice means after that; `payInvoice` refuses to collect on it (ARCHITECTURE §6 item 19).
+- **Pieces 26 and 27 obligation from piece 25c (deposit reversals):** reversing a deposit collection is refused with a 409 unless the deposit is PENDING or HELD. The settlement pieces must give the Owner a way to undo a wrong deposit payment found after that, or say in the message what to do (ARCHITECTURE §6 item 19).
+- **Pieces 26 to 28 obligation from piece 25c (`CREDIT_SPENT`):** name the sweep, refund or transfer that used the credit, not only CREDIT payments; piece 27 decides how a DEPOSIT_ADJUSTMENT payment is undone.
 - **Piece 28 obligation from piece 25:** create the renewal's Deposit row before issuing its top-up invoice.
 - **Piece 26 obligation from piece 24:** sweep or refund credit left on an ended lease (ARCHITECTURE §6 item 18).
 - **Piece 26 obligation from piece 22:** the `FLAT_OCCUPIED` message on activate should point at ending the live lease once `end` exists (ARCHITECTURE §6 item 14).

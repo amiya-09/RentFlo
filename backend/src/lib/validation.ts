@@ -53,6 +53,10 @@ export const queryFlagValueSchema = z.stringbool({
 // The usual form: absent means false (`?archived` left out lists live records).
 export const queryFlagSchema = queryFlagValueSchema.default(false);
 
+// Why a money record was corrected (a credit note, a void, a reversal). Required: it's shown
+// beside the record and kept in the audit log.
+export const reasonSchema = z.string().trim().min(1).max(500);
+
 // Money (ARCHITECTURE §1): integer paise, sent as a JSON number. The frontend converts
 // rupees. z.number() doesn't coerce, so "150000" (a string) is a 400, and .int() rejects
 // 1500.5. The upper bound is Postgres's `integer` maximum: above it Postgres would fail

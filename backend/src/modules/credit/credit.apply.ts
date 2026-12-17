@@ -4,7 +4,8 @@ import { payInvoice } from '../payments/payments.settle.js';
 
 // Lease credit paying the lease's invoices (ARCHITECTURE §2.7, SPEC rule 10). Runs in the
 // same transaction whenever credit is created (a credit note, an overpayment)
-// or an invoice is issued, so credit is never left beside an invoice it could pay.
+// or an invoice is issued, so credit is never left beside an invoice it could pay. The one
+// exception: reversing a CREDIT payment leaves its credit waiting (payments.reverse.ts).
 //
 // PRECONDITION: the caller holds the Lease FOR UPDATE (ARCHITECTURE §1, money rows). Every
 // writer of this lease's invoices, payments and credit rows takes that lock first, so the
