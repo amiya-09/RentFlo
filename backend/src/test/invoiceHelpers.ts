@@ -1,10 +1,12 @@
+import { expect } from 'vitest';
 import type { InvoiceStatus, InvoiceType } from '../../generated/prisma/enums.js';
 import { fromDateOnly } from '../lib/dates.js';
 import { prisma } from '../lib/prisma.js';
 
 // Invoices inserted directly, for statuses and dates the API can't produce yet (payments
-// come in piece 25, void in 24). They follow the database rules: Invoice_money (paid between
-// 0 and total), one positive line adding up to the total, a voidedAt on a VOID one.
+// come in piece 25). They follow the database rules: Invoice_money (paid between 0 and
+// total), one positive line adding up to the total, a voidedAt on a VOID one, and a CASH
+// payment behind whatever is paid (paidPaise = Σ appliedPaise).
 
 export function invoiceNumber(n: number, year = 2026): string {
   return `INV-${year}-${String(n).padStart(6, '0')}`;
@@ -46,8 +48,67 @@ export async function addInvoice(
       periodEnd: fixture.periodEnd === undefined ? null : fromDateOnly(fixture.periodEnd),
       voidedAt: status === 'VOID' ? new Date() : null,
       voidReason: status === 'VOID' ? 'Raised by mistake' : null,
+      payments:
+        paidPaise === 0
+          ? {}
+          : {
+              create: [
+                {
+                  method: 'CASH',
+                  status: 'SUCCEEDED',
+                  amountPaise: paidPaise,
+                  appliedPaise: paidPaise,
+                  paidAt: new Date(),
+                },
+              ],
+            },
       lines: { create: [{ kind: 'OTHER', description: `Charge ${n}`, amountPaise: totalPaise }] },
     },
   });
   return invoice.id;
+}
+
+// A Razorpay order in progress: its amount is reserved on the invoice (§2.7).
+export async function addPendingPayment(invoiceId: string, amountPaise: number): Promise<string> {
+  const payment = await prisma.payment.create({
+    data: { invoiceId, method: 'RAZORPAY', amountPaise, appliedPaise: 0 }, // PENDING by default
+  });
+  return payment.id;
+}
+
+// Credit on a lease, with its ledger row (as a renewal's TRANSFER_IN will write it).
+export async function addCredit(leaseId: string, amountPaise: number): Promise<void> {
+  await prisma.$transaction([
+    prisma.creditTransaction.create({
+      data: { leaseId, type: 'TRANSFER_IN', amountPaise, occurredOn: fromDateOnly('2026-12-01') },
+    }),
+    prisma.lease.update({
+      where: { id: leaseId },
+      data: { creditBalancePaise: { increment: amountPaise } },
+    }),
+  ]);
+}
+
+// The sums the database can't check (ARCHITECTURE §2.5), plus the rule that credit is never
+// left beside an invoice it could pay.
+export async function expectLedgerConsistent(leaseId: string): Promise<void> {
+  const lease = await prisma.lease.findUniqueOrThrow({
+    where: { id: leaseId },
+    include: { creditTransactions: true, invoices: { include: { payments: true } } },
+  });
+  const ledger = lease.creditTransactions.reduce((sum, row) => sum + row.amountPaise, 0);
+  expect(lease.creditBalancePaise, 'balance = Σ ledger').toBe(ledger);
+  for (const invoice of lease.invoices) {
+    const sumOf = (status: string, field: 'amountPaise' | 'appliedPaise') =>
+      invoice.payments.filter((p) => p.status === status).reduce((sum, p) => sum + p[field], 0);
+    expect(invoice.paidPaise, `${invoice.number} paid = Σ applied`).toBe(
+      sumOf('SUCCEEDED', 'appliedPaise'),
+    );
+    const payable =
+      invoice.type !== 'DEPOSIT' && ['ISSUED', 'PARTIALLY_PAID'].includes(invoice.status);
+    const available = invoice.totalPaise - invoice.paidPaise - sumOf('PENDING', 'amountPaise');
+    if (payable && available > 0) {
+      expect(lease.creditBalancePaise, `credit left beside unpaid ${invoice.number}`).toBe(0);
+    }
+  }
 }

@@ -121,7 +121,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
    - **Invoice:** issue, credit note, void
    - **Payment:** succeeded, failed, offline recorded, reversed, refunded
    - **Deposit:** every ledger transaction and settlement
-   - **Lease credit:** every ledger transaction
+   - **Lease credit:** every ledger transaction, recorded in the entry of the action that caused it (a credit note's entry and an invoice issue's entry list the credit they applied)
    - **Expense:** create, edit, void
    - **Archival:** archive, unarchive, hard delete (one row per entity changed, including each child a cascade touches). Archiving a tenant whose login is on also writes a login-disable row.
    - **Tenant and security:** tenant invite, login disable/enable, password reset, logout-all. Disabling also expires any pending invite and ends every session; enabling sends no invite. Tenant profile edits are not audited.
@@ -135,11 +135,11 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
 10. **Overpayments and lease credit.** An invoice is never overpaid.
     - **Online:** a payment can't exceed the remaining balance minus amounts reserved by other in-progress payments. This is checked under a row lock.
     - **Offline:** excess on an Owner-recorded payment becomes **lease credit**, stored in an append-only ledger (`OVERPAYMENT`, `CREDIT_NOTE`, `APPLIED`, `REFUND`, `TRANSFER_IN/OUT`, `SETTLEMENT_TRANSFER`, `REVERSAL`).
-    - **Applying credit:** it's applied automatically to the lease's oldest unpaid invoice, otherwise to the next invoice issued.
+    - **Applying credit:** it's applied automatically to the lease's oldest unpaid invoice (a credit note's credit to its own invoice first), otherwise to the next invoice issued.
     - **At move-out:** credit is settled **together with the deposit**. Remaining credit first pays any unpaid invoices. The rest is moved into the deposit ledger (`CREDIT_TRANSFER`), where it can be offset against damages (`DEDUCTION`) or refunded (`REFUND`) as one balance. If the lease had no deposit, a settlement-only Deposit is created. Damages beyond deposit + credit are billed as a `CHARGE` invoice. On renewal, credit is transferred to the new lease instead.
     - **Late online captures:** a capture that arrives after its order expired can't be refused. If the balance was paid meanwhile, its excess also becomes credit and the Owner is alerted.
 11. **Invoices are immutable once issued.**
     - Each invoice is made of lines: `RENT`, `PRORATION_ADJUSTMENT`, `DEPOSIT`, `UTILITY` (future) and `OTHER`.
     - A reduction is a **credit note** (lease credit linked to the invoice). An increase is a supplementary `CHARGE` invoice.
-    - An invoice can be voided only when nothing has been paid on it and no payment is in progress.
+    - An invoice can be voided only when nothing has been paid on it, no payment is in progress and no credit note has been issued on it. Voiding a rent invoice waives that month; a wrong amount needs a credit note.
 12. **Documents** belong to exactly one parent: building, flat, tenant, lease, maintenance request or expense. This is enforced by a database CHECK.

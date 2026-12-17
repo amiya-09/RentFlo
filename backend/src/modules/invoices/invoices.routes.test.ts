@@ -158,6 +158,11 @@ describe('POST /invoices (CHARGE)', () => {
             amountPaise: 90_050,
           },
         ],
+        creditNotes: [],
+        creditedPaise: 0,
+        creditablePaise: 240_050,
+        payments: [],
+        allowedActions: ['ISSUE_CREDIT_NOTE', 'VOID'],
         daysBilled: null,
         daysInMonth: null,
         voidedAt: null,
@@ -201,6 +206,7 @@ describe('POST /invoices (CHARGE)', () => {
         { kind: 'OTHER', description: 'Plumber visit', amountPaise: 150_000 },
         { kind: 'UTILITY', description: 'Electricity: November', amountPaise: 90_050 },
       ],
+      creditApplied: [], // no credit on this lease (credit.apply.test.ts)
     });
 
     // The next one counts on.

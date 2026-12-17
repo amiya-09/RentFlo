@@ -5,7 +5,7 @@ export type WarningCode =
   | 'FLAT_NUMBER_IN_BUILDING'
   | 'FLAT_OCCUPIED'
   | 'NOTICE_SHORTER_THAN_AGREED'
-  | 'RENT_MONTH_WAIVED' // generate found a VOID rent invoice: the month was waived (piece 21)
+  | 'RENT_MONTH_WAIVED' // a rent invoice is VOID, so its month can't be billed again (void, piece 24; generate, piece 21)
   | 'BACKDATED_START'; // activation billed only the current month of a lease that began earlier (piece 22)
 
 export interface Warning {

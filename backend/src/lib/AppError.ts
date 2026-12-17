@@ -30,6 +30,8 @@ export type ErrorCode =
   | 'ALREADY_RENEWED' // renew on a lease that already has a renewal that isn't cancelled → edit or cancel that one
   | 'FLAT_OCCUPIED' // activate while the flat has another ACTIVE or NOTICE lease (the message names it)
   | 'TERM_ENDED' // activate a draft whose endDate is already past → change the end date or cancel
+  | 'VOID_BLOCKED' // void on an invoice with money paid, a payment pending or a credit note → credit note instead
+  | 'DEPOSIT_INVOICE' // credit note or void on a DEPOSIT invoice, which follows the deposit's own rules
   | 'NO_PRIMARY_TENANT'; // activate a lease with no PRIMARY member (not reachable through the API)
 
 // Which request field an error is about, so a form can show the message next to it.

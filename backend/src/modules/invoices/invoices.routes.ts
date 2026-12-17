@@ -2,9 +2,11 @@ import { Router } from 'express';
 import { requireAuth, requireRole } from '../../middleware/requireAuth.js';
 import {
   createChargeInvoiceHandler,
+  createCreditNoteHandler,
   generateRentInvoiceHandler,
   getInvoiceHandler,
   listInvoicesHandler,
+  voidInvoiceHandler,
 } from './invoices.controller.js';
 
 // Mounted at /api/v1/invoices (app.ts). Owner-only, guarded on the whole router. The tenant
@@ -18,3 +20,5 @@ invoicesRouter.post('/', createChargeInvoiceHandler); // CHARGE only
 // RENT for one month (piece 21). A POST, so it can't clash with GET /:id; listed first anyway.
 invoicesRouter.post('/generate', generateRentInvoiceHandler);
 invoicesRouter.get('/:id', getInvoiceHandler);
+invoicesRouter.post('/:id/credit-notes', createCreditNoteHandler);
+invoicesRouter.post('/:id/void', voidInvoiceHandler);

@@ -1,0 +1,124 @@
+import type { Prisma } from '../../../generated/prisma/client.js';
+import { computeInvoiceStatus, UNPAID_INVOICE_STATUSES } from '../invoices/invoices.rules.js';
+
+// Lease credit paying the lease's invoices (ARCHITECTURE §2.7, SPEC rule 10). Runs in the
+// same transaction whenever credit is created (a credit note; an overpayment in piece 25)
+// or an invoice is issued, so credit is never left beside an invoice it could pay.
+//
+// PRECONDITION: the caller holds the Lease FOR UPDATE (ARCHITECTURE §1, money rows). Every
+// writer of this lease's invoices, payments and credit rows takes that lock first, so the
+// plain reads here are exact and the writes never wait. That matters: callers run this
+// while holding the Counter, which every issue in the system queues on.
+
+// A `type`, not an `interface`, because it's stored in the audit row's JSON. Prisma's JSON
+// type accepts objects with "any string key", and TypeScript gives that to a type alias
+// but not to an interface (which another file could reopen and add fields to).
+export type CreditApplication = {
+  invoiceId: string;
+  number: string;
+  paymentId: string; // the CREDIT payment; with it, the APPLIED ledger row can be found
+  amountPaise: number;
+};
+
+export interface AppliedCredit {
+  applied: CreditApplication[];
+  balancePaise: number; // credit still on the lease afterwards
+}
+
+export interface ApplyCreditOptions {
+  today: Date; // the Owner's today, for the ledger rows
+  first?: string; // this invoice before any other: the one a credit note was written for
+}
+
+export async function applyLeaseCredit(
+  tx: Prisma.TransactionClient,
+  leaseId: string,
+  { today, first }: ApplyCreditOptions,
+): Promise<AppliedCredit> {
+  // Through `tx`: a credit note's own credit isn't committed yet, so only tx can see it.
+  const lease = await tx.lease.findUniqueOrThrow({
+    where: { id: leaseId },
+    select: { creditBalancePaise: true },
+  });
+  let balancePaise = lease.creditBalancePaise;
+  if (balancePaise === 0) {
+    return { applied: [], balancePaise };
+  }
+
+  // Oldest unpaid first (by due date; ids are in creation order). Not DEPOSIT invoices:
+  // money paid on one must also enter the deposit ledger, which piece 25 builds.
+  const unpaid = await tx.invoice.findMany({
+    where: { leaseId, status: { in: [...UNPAID_INVOICE_STATUSES] }, type: { not: 'DEPOSIT' } },
+    select: {
+      id: true,
+      number: true,
+      totalPaise: true,
+      paidPaise: true,
+      // Razorpay orders in progress: their money is promised to the invoice, so credit
+      // mustn't take its place (§2.7 "Reservation").
+      payments: { where: { status: 'PENDING' }, select: { amountPaise: true } },
+    },
+    orderBy: [{ dueDate: 'asc' }, { id: 'asc' }],
+  });
+  const ordered = [
+    ...unpaid.filter((invoice) => invoice.id === first),
+    ...unpaid.filter((invoice) => invoice.id !== first),
+  ];
+
+  const applied: CreditApplication[] = [];
+  for (const invoice of ordered) {
+    const reserved = invoice.payments.reduce((sum, payment) => sum + payment.amountPaise, 0);
+    const available = invoice.totalPaise - invoice.paidPaise - reserved;
+    const amountPaise = Math.min(balancePaise, available);
+    if (amountPaise <= 0) {
+      continue; // the credit is used up, or this invoice is fully reserved
+    }
+    // An internal payment, so paidPaise = Σ appliedPaise stays the one rule (§2.4). No
+    // receipt number: no money arrived.
+    const payment = await tx.payment.create({
+      data: {
+        invoiceId: invoice.id,
+        method: 'CREDIT',
+        status: 'SUCCEEDED',
+        amountPaise,
+        appliedPaise: amountPaise,
+        paidAt: new Date(),
+      },
+      select: { id: true },
+    });
+    await tx.creditTransaction.create({
+      data: {
+        leaseId,
+        type: 'APPLIED',
+        amountPaise: -amountPaise,
+        paymentId: payment.id,
+        occurredOn: today,
+      },
+    });
+    await tx.invoice.update({
+      where: { id: invoice.id },
+      data: {
+        paidPaise: { increment: amountPaise },
+        status: computeInvoiceStatus(invoice.totalPaise, invoice.paidPaise + amountPaise, null),
+      },
+    });
+    balancePaise -= amountPaise;
+    applied.push({
+      invoiceId: invoice.id,
+      number: invoice.number,
+      paymentId: payment.id,
+      amountPaise,
+    });
+  }
+
+  if (applied.length > 0) {
+    await tx.lease.update({
+      where: { id: leaseId },
+      // A decrement, not `set`: if a caller ever forgot the lock, Lease_money (balance >= 0)
+      // would stop credit being spent twice instead of one update silently losing the other.
+      data: { creditBalancePaise: { decrement: lease.creditBalancePaise - balancePaise } },
+    });
+  }
+  // Whatever is left waits for the next invoice, or the move-out settlement (piece 26).
+  return { applied, balancePaise };
+}

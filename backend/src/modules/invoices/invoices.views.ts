@@ -4,6 +4,8 @@ import type {
   InvoiceStatus,
   InvoiceType,
   LeaseStatus,
+  PaymentMethod,
+  PaymentStatus,
 } from '../../../generated/prisma/enums.js';
 import { toDateOnly } from '../../lib/dates.js';
 import { flatSelect } from '../leases/leases.views.js';
@@ -34,6 +36,30 @@ export const invoiceDetailInclude = {
   lines: {
     select: { id: true, kind: true, description: true, amountPaise: true },
     orderBy: { sortOrder: 'asc' },
+  },
+  creditNotes: {
+    where: { type: 'CREDIT_NOTE' },
+    select: {
+      id: true,
+      number: true,
+      amountPaise: true,
+      reason: true,
+      occurredOn: true,
+      createdAt: true,
+    },
+    orderBy: { id: 'asc' },
+  },
+  payments: {
+    select: {
+      id: true,
+      method: true,
+      status: true,
+      amountPaise: true,
+      appliedPaise: true,
+      paidAt: true,
+      receiptNumber: true,
+    },
+    orderBy: { id: 'asc' },
   },
 } satisfies Prisma.InvoiceInclude;
 
@@ -67,9 +93,36 @@ export interface InvoiceLineView {
   amountPaise: number;
 }
 
-// Payments (piece 25) and credit notes (piece 24) join as extra keys.
+export interface CreditNoteView {
+  id: string;
+  number: string | null; // always set on a credit note (CHECK CreditTransaction_links)
+  amountPaise: number;
+  reason: string | null;
+  occurredOn: string; // YYYY-MM-DD
+  createdAt: Date;
+}
+
+// What reduced the balance. Only CREDIT payments exist until piece 25 adds real ones.
+export interface InvoicePaymentView {
+  id: string;
+  method: PaymentMethod;
+  status: PaymentStatus;
+  amountPaise: number;
+  appliedPaise: number;
+  paidAt: Date | null;
+  receiptNumber: string | null;
+}
+
+// What the Owner can do to the invoice, so the UI shows the right buttons.
+export type InvoiceAction = 'ISSUE_CREDIT_NOTE' | 'VOID';
+
 export interface InvoiceDetail extends InvoiceListItem {
   lines: InvoiceLineView[];
+  creditNotes: CreditNoteView[];
+  creditedPaise: number; // Σ credit notes
+  creditablePaise: number; // the most a new credit note can be for; 0 when there can't be one
+  payments: InvoicePaymentView[];
+  allowedActions: InvoiceAction[];
   daysBilled: number | null;
   daysInMonth: number | null;
   voidedAt: Date | null;
@@ -108,9 +161,33 @@ export function toInvoiceListItem(row: InvoiceListRow, today: Date): InvoiceList
 }
 
 export function toInvoiceDetail(row: InvoiceDetailRow, today: Date): InvoiceDetail {
+  const creditedPaise = row.creditNotes.reduce((sum, note) => sum + note.amountPaise, 0);
+  // The same rules the two endpoints check under the lock, so a button that shows is
+  // refused only if something changed since the page loaded. DEPOSIT invoices have neither.
+  const correctable = row.type !== 'DEPOSIT' && row.status !== 'VOID';
+  const creditablePaise = correctable ? row.totalPaise - creditedPaise : 0;
+  const untouched =
+    row.paidPaise === 0 &&
+    row.creditNotes.length === 0 &&
+    !row.payments.some((payment) => payment.status === 'PENDING');
+  const allowedActions: InvoiceAction[] = [];
+  if (creditablePaise > 0) {
+    allowedActions.push('ISSUE_CREDIT_NOTE');
+  }
+  if (correctable && untouched) {
+    allowedActions.push('VOID');
+  }
   return {
     ...toInvoiceListItem(row, today),
     lines: row.lines,
+    creditNotes: row.creditNotes.map((note) => ({
+      ...note,
+      occurredOn: toDateOnly(note.occurredOn),
+    })),
+    creditedPaise,
+    creditablePaise,
+    payments: row.payments,
+    allowedActions,
     daysBilled: row.daysBilled,
     daysInMonth: row.daysInMonth,
     voidedAt: row.voidedAt,

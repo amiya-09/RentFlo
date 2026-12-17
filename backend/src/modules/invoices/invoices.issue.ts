@@ -4,6 +4,7 @@ import { recordAudit } from '../../lib/audit.js';
 import type { BillingSettings } from '../../lib/billingSettings.js';
 import { allocateNumber } from '../../lib/counter.js';
 import { toDateOnly } from '../../lib/dates.js';
+import { applyLeaseCredit } from '../credit/credit.apply.js';
 import {
   checkLines,
   computeInvoiceStatus,
@@ -13,7 +14,7 @@ import {
 
 // The one way an invoice comes into existence (ARCHITECTURE §3.2): the Owner's CHARGE
 // (piece 20), RENT (21), activation's DEPOSIT and first RENT (22), the monthly job (23) and
-// renewal top-ups (28) all call this. Piece 24 adds applyLeaseCredit at the end.
+// renewal top-ups (28) all call this. Credit waiting on the lease pays it at once (piece 24).
 //
 // PRECONDITION: the caller holds the Lease FOR UPDATE (ARCHITECTURE §1, money rows) and has
 // read the billing settings and "today" after its locks. The rule-4 race tests check the
@@ -54,7 +55,8 @@ export async function issueInvoice(
   const status = computeInvoiceStatus(totalPaise, 0, null); // ISSUED
   // The year of the Owner's issue date: issueDate is UTC midnight of their calendar day, so
   // its UTC year is that day's year (1 Jan 00:30 in India is numbered in the new year).
-  // The LAST lock (counter.ts): everything after it touches only this invoice's own rows.
+  // The LAST lock (counter.ts): everything after it touches only rows of the lease the
+  // caller holds, so this never waits while the whole system queues on the Counter (R-ctr).
   const number = await allocateNumber(tx, 'INVOICE', input.issueDate.getUTCFullYear());
 
   const period = input.period ?? null;
@@ -83,6 +85,9 @@ export async function issueInvoice(
     select: { id: true, number: true },
   });
 
+  // Credit waiting on the lease goes to its oldest unpaid invoice, usually this new one.
+  const credit = await applyLeaseCredit(tx, input.leaseId, { today: input.issueDate });
+
   await recordAudit(tx, {
     ...input.actor,
     action: 'INVOICE_ISSUED',
@@ -109,6 +114,8 @@ export async function issueInvoice(
         description: line.description,
         amountPaise: line.amountPaise,
       })),
+      // The credit ledger rows this issue caused (SPEC rule 8).
+      creditApplied: credit.applied,
     },
   });
   return invoice;

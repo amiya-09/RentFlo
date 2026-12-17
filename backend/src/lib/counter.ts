@@ -7,10 +7,16 @@ import type { Prisma } from '../../generated/prisma/client.js';
 // Why not a Postgres SEQUENCE: nextval() is never rolled back, so a failed issue would
 // leave a hole in the numbering, which an auditor reads as a missing (deleted?) invoice.
 //
-// Piece 25 adds 'RECEIPT' (RCPT-2026-000001) to the union and the prefix table.
-export type CounterKind = 'INVOICE';
+// Each kind counts on its own row, so credit notes and invoices don't queue behind each
+// other. Piece 25 adds 'RECEIPT' (RCPT-2026-000001) to the union and the prefix table.
+export type CounterKind = 'INVOICE' | 'CREDIT_NOTE';
 
-const PREFIX = { INVOICE: 'INV' } as const satisfies Record<CounterKind, string>;
+const PREFIX = { INVOICE: 'INV', CREDIT_NOTE: 'CN' } as const satisfies Record<CounterKind, string>;
+
+// A template literal type: the string pattern "<a CounterKind>:<a number>". 'INVOICE:2026'
+// fits it; 'CREDITNOTE:2026' or a key with no year doesn't compile. A mistyped key would
+// otherwise start a second series from 1 without any error.
+type CounterKey = `${CounterKind}:${number}`;
 
 // INV-2026-000123. padStart only adds zeros: past 999,999 the number simply grows a digit.
 export function formatNumber(kind: CounterKind, year: number, value: number): string {
@@ -28,15 +34,15 @@ export function formatNumber(kind: CounterKind, year: number, value: number): st
 //
 // Always the LAST lock a transaction takes (ARCHITECTURE §1 Lock order). Every issue in the
 // system queues on this row, so it should be held as briefly as possible, and a transaction
-// holding it must never wait for another lock: after it, only the new invoice's own rows
-// (under the Lease lock the caller already holds) are written. issueInvoice is its only
-// caller, and it runs after the caller's locks.
+// holding it must never wait for another lock: after it, only rows of the lease the caller
+// already holds FOR UPDATE are written (the new invoice or credit note, and the credit
+// applied to that lease's invoices). Its callers are issueInvoice and issueCreditNote.
 export async function allocateNumber(
   tx: Prisma.TransactionClient,
   kind: CounterKind,
   year: number,
 ): Promise<string> {
-  const key = `${kind}:${year}`;
+  const key: CounterKey = `${kind}:${year}`;
   const rows = await tx.$queryRaw<{ value: number }[]>`
     INSERT INTO "Counter" (key, value) VALUES (${key}, 1)
     ON CONFLICT (key) DO UPDATE SET value = "Counter".value + 1

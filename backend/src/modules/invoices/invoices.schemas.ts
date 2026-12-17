@@ -49,6 +49,24 @@ export const generateRentBodySchema = z.strictObject({
 
 export type GenerateRentBody = z.infer<typeof generateRentBodySchema>;
 
+// Why an invoice was lowered or cancelled. Required: it's printed on the invoice page and
+// kept in the audit log.
+const reasonSchema = z.string().trim().min(1).max(500);
+
+// POST /invoices/:id/credit-notes. The limit (the total minus earlier credit notes) needs
+// the stored invoice, so the service checks it.
+export const createCreditNoteBodySchema = z.strictObject({
+  amountPaise: positivePaiseSchema,
+  reason: reasonSchema,
+});
+
+export type CreateCreditNoteBody = z.infer<typeof createCreditNoteBodySchema>;
+
+// POST /invoices/:id/void
+export const voidInvoiceBodySchema = z.strictObject({ reason: reasonSchema });
+
+export type VoidInvoiceBody = z.infer<typeof voidInvoiceBodySchema>;
+
 // GET /invoices. Every filter is optional; `overdue` left out lists both kinds.
 export const listInvoicesQuerySchema = pageQuerySchema.extend({
   status: z.enum(InvoiceStatus).optional(),

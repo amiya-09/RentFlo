@@ -388,6 +388,8 @@ Details and reasons are in ARCHITECTURE §1 (lock order, "today", warnings, erro
 - Top-level `await` in an ES module (`"module": "NodeNext"`): `src/worker.ts` awaits the scheduler upsert before starting the worker (piece 23)
 - A generic function with a constraint: `loadEnv<S extends z.ZodType>(schema: S): z.infer<S>` returns the type of whichever schema it's given (`src/config/coreEnv.ts`, piece 23)
 - A third-party generic class: `Worker<undefined, BillingRun>` (job data, job result), so the processor's return type is checked (`src/worker.ts`, piece 23)
+- Template literal types: `` `${CounterKind}:${number}` `` accepts `INVOICE:2026` but not a mistyped kind or a missing year (`counter.ts`, piece 24)
+- `type` vs `interface`: a type alias fits Prisma's JSON type ("any string key"), an interface doesn't (`CreditApplication` in `credit.apply.ts`, piece 24)
 
 ## 8. Open items and known risks
 
@@ -404,7 +406,10 @@ Sources: ARCHITECTURE §3.1 (the lease table) and §6 open items 7–13. Each is
   - side effects: Deposit (PENDING) + DEPOSIT invoice; the current month's RENT (D1); invites after the commit; audit `LEASE_ACTIVATED`;
   - `endDate` already past → refused, 409 `TERM_ENDED` (§6 item 7);
   - **moved:** the agreement PDF goes to Phase 8 (piece 29 was dropped).
-- **Monthly billing job: done in piece 23** (ARCHITECTURE §4.5): BullMQ worker, hourly at :30 IST, current month only, one transaction per lease. Missed whole months show as `previousMonthUnbilled` in the log; the dashboard item is ARCHITECTURE §6 item 15. Piece 24 adds `applyLeaseCredit` to invoice issue, which the job then gets for free.
+- **Monthly billing job: done in piece 23** (ARCHITECTURE §4.5): BullMQ worker, hourly at :30 IST, current month only, one transaction per lease. Missed whole months show as `previousMonthUnbilled` in the log; the dashboard item is ARCHITECTURE §6 item 15. Credit waiting on a lease pays the new invoice (piece 24).
+- **Credit notes, void and the lease credit ledger: done in piece 24** (ARCHITECTURE §5 "Credit notes, void and lease credit").
+- **Piece 25 obligations from piece 24** (ARCHITECTURE §6 item 16): a ledger row for reversing a CREDIT payment (the sign CHECK allows REVERSAL only as a negative); every payment path locks the Lease first; `applyLeaseCredit` when a reservation is released; the deposit COLLECTION, then credit may pay DEPOSIT invoices.
+- **Piece 26 obligation from piece 24:** sweep or refund credit left on an ended lease (ARCHITECTURE §6 item 18).
 - **Piece 26 obligation from piece 22:** the `FLAT_OCCUPIED` message on activate should point at ending the live lease once `end` exists (ARCHITECTURE §6 item 14).
 - **First money code path:** lock the Lease `FOR UPDATE` first (section 5 rule 4), and add **a pause test against tenant archive** for it. **Done in piece 20.**
 - **End (move-out), ACTIVE/NOTICE → ENDED:**

@@ -116,6 +116,11 @@ describe('POST /invoices/generate', () => {
             amountPaise: RENT,
           },
         ],
+        creditNotes: [],
+        creditedPaise: 0,
+        creditablePaise: RENT,
+        payments: [],
+        allowedActions: ['ISSUE_CREDIT_NOTE', 'VOID'],
         daysBilled: 31,
         daysInMonth: 31,
         voidedAt: null,
@@ -137,6 +142,7 @@ describe('POST /invoices/generate', () => {
       dueDate: '2026-12-14',
       period: { start: '2026-12-01', end: '2026-12-31', daysBilled: 31, daysInMonth: 31 },
       lines: [{ kind: 'RENT', description: 'Rent — December 2026', amountPaise: RENT }],
+      creditApplied: [],
     });
   });
 

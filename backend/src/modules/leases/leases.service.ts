@@ -99,6 +99,7 @@ export interface LeaseDetail extends Omit<LeaseView, 'tenants'>, LeaseInvoices {
   updatedAt: Date;
   previousLease: { id: string; status: LeaseStatus } | null;
   renewedBy: { id: string; status: LeaseStatus } | null; // the renewal that isn't CANCELLED
+  creditBalancePaise: number; // unspent lease credit; the statement is GET /leases/:id/credit
   deposit: LeaseDeposit | null; // null until activation, and for a lease with no deposit
   allowedActions: LeaseAction[];
 }
@@ -168,6 +169,7 @@ function toLeaseDetail(row: LeaseDetailRow, now: Date, money: LeaseInvoices): Le
     updatedAt: row.updatedAt,
     previousLease: row.previousLease,
     renewedBy: row.renewals[0] ?? null,
+    creditBalancePaise: row.creditBalancePaise,
     deposit: row.deposit === null ? null : { ...row.deposit, requiredPaise: row.depositPaise },
     allowedActions: allowedActionsFor(row.status, row.previousLeaseId),
     ...money,

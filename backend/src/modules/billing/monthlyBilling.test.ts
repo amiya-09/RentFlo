@@ -3,7 +3,7 @@ import type { LeaseStatus } from '../../../generated/prisma/enums.js';
 import { allocateNumber } from '../../lib/counter.js';
 import { fromDateOnly } from '../../lib/dates.js';
 import { prisma } from '../../lib/prisma.js';
-import { addInvoice } from '../../test/invoiceHelpers.js';
+import { addCredit, addInvoice, expectLedgerConsistent } from '../../test/invoiceHelpers.js';
 import { addLeaseWithRoster, flatsOnOneFloor, newTenant } from '../../test/leaseHelpers.js';
 import { ownerToken, wait, type LeaseFixture } from '../../test/propertyHelpers.js';
 import { pauseAfter, track } from '../../test/raceHelpers.js';
@@ -263,6 +263,23 @@ describe('runMonthlyBilling', () => {
     expect(await prisma.counter.findMany()).toEqual(counter);
     expect(await prisma.auditLog.count()).toBe(audits);
     expect(await prisma.invoice.count({ where: { type: 'RENT' } })).toBe(3);
+  });
+
+  it('pays the new invoice from credit waiting on the lease, as SYSTEM', async () => {
+    const { lease } = await setup();
+    const leaseId = await lease(0, 'ACTIVE');
+    await addCredit(leaseId, 500_000);
+
+    expect(await runMonthlyBilling(AT.dec1_0030)).toMatchObject({ ...ZERO, created: 1 });
+
+    const invoice = await prisma.invoice.findFirstOrThrow({ where: { leaseId } });
+    expect(invoice).toMatchObject({ status: 'PARTIALLY_PAID', paidPaise: 500_000 });
+    await expectLedgerConsistent(leaseId);
+    const audit = await prisma.auditLog.findFirstOrThrow({ where: { action: 'INVOICE_ISSUED' } });
+    expect(audit).toMatchObject({
+      actorType: 'SYSTEM',
+      after: { creditApplied: [{ invoiceId: invoice.id, amountPaise: 500_000 }] },
+    });
   });
 
   it('one lease failing rolls back only that lease; the next run bills it', async () => {
