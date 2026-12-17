@@ -585,10 +585,11 @@ model CreditTransaction {
   id            String                 @id @default(uuid(7)) @db.Uuid
   leaseId       String                 @db.Uuid
   type          CreditTransactionType
+  number        String?                @unique // CREDIT_NOTE only (CHECK): "CN-2026-000001", its own gapless series from Counter
   amountPaise   Int // signed: + into credit, − out of it (CHECK sign matches type)
   reason        String? // required for CREDIT_NOTE and REVERSAL (validated by Zod)
   paymentId     String?                @db.Uuid // OVERPAYMENT/REVERSAL: the source payment; APPLIED: the CREDIT payment it created
-  invoiceId     String?                @db.Uuid // CREDIT_NOTE only: the invoice being reduced
+  invoiceId     String?                @db.Uuid // CREDIT_NOTE: the invoice being reduced (required, CHECK)
   payeeTenantId String?                @db.Uuid // REFUND only
   refundMethod  OutgoingPaymentMethod? // REFUND only
   reference     String? // REFUND only: UTR / cheque number
@@ -783,7 +784,7 @@ model WebhookEvent {
 // Gapless counters for invoice and receipt numbers. Incremented with
 // UPDATE ... RETURNING inside the same transaction, so a rollback returns the number.
 model Counter {
-  key   String @id // "INVOICE:2026", "RECEIPT:2026"
+  key   String @id // "INVOICE:2026", "CREDIT_NOTE:2026", "RECEIPT:2026"
   value Int    @default(0)
 }
 

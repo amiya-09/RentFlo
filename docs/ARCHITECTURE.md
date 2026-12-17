@@ -147,6 +147,7 @@ Postgres creates indexes for primary keys and `@unique` automatically, but **not
 | `CreditTransaction(paymentId, type)` unique | Idempotency: a payment creates at most one OVERPAYMENT, APPLIED or REVERSAL row. |
 | `CreditTransaction(leaseId, createdAt)` | Credit statement in order. |
 | `CreditTransaction(invoiceId)` | Credit notes on the invoice page. |
+| `CreditTransaction(number)` unique (piece 24a) | Two credit notes can't share a number. Null on every other type; a unique index allows any number of nulls. |
 | `MaintenanceRequest.number` unique | Friendly "#42" reference. |
 | `MaintenanceRequest(status, createdAt)` | Owner's queue and the auto-close cron. |
 | `MaintenanceRequest(buildingId, status)` | Per-building view. |
@@ -233,6 +234,12 @@ ALTER TABLE "DepositTransaction" ADD CONSTRAINT "DepositTransaction_sign" CHECK 
 ALTER TABLE "CreditTransaction" ADD CONSTRAINT "CreditTransaction_sign" CHECK (
   ("type" IN ('OVERPAYMENT','CREDIT_NOTE','TRANSFER_IN') AND "amountPaise" > 0) OR
   ("type" NOT IN ('OVERPAYMENT','CREDIT_NOTE','TRANSFER_IN') AND "amountPaise" < 0));
+-- Added by migration 20261217164703_credit_note_number (piece 24a):
+ALTER TABLE "CreditTransaction" ADD CONSTRAINT "CreditTransaction_links" CHECK (
+  ("type" <> 'CREDIT_NOTE'
+    OR ("number" IS NOT NULL AND "invoiceId" IS NOT NULL AND "reason" IS NOT NULL))
+  AND ("number" IS NULL OR "type" = 'CREDIT_NOTE')
+  AND ("type" <> 'APPLIED' OR "paymentId" IS NOT NULL));
 
 -- Expenses
 ALTER TABLE "Expense" ADD CONSTRAINT "Expense_money" CHECK ("amountPaise" > 0);
@@ -258,6 +265,9 @@ A trigger could enforce these in the database, but it would hide business logic 
   - All 15 objects (3 partial indexes, 12 CHECKs) are present, and rolled-back test inserts were rejected by them.
 - Prisma 7.10 ignores CHECK constraints and partial indexes it didn't create, rather than trying to drop them.
 - Migration `20261209120000_one_renewal_per_lease` (piece 16) is hand-written: it drops `Lease_previousLeaseId_key` (what Prisma itself would generate for removing `@unique`) and creates the partial index. The schema declares no index on `previousLeaseId`, so Prisma expects none of its own and ignores the partial one. The same three checks apply: `migrate dev` must not offer another migration, `migrate diff` must print an empty migration, and `pg_indexes` must list `Lease_one_renewal_per_lease` with its `WHERE` and no `Lease_previousLeaseId_key`. `leases.indexes.test.ts` checks the rule with direct inserts.
+- Migration `20261217164703_credit_note_number` (piece 24a) is hand-written too: the `number` column and its unique index (the same SQL Prisma generates for the schema change) plus the `CreditTransaction_links` CHECK. `credit.constraints.test.ts` checks every clause with direct inserts.
+  - **It constrains only what's certain.** A credit note has its number, invoice and reason; only a credit note has a number; an APPLIED row names the CREDIT payment it made.
+  - **`invoiceId` isn't limited to credit notes.** No other type sets it today, but a later one could want to (a REVERSAL naming the invoice whose payment was undone, say), and a CHECK that guessed wrong would need another migration. A row with an extra `invoiceId` misleads nobody; a credit note without one is meaningless, so only that direction is enforced.
 - **Use `migrate diff` for this check.** `migrate dev --create-only --name x` *always* writes a migration file, even an empty one, so an empty file is not a sign of drift.
 
 ### 2.6 Roommates (LeaseTenant)
