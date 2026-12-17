@@ -1,8 +1,9 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
-import { computeInvoiceStatus, UNPAID_INVOICE_STATUSES } from '../invoices/invoices.rules.js';
+import { UNPAID_INVOICE_STATUSES } from '../invoices/invoices.rules.js';
+import { payInvoice } from '../payments/payments.settle.js';
 
 // Lease credit paying the lease's invoices (ARCHITECTURE §2.7, SPEC rule 10). Runs in the
-// same transaction whenever credit is created (a credit note; an overpayment in piece 25)
+// same transaction whenever credit is created (a credit note, an overpayment)
 // or an invoice is issued, so credit is never left beside an invoice it could pay.
 //
 // PRECONDITION: the caller holds the Lease FOR UPDATE (ARCHITECTURE §1, money rows). Every
@@ -45,13 +46,15 @@ export async function applyLeaseCredit(
     return { applied: [], balancePaise };
   }
 
-  // Oldest unpaid first (by due date; ids are in creation order). Not DEPOSIT invoices:
-  // money paid on one must also enter the deposit ledger, which piece 25 builds.
+  // Oldest unpaid first (by due date; ids are in creation order), whatever its type. A DEPOSIT
+  // invoice too: payInvoice records the money as collected (piece 25).
   const unpaid = await tx.invoice.findMany({
-    where: { leaseId, status: { in: [...UNPAID_INVOICE_STATUSES] }, type: { not: 'DEPOSIT' } },
+    where: { leaseId, status: { in: [...UNPAID_INVOICE_STATUSES] } },
     select: {
       id: true,
+      leaseId: true,
       number: true,
+      type: true,
       totalPaise: true,
       paidPaise: true,
       // Razorpay orders in progress: their money is promised to the invoice, so credit
@@ -96,12 +99,10 @@ export async function applyLeaseCredit(
         occurredOn: today,
       },
     });
-    await tx.invoice.update({
-      where: { id: invoice.id },
-      data: {
-        paidPaise: { increment: amountPaise },
-        status: computeInvoiceStatus(invoice.totalPaise, invoice.paidPaise + amountPaise, null),
-      },
+    await payInvoice(tx, invoice, {
+      id: payment.id,
+      appliedPaise: amountPaise,
+      occurredOn: today,
     });
     balancePaise -= amountPaise;
     applied.push({

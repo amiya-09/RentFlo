@@ -8,10 +8,14 @@ import type { Prisma } from '../../generated/prisma/client.js';
 // leave a hole in the numbering, which an auditor reads as a missing (deleted?) invoice.
 //
 // Each kind counts on its own row, so credit notes and invoices don't queue behind each
-// other. Piece 25 adds 'RECEIPT' (RCPT-2026-000001) to the union and the prefix table.
-export type CounterKind = 'INVOICE' | 'CREDIT_NOTE';
+// other. RECEIPT numbers money received (piece 25); credit and deposit entries get none.
+export type CounterKind = 'INVOICE' | 'CREDIT_NOTE' | 'RECEIPT';
 
-const PREFIX = { INVOICE: 'INV', CREDIT_NOTE: 'CN' } as const satisfies Record<CounterKind, string>;
+const PREFIX = {
+  INVOICE: 'INV',
+  CREDIT_NOTE: 'CN',
+  RECEIPT: 'RCPT',
+} as const satisfies Record<CounterKind, string>;
 
 // A template literal type: the string pattern "<a CounterKind>:<a number>". 'INVOICE:2026'
 // fits it; 'CREDITNOTE:2026' or a key with no year doesn't compile. A mistyped key would
@@ -35,8 +39,12 @@ export function formatNumber(kind: CounterKind, year: number, value: number): st
 // Always the LAST lock a transaction takes (ARCHITECTURE §1 Lock order). Every issue in the
 // system queues on this row, so it should be held as briefly as possible, and a transaction
 // holding it must never wait for another lock: after it, only rows of the lease the caller
-// already holds FOR UPDATE are written (the new invoice or credit note, and the credit
-// applied to that lease's invoices). Its callers are issueInvoice and issueCreditNote.
+// already holds FOR UPDATE are written (the new invoice, credit note or payment, and the
+// credit applied to that lease's invoices). Its callers are issueInvoice, issueCreditNote
+// and recordPayment.
+//
+// No transaction takes two kinds today. One that ever does takes them in key order
+// (CREDIT_NOTE, INVOICE, RECEIPT), so that two of them can't each hold what the other wants.
 export async function allocateNumber(
   tx: Prisma.TransactionClient,
   kind: CounterKind,

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../../middleware/requireAuth.js';
+import { recordPaymentHandler } from '../payments/payments.controller.js';
 import {
   createChargeInvoiceHandler,
   createCreditNoteHandler,
@@ -22,3 +23,4 @@ invoicesRouter.post('/generate', generateRentInvoiceHandler);
 invoicesRouter.get('/:id', getInvoiceHandler);
 invoicesRouter.post('/:id/credit-notes', createCreditNoteHandler);
 invoicesRouter.post('/:id/void', voidInvoiceHandler);
+invoicesRouter.post('/:id/payments', recordPaymentHandler); // money received offline (piece 25)

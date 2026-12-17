@@ -23,6 +23,8 @@ import { lockTenantsForShare, type RosterTenant } from '../../lib/tenantLocks.js
 import type { Warning } from '../../lib/warnings.js';
 import { lockFlatForShare } from '../property/property.locks.js';
 import { leaseInvoices, type LeaseInvoices } from '../invoices/invoices.service.js';
+import { leasePayments } from '../payments/payments.service.js';
+import type { PaymentListItem } from '../payments/payments.views.js';
 import { accountStatus, tenantInclude, type AccountStatus } from '../tenants/tenants.service.js';
 import { lockLeaseForUpdate } from './leases.locks.js';
 import type {
@@ -84,10 +86,16 @@ export interface LeaseDeposit {
   invoiceId: string | null;
 }
 
+// The lease page's latest invoices with their summary (piece 20), and its latest payments
+// (piece 25).
+interface LeaseMoney extends LeaseInvoices {
+  payments: PaymentListItem[]; // newest first; all of them: GET /payments?leaseId=
+}
+
 // Omit<LeaseView, 'tenants'> then `extends`: the detail has every list field, but its
 // roster entries carry more (contact details and account status). `extends` two types at
-// once: LeaseInvoices adds the latest invoices and their summary (piece 20).
-export interface LeaseDetail extends Omit<LeaseView, 'tenants'>, LeaseInvoices {
+// once: LeaseMoney adds the latest invoices and payments.
+export interface LeaseDetail extends Omit<LeaseView, 'tenants'>, LeaseMoney {
   tenants: LeaseDetailMember[];
   noticePeriodDays: number;
   terms: string | null;
@@ -144,7 +152,7 @@ function allowedActionsFor(status: LeaseStatus, previousLeaseId: string | null):
   return previousLeaseId === null ? [...actions] : actions.filter((a) => a !== 'ACTIVATE');
 }
 
-function toLeaseDetail(row: LeaseDetailRow, now: Date, money: LeaseInvoices): LeaseDetail {
+function toLeaseDetail(row: LeaseDetailRow, now: Date, money: LeaseMoney): LeaseDetail {
   const tenants = row.tenants
     .map((m): LeaseDetailMember => ({
       id: m.tenant.id,
@@ -958,5 +966,6 @@ export async function getLease(id: string): Promise<LeaseDetail> {
   if (!row) {
     throw notFound('Lease');
   }
-  return toLeaseDetail(row, new Date(), await leaseInvoices(id));
+  const [invoices, payments] = await Promise.all([leaseInvoices(id), leasePayments(id)]);
+  return toLeaseDetail(row, new Date(), { ...invoices, payments });
 }

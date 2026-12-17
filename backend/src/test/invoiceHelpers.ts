@@ -2,11 +2,12 @@ import { expect } from 'vitest';
 import type { InvoiceStatus, InvoiceType } from '../../generated/prisma/enums.js';
 import { fromDateOnly } from '../lib/dates.js';
 import { prisma } from '../lib/prisma.js';
+import { depositStatusFor } from '../modules/payments/payments.rules.js';
 
-// Invoices inserted directly, for statuses and dates the API can't produce yet (payments
-// come in piece 25). They follow the database rules: Invoice_money (paid between 0 and
-// total), one positive line adding up to the total, a voidedAt on a VOID one, and a CASH
-// payment behind whatever is paid (paidPaise = Σ appliedPaise).
+// Invoices inserted directly, so a test can start from any status and date. They follow the
+// database rules: Invoice_money (paid between 0 and total), one positive line adding up to
+// the total, a voidedAt on a VOID one, a CASH payment behind whatever is paid (paidPaise = Σ
+// appliedPaise), and for a DEPOSIT invoice, the lease's Deposit with that money collected.
 
 export function invoiceNumber(n: number, year = 2026): string {
   return `INV-${year}-${String(n).padStart(6, '0')}`;
@@ -65,7 +66,36 @@ export async function addInvoice(
       lines: { create: [{ kind: 'OTHER', description: `Charge ${n}`, amountPaise: totalPaise }] },
     },
   });
+  if (invoice.type === 'DEPOSIT') {
+    await addDepositFor(leaseId, invoice.id, paidPaise);
+  }
   return invoice.id;
+}
+
+async function addDepositFor(leaseId: string, invoiceId: string, paidPaise: number) {
+  const { depositPaise } = await prisma.lease.findUniqueOrThrow({ where: { id: leaseId } });
+  const payment = await prisma.payment.findFirst({ where: { invoiceId } });
+  await prisma.deposit.create({
+    data: {
+      leaseId,
+      invoiceId,
+      balancePaise: paidPaise,
+      status: depositStatusFor(paidPaise, depositPaise),
+      transactions:
+        payment === null
+          ? {}
+          : {
+              create: [
+                {
+                  type: 'COLLECTION',
+                  amountPaise: paidPaise,
+                  paymentId: payment.id,
+                  occurredOn: fromDateOnly('2026-12-01'),
+                },
+              ],
+            },
+    },
+  });
 }
 
 // A Razorpay order in progress: its amount is reserved on the invoice (§2.7).
@@ -94,7 +124,11 @@ export async function addCredit(leaseId: string, amountPaise: number): Promise<v
 export async function expectLedgerConsistent(leaseId: string): Promise<void> {
   const lease = await prisma.lease.findUniqueOrThrow({
     where: { id: leaseId },
-    include: { creditTransactions: true, invoices: { include: { payments: true } } },
+    include: {
+      creditTransactions: true,
+      invoices: { include: { payments: true } },
+      deposit: { include: { transactions: true } },
+    },
   });
   const ledger = lease.creditTransactions.reduce((sum, row) => sum + row.amountPaise, 0);
   expect(lease.creditBalancePaise, 'balance = Σ ledger').toBe(ledger);
@@ -104,11 +138,23 @@ export async function expectLedgerConsistent(leaseId: string): Promise<void> {
     expect(invoice.paidPaise, `${invoice.number} paid = Σ applied`).toBe(
       sumOf('SUCCEEDED', 'appliedPaise'),
     );
-    const payable =
-      invoice.type !== 'DEPOSIT' && ['ISSUED', 'PARTIALLY_PAID'].includes(invoice.status);
+    const payable = ['ISSUED', 'PARTIALLY_PAID'].includes(invoice.status);
     const available = invoice.totalPaise - invoice.paidPaise - sumOf('PENDING', 'amountPaise');
     if (payable && available > 0) {
       expect(lease.creditBalancePaise, `credit left beside unpaid ${invoice.number}`).toBe(0);
     }
+  }
+  // The deposit's balance is its ledger, which holds exactly what DEPOSIT invoices were paid,
+  // and it's HELD only when all of it is in.
+  if (lease.deposit !== null) {
+    const { balancePaise, status, transactions } = lease.deposit;
+    const collected = lease.invoices
+      .filter((invoice) => invoice.type === 'DEPOSIT')
+      .reduce((sum, invoice) => sum + invoice.paidPaise, 0);
+    expect(balancePaise, 'deposit = Σ ledger').toBe(
+      transactions.reduce((sum, row) => sum + row.amountPaise, 0),
+    );
+    expect(balancePaise, 'deposit = paid on DEPOSIT invoices').toBe(collected);
+    expect(status, 'deposit status').toBe(depositStatusFor(balancePaise, lease.depositPaise));
   }
 }

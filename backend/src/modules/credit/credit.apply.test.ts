@@ -142,18 +142,52 @@ describe('applyLeaseCredit', () => {
     await expectLedgerConsistent(leaseId);
   });
 
-  it('never pays a DEPOSIT or VOID invoice, or another lease`s', async () => {
+  it('pays a DEPOSIT invoice in its turn, and records it as collected', async () => {
+    // ₹10,000 deposit; its ledger and HELD are checked by expectLedgerConsistent too.
+    await prisma.lease.update({ where: { id: leaseId }, data: { depositPaise: 1_000_000 } });
+    const rent = await addInvoice(leaseId, 1, { dueDate: '2026-12-06' });
+    const deposit = await addInvoice(leaseId, 2, { type: 'DEPOSIT', dueDate: '2026-12-05' });
+    await addCredit(leaseId, 700_000);
+    const { applied } = await apply();
+    expect(await stateOf(deposit, rent)).toEqual([
+      ['PARTIALLY_PAID', 700_000],
+      ['ISSUED', 0],
+    ]);
+    expect(
+      await prisma.deposit.findUnique({ where: { leaseId }, include: { transactions: true } }),
+    ).toMatchObject({
+      status: 'PENDING', // not all of it yet
+      balancePaise: 700_000,
+      transactions: [
+        {
+          type: 'COLLECTION',
+          amountPaise: 700_000,
+          paymentId: applied[0]!.paymentId,
+          occurredOn: TODAY,
+        },
+      ],
+    });
+
+    await addCredit(leaseId, 500_000); // the last ₹3,000 of the deposit, then the rent
+    await apply();
+    expect(await stateOf(deposit, rent)).toEqual([
+      ['PAID', 1_000_000],
+      ['PARTIALLY_PAID', 200_000],
+    ]);
+    expect(await prisma.deposit.findUnique({ where: { leaseId } })).toMatchObject({
+      status: 'HELD',
+      balancePaise: 1_000_000,
+    });
+    await expectLedgerConsistent(leaseId);
+  });
+
+  it('never pays a VOID invoice, or another lease`s', async () => {
     const otherFlat = flatIds[1];
     const otherLease = await addLeaseWithRoster(otherFlat!, 'ACTIVE', []);
-    const ids = [
-      await addInvoice(leaseId, 1, { type: 'DEPOSIT' }),
-      await addInvoice(leaseId, 2, { status: 'VOID' }),
-      await addInvoice(otherLease, 3),
-    ];
+    const ids = [await addInvoice(leaseId, 2, { status: 'VOID' }), await addInvoice(otherLease, 3)];
     await addCredit(leaseId, 500_000);
     expect(await apply()).toEqual({ applied: [], balancePaise: 500_000 });
     expect(await stateOf(...ids)).toEqual([
-      ['ISSUED', 0],
       ['VOID', 0],
       ['ISSUED', 0],
     ]);

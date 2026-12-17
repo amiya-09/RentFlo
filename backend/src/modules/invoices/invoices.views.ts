@@ -1,20 +1,25 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import type {
+  DepositStatus,
   InvoiceLineKind,
   InvoiceStatus,
   InvoiceType,
   LeaseStatus,
-  PaymentMethod,
-  PaymentStatus,
 } from '../../../generated/prisma/enums.js';
 import { toDateOnly } from '../../lib/dates.js';
-import { flatSelect } from '../leases/leases.views.js';
+import { flatSelect, toLeaseMembers, type LeaseMember } from '../leases/leases.views.js';
+import { paymentSelect, toPaymentView, type PaymentView } from '../payments/payments.views.js';
 import { isOverdue } from './invoices.rules.js';
 
 // What the invoice list, the invoice page and the lease page show. A list row carries
 // everything a row needs to display and link (place names with ids, who it's billed to,
 // the lease), so the UI never fetches per row. `overdue` is worked out here, in the Owner's
 // time zone; a browser elsewhere would get the day wrong from dueDate alone.
+
+const memberSelect = {
+  role: true,
+  tenant: { select: { id: true, user: { select: { name: true } } } },
+} satisfies Prisma.LeaseTenantSelect;
 
 export const invoiceListInclude = {
   lease: {
@@ -23,16 +28,20 @@ export const invoiceListInclude = {
       status: true,
       flat: flatSelect,
       // "Bill to" is the PRIMARY (SPEC rule 9): the contact of record.
-      tenants: {
-        where: { role: 'PRIMARY' },
-        select: { tenant: { select: { id: true, user: { select: { name: true } } } } },
-      },
+      tenants: { where: { role: 'PRIMARY' }, select: memberSelect },
     },
   },
 } satisfies Prisma.InvoiceInclude;
 
 export const invoiceDetailInclude = {
-  ...invoiceListInclude,
+  lease: {
+    select: {
+      ...invoiceListInclude.lease.select,
+      tenants: { select: memberSelect }, // everyone: any member may be the payer
+      depositPaise: true,
+      deposit: { select: { id: true, status: true, balancePaise: true } },
+    },
+  },
   lines: {
     select: { id: true, kind: true, description: true, amountPaise: true },
     orderBy: { sortOrder: 'asc' },
@@ -49,18 +58,7 @@ export const invoiceDetailInclude = {
     },
     orderBy: { id: 'asc' },
   },
-  payments: {
-    select: {
-      id: true,
-      method: true,
-      status: true,
-      amountPaise: true,
-      appliedPaise: true,
-      paidAt: true,
-      receiptNumber: true,
-    },
-    orderBy: { id: 'asc' },
-  },
+  payments: { select: paymentSelect, orderBy: { id: 'asc' } },
 } satisfies Prisma.InvoiceInclude;
 
 type InvoiceListRow = Prisma.InvoiceGetPayload<{ include: typeof invoiceListInclude }>;
@@ -102,26 +100,25 @@ export interface CreditNoteView {
   createdAt: Date;
 }
 
-// What reduced the balance. Only CREDIT payments exist until piece 25 adds real ones.
-export interface InvoicePaymentView {
-  id: string;
-  method: PaymentMethod;
-  status: PaymentStatus;
-  amountPaise: number;
-  appliedPaise: number;
-  paidAt: Date | null;
-  receiptNumber: string | null;
-}
-
 // What the Owner can do to the invoice, so the UI shows the right buttons.
-export type InvoiceAction = 'ISSUE_CREDIT_NOTE' | 'VOID';
+export type InvoiceAction = 'RECORD_PAYMENT' | 'ISSUE_CREDIT_NOTE' | 'VOID';
 
 export interface InvoiceDetail extends InvoiceListItem {
   lines: InvoiceLineView[];
   creditNotes: CreditNoteView[];
   creditedPaise: number; // Σ credit notes
   creditablePaise: number; // the most a new credit note can be for; 0 when there can't be one
-  payments: InvoicePaymentView[];
+  payments: PaymentView[]; // what reduced the balance, reversed ones included
+  pendingPaise: number; // Razorpay orders in progress
+  availablePaise: number; // what a payment can still put on this invoice; more becomes credit
+  members: LeaseMember[]; // who can be the payer, primary first
+  // DEPOSIT invoices only: how much of the deposit has been collected.
+  deposit: {
+    id: string;
+    status: DepositStatus;
+    balancePaise: number;
+    requiredPaise: number;
+  } | null;
   allowedActions: InvoiceAction[];
   daysBilled: number | null;
   daysInMonth: number | null;
@@ -137,7 +134,7 @@ function dateOrNull(date: Date | null): string | null {
 // `today` is the Owner's today (ownerToday), read once per request.
 export function toInvoiceListItem(row: InvoiceListRow, today: Date): InvoiceListItem {
   const { flat } = row.lease;
-  const primary = row.lease.tenants[0]?.tenant;
+  const primary = row.lease.tenants.find((member) => member.role === 'PRIMARY')?.tenant;
   return {
     id: row.id,
     number: row.number,
@@ -166,11 +163,16 @@ export function toInvoiceDetail(row: InvoiceDetailRow, today: Date): InvoiceDeta
   // refused only if something changed since the page loaded. DEPOSIT invoices have neither.
   const correctable = row.type !== 'DEPOSIT' && row.status !== 'VOID';
   const creditablePaise = correctable ? row.totalPaise - creditedPaise : 0;
-  const untouched =
-    row.paidPaise === 0 &&
-    row.creditNotes.length === 0 &&
-    !row.payments.some((payment) => payment.status === 'PENDING');
+  const pendingPaise = row.payments
+    .filter((payment) => payment.status === 'PENDING')
+    .reduce((sum, payment) => sum + payment.amountPaise, 0);
+  const untouched = row.paidPaise === 0 && row.creditNotes.length === 0 && pendingPaise === 0;
+  const { deposit, depositPaise } = row.lease;
   const allowedActions: InvoiceAction[] = [];
+  // PAID too: the money becomes credit (rent handed over early).
+  if (row.status !== 'VOID') {
+    allowedActions.push('RECORD_PAYMENT');
+  }
   if (creditablePaise > 0) {
     allowedActions.push('ISSUE_CREDIT_NOTE');
   }
@@ -186,7 +188,14 @@ export function toInvoiceDetail(row: InvoiceDetailRow, today: Date): InvoiceDeta
     })),
     creditedPaise,
     creditablePaise,
-    payments: row.payments,
+    payments: row.payments.map(toPaymentView),
+    pendingPaise,
+    availablePaise: row.status === 'VOID' ? 0 : row.totalPaise - row.paidPaise - pendingPaise,
+    members: toLeaseMembers(row.lease.tenants),
+    deposit:
+      row.type === 'DEPOSIT' && deposit !== null
+        ? { ...deposit, requiredPaise: depositPaise }
+        : null,
     allowedActions,
     daysBilled: row.daysBilled,
     daysInMonth: row.daysInMonth,

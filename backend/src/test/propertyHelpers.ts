@@ -77,6 +77,7 @@ export interface LeaseFixture {
   moveOutDate?: string | null;
   noticePeriodDays?: number;
   monthlyRentPaise?: number;
+  depositPaise?: number; // the agreed deposit (the Deposit row comes with its invoice)
   previousLeaseId?: string; // makes the lease a renewal of that one
 }
 
@@ -93,6 +94,7 @@ export function leaseFixtureData(status: LeaseStatus, fixture: LeaseFixture = {}
     endDate: fromDateOnly(endDate),
     moveOutDate: moveOutDate === null ? null : fromDateOnly(moveOutDate),
     monthlyRentPaise: fixture.monthlyRentPaise ?? 1_500_000,
+    depositPaise: fixture.depositPaise ?? 0,
     noticePeriodDays: fixture.noticePeriodDays ?? 30,
     activatedAt: wasActive ? fromDateOnly(startDate) : null,
     endedAt: status === 'ENDED' && moveOutDate !== null ? fromDateOnly(moveOutDate) : null,

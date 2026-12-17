@@ -93,11 +93,17 @@ describe('POST /invoices/:id/credit-notes', () => {
           status: 'SUCCEEDED',
           amountPaise: 300_000,
           appliedPaise: 300_000,
-          paidAt: expect.any(String),
+          creditedPaise: 0,
+          paidOn: '2026-12-10',
           receiptNumber: null,
+          reference: null,
+          payer: null,
+          reversedAt: null,
+          reversalReason: null,
+          createdAt: expect.any(String),
         },
       ],
-      allowedActions: ['ISSUE_CREDIT_NOTE'],
+      allowedActions: ['RECORD_PAYMENT', 'ISSUE_CREDIT_NOTE'],
     });
 
     // Its own series: no invoice number was used.
@@ -210,7 +216,7 @@ describe('POST /invoices/:id/credit-notes', () => {
     expect(rest.body.invoice).toMatchObject({
       status: 'PAID',
       creditablePaise: 0,
-      allowedActions: [],
+      allowedActions: ['RECORD_PAYMENT'],
     });
 
     const full = await credit(owner, invoiceId, 1);

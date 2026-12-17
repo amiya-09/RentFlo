@@ -103,7 +103,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
    - Vendor name, phone and scheduled date are optional free text.
 5. **Deposit (ledger).** Each deposit has an append-only ledger: `COLLECTION`, `DEDUCTION`, `RENT_ADJUSTMENT`, `REFUND`, `TRANSFER_IN/OUT` (renewal), `CREDIT_TRANSFER` (unused lease credit brought into the move-out settlement) and `REVERSAL`.
    - States: `PENDING → HELD → IN_SETTLEMENT → SETTLED`. The outcome (fully or partially refunded, forfeited) is derived from the ledger.
-   - Collection uses a DEPOSIT-type invoice, so it reuses the Razorpay and offline payment flow.
+   - Collection uses a DEPOSIT-type invoice, so it reuses the Razorpay and offline payment flow. It can be paid in parts: the deposit stays `PENDING` until all of it is in, then becomes `HELD`.
    - Refunds are recorded manually with a UTR.
    - The Owner may record **offline payments** (cash, direct UPI, bank transfer) against any invoice.
 6. **Archival (guarded cascade).** Archiving a Building or Floor archives everything under it in one transaction, but only if no flat underneath has an ACTIVE, NOTICE or DRAFT lease.
@@ -120,7 +120,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
    - **Lease:** create, edit, activate, notice, withdraw notice, end, cancel
    - **Invoice:** issue, credit note, void
    - **Payment:** succeeded, failed, offline recorded, reversed, refunded
-   - **Deposit:** every ledger transaction and settlement
+   - **Deposit:** every ledger transaction and settlement. A transaction caused by a payment is recorded in that payment's entry, or in the entry of the action that applied the credit.
    - **Lease credit:** every ledger transaction, recorded in the entry of the action that caused it (a credit note's entry and an invoice issue's entry list the credit they applied)
    - **Expense:** create, edit, void
    - **Archival:** archive, unarchive, hard delete (one row per entity changed, including each child a cascade touches). Archiving a tenant whose login is on also writes a login-disable row.
@@ -134,8 +134,8 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
    - All members have the same portal access to the lease, its invoices, payments, deposit, credit, lease documents and the flat's maintenance requests. Personal documents (ID proofs) stay private to their owner.
 10. **Overpayments and lease credit.** An invoice is never overpaid.
     - **Online:** a payment can't exceed the remaining balance minus amounts reserved by other in-progress payments. This is checked under a row lock.
-    - **Offline:** excess on an Owner-recorded payment becomes **lease credit**, stored in an append-only ledger (`OVERPAYMENT`, `CREDIT_NOTE`, `APPLIED`, `REFUND`, `TRANSFER_IN/OUT`, `SETTLEMENT_TRANSFER`, `REVERSAL`).
-    - **Applying credit:** it's applied automatically to the lease's oldest unpaid invoice (a credit note's credit to its own invoice first), otherwise to the next invoice issued.
+    - **Offline:** the Owner records the day the money arrived, who paid and how. A paid invoice still takes a payment (rent handed over early). Excess on an Owner-recorded payment becomes **lease credit**, stored in an append-only ledger (`OVERPAYMENT`, `CREDIT_NOTE`, `APPLIED`, `REFUND`, `TRANSFER_IN/OUT`, `SETTLEMENT_TRANSFER`, `REVERSAL`, `APPLIED_REVERSAL`).
+    - **Applying credit:** it's applied automatically to the lease's oldest unpaid invoice, a deposit invoice included (a credit note's credit to its own invoice first), otherwise to the next invoice issued.
     - **At move-out:** credit is settled **together with the deposit**. Remaining credit first pays any unpaid invoices. The rest is moved into the deposit ledger (`CREDIT_TRANSFER`), where it can be offset against damages (`DEDUCTION`) or refunded (`REFUND`) as one balance. If the lease had no deposit, a settlement-only Deposit is created. Damages beyond deposit + credit are billed as a `CHARGE` invoice. On renewal, credit is transferred to the new lease instead.
     - **Late online captures:** a capture that arrives after its order expired can't be refused. If the balance was paid meanwhile, its excess also becomes credit and the Owner is alerted.
 11. **Invoices are immutable once issued.**

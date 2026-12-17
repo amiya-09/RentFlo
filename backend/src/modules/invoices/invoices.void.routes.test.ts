@@ -150,7 +150,7 @@ describe('POST /invoices/:id/void', () => {
     const detail = await api(owner).get(`/invoices/${invoiceId}`);
     expect(detail.body.invoice).toMatchObject({
       paidPaise: 0,
-      allowedActions: ['ISSUE_CREDIT_NOTE'],
+      allowedActions: ['RECORD_PAYMENT', 'ISSUE_CREDIT_NOTE'],
     });
   });
 
@@ -203,11 +203,16 @@ describe('POST /invoices/:id/void', () => {
 
 describe('allowedActions and creditablePaise on the invoice page', () => {
   it.each<[string, InvoiceFixture, number, string[]]>([
-    ['ISSUED', {}, 1_000_000, ['ISSUE_CREDIT_NOTE', 'VOID']],
-    ['PARTIALLY_PAID', { status: 'PARTIALLY_PAID' }, 1_000_000, ['ISSUE_CREDIT_NOTE']],
-    ['PAID', { status: 'PAID' }, 1_000_000, ['ISSUE_CREDIT_NOTE']],
+    ['ISSUED', {}, 1_000_000, ['RECORD_PAYMENT', 'ISSUE_CREDIT_NOTE', 'VOID']],
+    [
+      'PARTIALLY_PAID',
+      { status: 'PARTIALLY_PAID' },
+      1_000_000,
+      ['RECORD_PAYMENT', 'ISSUE_CREDIT_NOTE'],
+    ],
+    ['PAID', { status: 'PAID' }, 1_000_000, ['RECORD_PAYMENT', 'ISSUE_CREDIT_NOTE']],
     ['VOID', { status: 'VOID' }, 0, []],
-    ['DEPOSIT', { type: 'DEPOSIT' }, 0, []],
+    ['DEPOSIT', { type: 'DEPOSIT' }, 0, ['RECORD_PAYMENT']],
   ])('%s', async (_name, fixture, creditablePaise, allowedActions) => {
     const { owner, leaseId } = await setup();
     const res = await api(owner).get(`/invoices/${await addInvoice(leaseId, 901, fixture)}`);
@@ -219,6 +224,6 @@ describe('allowedActions and creditablePaise on the invoice page', () => {
     const invoiceId = await addInvoice(leaseId, 901);
     await addPendingPayment(invoiceId, 100);
     const res = await api(owner).get(`/invoices/${invoiceId}`);
-    expect(res.body.invoice.allowedActions).toEqual(['ISSUE_CREDIT_NOTE']);
+    expect(res.body.invoice.allowedActions).toEqual(['RECORD_PAYMENT', 'ISSUE_CREDIT_NOTE']);
   });
 });
