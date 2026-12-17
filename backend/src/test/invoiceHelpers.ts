@@ -6,8 +6,9 @@ import { depositStatusFor } from '../modules/payments/payments.rules.js';
 
 // Invoices inserted directly, so a test can start from any status and date. They follow the
 // database rules: Invoice_money (paid between 0 and total), one positive line adding up to
-// the total, a voidedAt on a VOID one, a CASH payment behind whatever is paid (paidPaise = Σ
-// appliedPaise), and for a DEPOSIT invoice, the lease's Deposit with that money collected.
+// the total, a voidedAt on a VOID one, a closedAt on a CLOSED one, a CASH payment behind
+// whatever is paid (paidPaise = Σ appliedPaise), and for a DEPOSIT invoice, the lease's
+// Deposit with that money collected.
 
 export function invoiceNumber(n: number, year = 2026): string {
   return `INV-${year}-${String(n).padStart(6, '0')}`;
@@ -49,6 +50,7 @@ export async function addInvoice(
       periodEnd: fixture.periodEnd === undefined ? null : fromDateOnly(fixture.periodEnd),
       voidedAt: status === 'VOID' ? new Date() : null,
       voidReason: status === 'VOID' ? 'Raised by mistake' : null,
+      closedAt: status === 'CLOSED' ? new Date() : null,
       payments:
         paidPaise === 0
           ? {}

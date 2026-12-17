@@ -494,9 +494,25 @@ describe('deposit invoices', () => {
     const { owner, priya, leaseId } = await setup('ACTIVE', { depositPaise: DEPOSIT });
     const invoiceId = await addInvoice(leaseId, 901, { type: 'DEPOSIT', totalPaise: DEPOSIT });
     const { payment } = await pay(owner, invoiceId, priya, DEPOSIT);
-    for (const status of ['IN_SETTLEMENT', 'SETTLED'] as const) {
-      // Pieces 26 and 27 will set these; no endpoint can yet.
-      await prisma.deposit.update({ where: { leaseId }, data: { status } });
+    // Pieces 26 and 27 will set these; no endpoint can yet. Settled means nothing is left in
+    // it (Deposit_settled), so the second one has had all of it deducted.
+    const deducted = {
+      balancePaise: 0,
+      settledAt: new Date(),
+      transactions: {
+        create: {
+          type: 'DEDUCTION',
+          amountPaise: -DEPOSIT,
+          reason: 'Damages',
+          occurredOn: new Date('2026-12-17T00:00:00.000Z'),
+        },
+      },
+    } as const;
+    for (const [status, data] of [
+      ['IN_SETTLEMENT', {}],
+      ['SETTLED', deducted],
+    ] as const) {
+      await prisma.deposit.update({ where: { leaseId }, data: { status, ...data } });
       const res = await reverse(owner, payment.id);
       expect(res.status).toBe(409);
       expect(res.body.error).toEqual({
@@ -509,6 +525,6 @@ describe('deposit invoices', () => {
       status: 'SUCCEEDED',
       reversedAt: null,
     });
-    expect(await prisma.depositTransaction.count()).toBe(1);
+    expect(await prisma.depositTransaction.count({ where: { type: 'REVERSAL' } })).toBe(0);
   });
 });

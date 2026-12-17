@@ -145,8 +145,13 @@ describe('archive guard', () => {
     expect(await prisma.auditLog.count()).toBe(0);
 
     // Once those leases are over, the archive goes through.
-    await prisma.lease.updateMany({ where: { status: 'ACTIVE' }, data: { status: 'ENDED' } });
-    await prisma.lease.updateMany({ where: { status: 'NOTICE' }, data: { status: 'ENDED' } });
+    const ended = {
+      status: 'ENDED',
+      moveOutDate: new Date('2026-11-30T00:00:00.000Z'),
+      endedAt: new Date(),
+      endReason: 'MOVED_OUT',
+    } as const;
+    await prisma.lease.updateMany({ where: { status: { in: ['ACTIVE', 'NOTICE'] } }, data: ended });
     await prisma.lease.updateMany({ where: { status: 'DRAFT' }, data: { status: 'CANCELLED' } });
     expect((await api(token).post(`/buildings/${buildingId}/archive`, {})).status).toBe(200);
   });

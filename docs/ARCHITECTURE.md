@@ -174,7 +174,7 @@ Postgres creates indexes for primary keys and `@unique` automatically, but **not
   - To lower an invoice, issue a **credit note** (CreditTransaction `CREDIT_NOTE`).
   - To raise one, issue a supplementary `CHARGE` invoice.
   - An invoice can be voided only if nothing has been paid on it, no payment is pending, and no credit note has been issued on it (D3; the credit note part: piece 24).
-- **Invoice status is recomputed, never hand-set.** One function, `computeInvoiceStatus(totalPaise, paidPaise, voidedAt)` (`invoices.rules.ts`, built in piece 20), decides ISSUED, PARTIALLY_PAID, PAID or VOID.
+- **Invoice status is recomputed, never hand-set.** One function, `computeInvoiceStatus(totalPaise, paidPaise, voidedAt)` (`invoices.rules.ts`, built in piece 20), decides ISSUED, PARTIALLY_PAID, PAID or VOID. The fifth status, **CLOSED**, isn't about what was paid: a DEPOSIT invoice still unpaid or part-paid when its lease ended stops being owed. The value and its CHECK exist since piece 26a; only `end` (piece 26b) will write it.
 - **Overdue is derived:** `status IN (ISSUED, PARTIALLY_PAID) AND dueDate < today`. A stored OVERDUE status would need a cron to flip it, could go stale, and conflicts with PARTIALLY_PAID.
 - **Lease terms are frozen once ACTIVE: rent, dates and the roster.** A rent increase or a roommate change is a **renewal**, meaning a new lease with `previousLeaseId`.
 - **Generated agreements are stored; receipts are not.** The agreement PDF is frozen at activation. Receipts are rebuilt on demand from immutable Payment data.
@@ -219,6 +219,12 @@ ALTER TABLE "Lease" ADD CONSTRAINT "Lease_money" CHECK (
   "monthlyRentPaise" > 0 AND "depositPaise" >= 0 AND "creditBalancePaise" >= 0);
 ALTER TABLE "Lease" ADD CONSTRAINT "Lease_dates" CHECK (
   "endDate" >= "startDate" AND ("moveOutDate" IS NULL OR "moveOutDate" >= "startDate"));
+-- Added by migration 20261217214600_move_out_checks (piece 26a):
+ALTER TABLE "Lease" ADD CONSTRAINT "Lease_move_out" CHECK (
+  ("status" IN ('NOTICE','ENDED')) = ("moveOutDate" IS NOT NULL));
+ALTER TABLE "Lease" ADD CONSTRAINT "Lease_ended" CHECK (
+  ("status" = 'ENDED') = ("endedAt" IS NOT NULL)
+  AND ("status" = 'ENDED') = ("endReason" IS NOT NULL));
 
 -- Invoices and payments
 ALTER TABLE "Invoice" ADD CONSTRAINT "Invoice_money" CHECK (
@@ -235,9 +241,17 @@ ALTER TABLE "Payment" ADD CONSTRAINT "Payment_dates" CHECK (
 ALTER TABLE "Invoice" ADD CONSTRAINT "Invoice_void" CHECK (
   ("status" = 'VOID') = ("voidedAt" IS NOT NULL)
   AND ("status" <> 'VOID' OR "paidPaise" = 0));
+-- Piece 26a:
+ALTER TABLE "Invoice" ADD CONSTRAINT "Invoice_closed" CHECK (
+  ("status" = 'CLOSED') = ("closedAt" IS NOT NULL)
+  AND ("status" <> 'CLOSED' OR "type" = 'DEPOSIT'));
 
 -- Ledgers
 ALTER TABLE "Deposit" ADD CONSTRAINT "Deposit_balance" CHECK ("balancePaise" >= 0);
+-- Piece 26a:
+ALTER TABLE "Deposit" ADD CONSTRAINT "Deposit_settled" CHECK (
+  ("status" = 'SETTLED') = ("settledAt" IS NOT NULL)
+  AND ("status" <> 'SETTLED' OR "balancePaise" = 0));
 ALTER TABLE "DepositTransaction" ADD CONSTRAINT "DepositTransaction_sign" CHECK (
   ("type" IN ('COLLECTION','TRANSFER_IN','CREDIT_TRANSFER') AND "amountPaise" > 0) OR
   ("type" NOT IN ('COLLECTION','TRANSFER_IN','CREDIT_TRANSFER') AND "amountPaise" < 0));
@@ -289,6 +303,10 @@ A trigger could enforce these in the database, but it would hide business logic 
   - **`APPLIED_REVERSAL` is its own type** (credit given back when a CREDIT payment is reversed), not a positive REVERSAL. A CHECK sees one row, so if REVERSAL could be + or −, a reversal written with the wrong sign would be accepted.
   - **`paidOn` is the Owner's calendar day** the money arrived, like `occurredOn`, so reports and filters compare dates with no time-zone conversion. **`paidAt` is unchanged**: nullable since the first migration, it now means the exact moment when known (online and credit payments) and is null on offline ones. Old rows got `paidOn` from `paidAt` in the Owner's time zone, or Asia/Kolkata where there was no settings row.
   - **`Invoice_void`** backs up the service's void rules: VOID exactly when `voidedAt` is set, and never with money on it.
+- Migrations `20261217214500_closed_invoice_status` and `20261217214600_move_out_checks` (piece 26a) are hand-written, in two files for the same enum reason as 25a. Tests: `leases.moveOut.constraints.test.ts`.
+  - **`CLOSED` is its own invoice status** for a deposit that stopped being collected at move-out. VOID can't be used: it means "as if never issued" and can't have money on it, while a deposit may be part-paid. A status rather than an exception in each query: everything that asks "what is still owed?" filters on ISSUED and PARTIALLY_PAID (tenant archive, overdue, credit), so it is right without knowing about deposits.
+  - **The CHECKs work in both directions** (`=` between two yes/no questions). `Lease_move_out` refuses a NOTICE lease without a last day, which would be billed forever, and an ACTIVE one with a last day, which would silently stop being billed.
+  - **`Deposit_settled`** means no money can be left behind in a finished settlement.
 - **Use `migrate diff` for this check.** `migrate dev --create-only --name x` *always* writes a migration file, even an empty one, so an empty file is not a sign of drift.
 
 ### 2.6 Roommates (LeaseTenant)
@@ -1377,7 +1395,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 7. **A draft whose `endDate` is already past.** *Resolved in piece 22:* activation refuses it (409 `TERM_ENDED` at `endDate`, with the Owner's today); ending today is allowed. Creating one is still allowed.
 8. **A reason when cancelling a draft.** Cancel takes no body for now (there is no cancel-reason column, and reusing `endNote` would blur its meaning). Consider an optional reason in Phase 4, when activate makes owners cancel competing drafts for one flat.
 9. **Changing the move-out date in one call.** For now a NOTICE lease refuses a second notice (409); the Owner withdraws, then records the new date (two calls, both guarded). A one-call "change move-out date" is a later UX item.
-10. **DB CHECK that NOTICE and ENDED leases have a `moveOutDate`** (and others don't): `(status IN ('NOTICE', 'ENDED')) = ("moveOutDate" IS NOT NULL)`. Deferred to Phase 4 with `end`, which is when ENDED rows get their date from the app. The test fixtures already follow it (piece 15).
+10. **DB CHECK that NOTICE and ENDED leases have a `moveOutDate`** (and others don't): `(status IN ('NOTICE', 'ENDED')) = ("moveOutDate" IS NOT NULL)`. *Done in piece 26a* (`Lease_move_out`, §2.5).
 11. **A "past move-out, needs ending" list** (NOTICE leases with `moveOutDate < today`). Comes with `end` in Phase 4; `expiringWithinDays` deliberately leaves them out.
 12. **Phase 4 obligations from piece 15:** when `end` is built, extend the `MOVE_OUT_PASSED` message to point at recording the move-out. *(The other half, validating the settings `timezone`, is done: piece 19, §5 Settings.)*
 13. **Phase 4 obligations from piece 16 (renewal activation):** under the source's lock, refuse unless the source is still ACTIVE or NOTICE (a renewal draft whose source ended by move-out can't be activated); re-check that the renewal starts after the source's start; set the source's `moveOutDate` to the day before the renewal starts, replacing a notice date; handle a renewal that starts before today (a holdover renewal): the source's already-billed days after its new `moveOutDate` get a credit note and the renewal's first month is prorated.

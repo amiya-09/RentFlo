@@ -77,6 +77,7 @@ enum InvoiceStatus {
   PARTIALLY_PAID
   PAID
   VOID
+  CLOSED // a DEPOSIT invoice still unpaid or part-paid when its lease ended: the rest is no longer owed
 }
 
 enum PaymentMethod {
@@ -412,17 +413,17 @@ model Lease {
   status             LeaseStatus     @default(DRAFT)
   startDate          DateTime        @db.Date // first billable day (move-in)
   endDate            DateTime        @db.Date // agreed term end (e.g. 11 months); the lease may run past it
-  moveOutDate        DateTime?       @db.Date // last billable day; set when notice is recorded
+  moveOutDate        DateTime?       @db.Date // last billable day; set exactly on NOTICE and ENDED (CHECK)
   monthlyRentPaise   Int
   depositPaise       Int             @default(0) // agreed deposit; Deposit tracks what was actually collected
   creditBalancePaise Int             @default(0) // cached SUM(creditTransactions.amountPaise); CHECK >= 0
   noticePeriodDays   Int             @default(30)
   terms              String? // extra clauses printed in the agreement PDF
   previousLeaseId    String?         @db.Uuid // set on a renewal: the lease this one replaces (unique among renewals that aren't CANCELLED, raw SQL below)
-  endReason          LeaseEndReason?
+  endReason          LeaseEndReason? // set exactly on ENDED (CHECK)
   endNote            String?
   activatedAt        DateTime?
-  endedAt            DateTime?
+  endedAt            DateTime? // the moment the end was recorded, not the last day; set exactly on ENDED (CHECK)
   cancelledAt        DateTime?
   createdAt          DateTime        @default(now())
   updatedAt          DateTime        @updatedAt
@@ -477,6 +478,7 @@ model Invoice {
   dueDate     DateTime      @db.Date
   voidedAt    DateTime? // set exactly when status is VOID, and then paidPaise is 0 (CHECK)
   voidReason  String?
+  closedAt    DateTime? // set exactly when status is CLOSED, which only a DEPOSIT invoice can be (CHECK)
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
 
@@ -549,7 +551,7 @@ model Deposit {
   invoiceId    String?       @unique @db.Uuid // the DEPOSIT invoice used to collect it
   balancePaise Int           @default(0) // cached SUM(transactions.amountPaise); CHECK >= 0
   status       DepositStatus @default(PENDING)
-  settledAt    DateTime?
+  settledAt    DateTime? // set exactly when SETTLED, and then balancePaise is 0 (CHECK)
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
   // Amount required = lease.depositPaise (not copied here, so there is only one source of truth).

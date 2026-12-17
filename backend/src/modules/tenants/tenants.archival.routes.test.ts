@@ -60,8 +60,10 @@ function invoiceNumber(n: number): string {
   return `INV-2026-${String(n).padStart(6, '0')}`;
 }
 
-// Invoice_money: paidPaise between 0 and totalPaise.
-async function addInvoice(leaseId: string, status: InvoiceStatus, n: number): Promise<string> {
+// Invoice_money: paidPaise between 0 and totalPaise. Never CLOSED: these are charges, and only
+// a deposit invoice can be closed.
+type ChargeStatus = Exclude<InvoiceStatus, 'CLOSED'>;
+async function addInvoice(leaseId: string, status: ChargeStatus, n: number): Promise<string> {
   const paid = { ISSUED: 0, PARTIALLY_PAID: 40_000, PAID: 100_000, VOID: 0 }[status];
   const invoice = await prisma.invoice.create({
     data: {
@@ -80,7 +82,8 @@ async function addInvoice(leaseId: string, status: InvoiceStatus, n: number): Pr
 }
 
 async function addDeposit(leaseId: string, status: DepositStatus): Promise<string> {
-  const deposit = await prisma.deposit.create({ data: { leaseId, status } });
+  const settledAt = status === 'SETTLED' ? new Date() : null;
+  const deposit = await prisma.deposit.create({ data: { leaseId, status, settledAt } });
   return deposit.id;
 }
 
