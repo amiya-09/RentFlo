@@ -82,6 +82,7 @@ export async function applyLeaseCredit(
         status: 'SUCCEEDED',
         amountPaise,
         appliedPaise: amountPaise,
+        paidOn: today,
         paidAt: new Date(),
       },
       select: { id: true },

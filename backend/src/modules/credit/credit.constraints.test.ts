@@ -21,7 +21,14 @@ beforeEach(async () => {
   leaseId = await addLeaseWithRoster(flatId!, 'ACTIVE', []);
   invoiceId = await addInvoice(leaseId, 1);
   const payment = await prisma.payment.create({
-    data: { invoiceId, method: 'CREDIT', status: 'SUCCEEDED', amountPaise: 100, appliedPaise: 100 },
+    data: {
+      invoiceId,
+      method: 'CREDIT',
+      status: 'SUCCEEDED',
+      amountPaise: 100,
+      appliedPaise: 100,
+      paidOn: fromDateOnly('2026-12-17'),
+    },
   });
   paymentId = payment.id;
 });
@@ -66,8 +73,56 @@ describe('CreditTransaction_links', () => {
     await insert({ ...applied, paymentId });
   });
 
+  it('every row a payment made names that payment', async () => {
+    const reason = 'Typo';
+    await expect(insert({ type: 'OVERPAYMENT', amountPaise: 500 })).rejects.toThrow(
+      'CreditTransaction_links',
+    );
+    await expect(insert({ type: 'REVERSAL', amountPaise: -500, reason })).rejects.toThrow(
+      'CreditTransaction_links',
+    );
+    await expect(insert({ type: 'APPLIED_REVERSAL', amountPaise: 100, reason })).rejects.toThrow(
+      'CreditTransaction_links',
+    );
+    // Credit carried over on a renewal comes from no payment.
+    await insert({ type: 'TRANSFER_IN', amountPaise: 500 });
+  });
+
+  it('both reversals need a reason', async () => {
+    const overpaid = { type: 'REVERSAL', amountPaise: -500, paymentId } as const;
+    const givenBack = { type: 'APPLIED_REVERSAL', amountPaise: 100, paymentId } as const;
+    await expect(insert(overpaid)).rejects.toThrow('CreditTransaction_links');
+    await expect(insert(givenBack)).rejects.toThrow('CreditTransaction_links');
+    await insert({ ...overpaid, reason: 'Typo' });
+    await insert({ ...givenBack, reason: 'Typo' });
+  });
+
   it('other types may name an invoice (not limited on purpose)', async () => {
     await insert({ type: 'OVERPAYMENT', amountPaise: 500, paymentId, invoiceId });
+  });
+});
+
+// The type alone decides the sign. That's why giving credit back is APPLIED_REVERSAL and not
+// a positive REVERSAL: the database can still refuse a reversal written the wrong way round.
+describe('CreditTransaction_sign', () => {
+  it('REVERSAL only takes credit away, APPLIED_REVERSAL only gives it back', async () => {
+    const row = { paymentId, reason: 'Typo' };
+    await expect(insert({ ...row, type: 'REVERSAL', amountPaise: 100 })).rejects.toThrow(
+      'CreditTransaction_sign',
+    );
+    await expect(insert({ ...row, type: 'APPLIED_REVERSAL', amountPaise: -100 })).rejects.toThrow(
+      'CreditTransaction_sign',
+    );
+  });
+});
+
+describe('CreditTransaction_paymentId_type_key', () => {
+  it('a CREDIT payment is applied once and given back once', async () => {
+    await insert({ type: 'APPLIED', amountPaise: -100, paymentId });
+    const back = { type: 'APPLIED_REVERSAL', amountPaise: 100, paymentId, reason: 'Typo' } as const;
+    await insert(back);
+    const again: unknown = await insert(back).catch((e: unknown) => e);
+    expect(uniqueViolationIndex(again)).toBe('CreditTransaction_paymentId_type_key');
   });
 });
 

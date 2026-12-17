@@ -132,6 +132,7 @@ enum CreditTransactionType {
   TRANSFER_OUT // − balance carried over to the renewal lease
   SETTLEMENT_TRANSFER // − moved into the deposit ledger at move-out, settled there with the deposit
   REVERSAL // − an OVERPAYMENT whose payment was reversed/refunded
+  APPLIED_REVERSAL // + credit given back because the CREDIT payment that used it was reversed
 }
 
 enum MaintenanceStatus {
@@ -474,7 +475,7 @@ model Invoice {
   paidPaise   Int           @default(0) // cached SUM(appliedPaise) of SUCCEEDED payments; CHECK <= totalPaise
   issueDate   DateTime      @db.Date
   dueDate     DateTime      @db.Date
-  voidedAt    DateTime?
+  voidedAt    DateTime? // set exactly when status is VOID, and then paidPaise is 0 (CHECK)
   voidReason  String?
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
@@ -519,8 +520,11 @@ model Payment {
   razorpayPaymentId String?       @unique // the captured payment; unique → a replayed webhook cannot apply twice
   reference         String? // offline: UTR / cheque number
   failureReason     String?
-  reversalReason    String?
-  paidAt            DateTime? // when the money arrived (Owner-entered date for offline payments)
+  reversalReason    String? // required on REVERSED (CHECK)
+  reversedAt        DateTime? // required on REVERSED (CHECK)
+  requestId         String?       @unique @db.Uuid // offline: made by the form, so a double click or a retry records one payment
+  paidOn            DateTime?     @db.Date // the Owner's calendar day the money arrived; set on every payment that succeeded (CHECK)
+  paidAt            DateTime? // the exact moment, when known (online and credit payments); null on offline ones, where the Owner knows only the day
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt
 
@@ -532,7 +536,7 @@ model Payment {
   @@index([invoiceId, status]) // invoice detail; recomputing paidPaise; summing PENDING reservations
   @@index([paidByTenantId]) // "payments made by this tenant"
   @@index([status, createdAt]) // reconciliation job: PENDING orders older than N minutes
-  @@index([paidAt]) // income and collections reports by date received
+  @@index([paidOn]) // income and collections reports, and the payments list, by the day received
 }
 
 // ───────────────────────────── Deposit ledger ─────────────────────────────
@@ -561,8 +565,8 @@ model DepositTransaction {
   depositId     String                 @db.Uuid
   type          DepositTransactionType
   amountPaise   Int // signed: + into the deposit, − out of it (CHECK sign matches type)
-  reason        String? // required for DEDUCTION and REVERSAL (validated by Zod)
-  paymentId     String?                @db.Uuid // COLLECTION/REVERSAL: the payment; RENT_ADJUSTMENT: the DEPOSIT_ADJUSTMENT payment it created
+  reason        String? // required for REVERSAL (CHECK) and DEDUCTION (validated by Zod)
+  paymentId     String?                @db.Uuid // COLLECTION/REVERSAL: the payment (required, CHECK); RENT_ADJUSTMENT: the DEPOSIT_ADJUSTMENT payment it created
   payeeTenantId String?                @db.Uuid // REFUND only: which lease member received it
   refundMethod  OutgoingPaymentMethod? // REFUND only
   reference     String? // REFUND only: UTR / cheque number
@@ -587,8 +591,8 @@ model CreditTransaction {
   type          CreditTransactionType
   number        String?                @unique // CREDIT_NOTE only (CHECK): "CN-2026-000001", its own gapless series from Counter
   amountPaise   Int // signed: + into credit, − out of it (CHECK sign matches type)
-  reason        String? // required for CREDIT_NOTE and REVERSAL (validated by Zod)
-  paymentId     String?                @db.Uuid // OVERPAYMENT/REVERSAL: the source payment; APPLIED: the CREDIT payment it created
+  reason        String? // required for CREDIT_NOTE, REVERSAL and APPLIED_REVERSAL (CHECK)
+  paymentId     String?                @db.Uuid // OVERPAYMENT/REVERSAL: the source payment; APPLIED/APPLIED_REVERSAL: the CREDIT payment (required on all four, CHECK)
   invoiceId     String?                @db.Uuid // CREDIT_NOTE: the invoice being reduced (required, CHECK)
   payeeTenantId String?                @db.Uuid // REFUND only
   refundMethod  OutgoingPaymentMethod? // REFUND only
@@ -601,7 +605,7 @@ model CreditTransaction {
   invoice Invoice? @relation(fields: [invoiceId], references: [id], onDelete: Restrict) // N:1 optional — credit note target
   payee   Tenant?  @relation(fields: [payeeTenantId], references: [id], onDelete: Restrict) // N:1 optional — refund recipient
 
-  @@unique([paymentId, type]) // idempotency: a payment creates at most one OVERPAYMENT / APPLIED / REVERSAL row
+  @@unique([paymentId, type]) // idempotency: a payment creates at most one row of each type (one OVERPAYMENT and its REVERSAL, or one APPLIED and its APPLIED_REVERSAL)
   @@index([leaseId, createdAt]) // credit statement in chronological order
   @@index([invoiceId]) // credit notes shown on the invoice page
 }

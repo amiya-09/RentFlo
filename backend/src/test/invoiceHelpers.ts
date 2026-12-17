@@ -58,7 +58,7 @@ export async function addInvoice(
                   status: 'SUCCEEDED',
                   amountPaise: paidPaise,
                   appliedPaise: paidPaise,
-                  paidAt: new Date(),
+                  paidOn: fromDateOnly(fixture.issueDate ?? '2026-12-01'),
                 },
               ],
             },

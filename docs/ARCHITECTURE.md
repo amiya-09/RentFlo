@@ -140,11 +140,12 @@ Postgres creates indexes for primary keys and `@unique` automatically, but **not
 | `Payment(invoiceId, status)` | Invoice detail, recomputing `paidPaise`, summing PENDING reservations (§2.7). |
 | `Payment(paidByTenantId)` | "Payments made by this tenant." |
 | `Payment(status, createdAt)` | Reconciliation job: PENDING orders older than N minutes. |
-| `Payment(paidAt)` | Income and collections reports by the date money arrived. |
+| `Payment(paidOn)` | Income and collections reports, and the payments list, by the day money arrived. (Was on `paidAt` until piece 25a.) |
+| `Payment.requestId` unique | A double click or a retried form records one offline payment (piece 25). Nullable: only offline payments have one. |
 | `Deposit.leaseId` / `Deposit.invoiceId` unique | Enforce the 1:1 relations. |
 | `DepositTransaction(paymentId, type)` unique | Idempotency: a payment is collected into the deposit once and reversed at most once. |
 | `DepositTransaction(depositId, createdAt)` | Deposit statement in order. |
-| `CreditTransaction(paymentId, type)` unique | Idempotency: a payment creates at most one OVERPAYMENT, APPLIED or REVERSAL row. |
+| `CreditTransaction(paymentId, type)` unique | Idempotency: a payment creates at most one row of each type: one OVERPAYMENT and its REVERSAL, or one APPLIED and its APPLIED_REVERSAL. Works because the CHECK makes `paymentId` required on all four (a unique index ignores NULLs). |
 | `CreditTransaction(leaseId, createdAt)` | Credit statement in order. |
 | `CreditTransaction(invoiceId)` | Credit notes on the invoice page. |
 | `CreditTransaction(number)` unique (piece 24a) | Two credit notes can't share a number. Null on every other type; a unique index allows any number of nulls. |
@@ -226,21 +227,34 @@ ALTER TABLE "InvoiceLine" ADD CONSTRAINT "InvoiceLine_sign" CHECK (
   ("kind" <> 'PRORATION_ADJUSTMENT' AND "amountPaise" > 0));
 ALTER TABLE "Payment" ADD CONSTRAINT "Payment_money" CHECK (
   "amountPaise" > 0 AND "appliedPaise" BETWEEN 0 AND "amountPaise");
+-- Added by migration 20261217194600_payment_dates_and_links (piece 25a):
+ALTER TABLE "Payment" ADD CONSTRAINT "Payment_dates" CHECK (
+  ("status" IN ('PENDING','FAILED') OR "paidOn" IS NOT NULL)
+  AND ("status" <> 'REVERSED' OR ("reversedAt" IS NOT NULL AND "reversalReason" IS NOT NULL)));
+ALTER TABLE "Invoice" ADD CONSTRAINT "Invoice_void" CHECK (
+  ("status" = 'VOID') = ("voidedAt" IS NOT NULL)
+  AND ("status" <> 'VOID' OR "paidPaise" = 0));
 
 -- Ledgers
 ALTER TABLE "Deposit" ADD CONSTRAINT "Deposit_balance" CHECK ("balancePaise" >= 0);
 ALTER TABLE "DepositTransaction" ADD CONSTRAINT "DepositTransaction_sign" CHECK (
   ("type" IN ('COLLECTION','TRANSFER_IN','CREDIT_TRANSFER') AND "amountPaise" > 0) OR
   ("type" NOT IN ('COLLECTION','TRANSFER_IN','CREDIT_TRANSFER') AND "amountPaise" < 0));
+-- As changed by piece 25a (APPLIED_REVERSAL added):
 ALTER TABLE "CreditTransaction" ADD CONSTRAINT "CreditTransaction_sign" CHECK (
-  ("type" IN ('OVERPAYMENT','CREDIT_NOTE','TRANSFER_IN') AND "amountPaise" > 0) OR
-  ("type" NOT IN ('OVERPAYMENT','CREDIT_NOTE','TRANSFER_IN') AND "amountPaise" < 0));
--- Added by migration 20261217164703_credit_note_number (piece 24a):
+  ("type" IN ('OVERPAYMENT','CREDIT_NOTE','TRANSFER_IN','APPLIED_REVERSAL') AND "amountPaise" > 0) OR
+  ("type" NOT IN ('OVERPAYMENT','CREDIT_NOTE','TRANSFER_IN','APPLIED_REVERSAL') AND "amountPaise" < 0));
+-- Added by migration 20261217164703_credit_note_number (piece 24a), extended by piece 25a:
 ALTER TABLE "CreditTransaction" ADD CONSTRAINT "CreditTransaction_links" CHECK (
   ("type" <> 'CREDIT_NOTE'
     OR ("number" IS NOT NULL AND "invoiceId" IS NOT NULL AND "reason" IS NOT NULL))
   AND ("number" IS NULL OR "type" = 'CREDIT_NOTE')
-  AND ("type" <> 'APPLIED' OR "paymentId" IS NOT NULL));
+  AND ("type" NOT IN ('OVERPAYMENT','APPLIED','REVERSAL','APPLIED_REVERSAL') OR "paymentId" IS NOT NULL)
+  AND ("type" NOT IN ('REVERSAL','APPLIED_REVERSAL') OR "reason" IS NOT NULL));
+-- Piece 25a:
+ALTER TABLE "DepositTransaction" ADD CONSTRAINT "DepositTransaction_links" CHECK (
+  ("type" NOT IN ('COLLECTION','REVERSAL') OR "paymentId" IS NOT NULL)
+  AND ("type" <> 'REVERSAL' OR "reason" IS NOT NULL));
 
 -- Expenses
 ALTER TABLE "Expense" ADD CONSTRAINT "Expense_money" CHECK ("amountPaise" > 0);
@@ -269,6 +283,11 @@ A trigger could enforce these in the database, but it would hide business logic 
 - Migration `20261217164703_credit_note_number` (piece 24a) is hand-written too: the `number` column and its unique index (the same SQL Prisma generates for the schema change) plus the `CreditTransaction_links` CHECK. `credit.constraints.test.ts` checks every clause with direct inserts.
   - **It constrains only what's certain.** A credit note has its number, invoice and reason; only a credit note has a number; an APPLIED row names the CREDIT payment it made.
   - **`invoiceId` isn't limited to credit notes.** No other type sets it today, but a later one could want to (a REVERSAL naming the invoice whose payment was undone, say), and a CHECK that guessed wrong would need another migration. A row with an extra `invoiceId` misleads nobody; a credit note without one is meaningless, so only that direction is enforced.
+- Migrations `20261217194500_applied_reversal_type` and `20261217194600_payment_dates_and_links` (piece 25a) are hand-written. Tests: `payments.constraints.test.ts` and `credit.constraints.test.ts`.
+  - **Two files, because of the new enum value.** Postgres refuses to use a value in the transaction that added it ("unsafe use of new value"), Prisma runs each file as one transaction, and the CHECKs name the value. Checked: the two files joined in one transaction fail.
+  - **`APPLIED_REVERSAL` is its own type** (credit given back when a CREDIT payment is reversed), not a positive REVERSAL. A CHECK sees one row, so if REVERSAL could be + or −, a reversal written with the wrong sign would be accepted.
+  - **`paidOn` is the Owner's calendar day** the money arrived, like `occurredOn`, so reports and filters compare dates with no time-zone conversion. **`paidAt` is unchanged**: nullable since the first migration, it now means the exact moment when known (online and credit payments) and is null on offline ones. Old rows got `paidOn` from `paidAt` in the Owner's time zone, or Asia/Kolkata where there was no settings row.
+  - **`Invoice_void`** backs up the service's void rules: VOID exactly when `voidedAt` is set, and never with money on it.
 - **Use `migrate diff` for this check.** `migrate dev --create-only --name x` *always* writes a migration file, even an empty one, so an empty file is not a sign of drift.
 
 ### 2.6 Roommates (LeaseTenant)
@@ -1315,7 +1334,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 14. **Piece 26 obligation from piece 22:** once `end` exists, the `FLAT_OCCUPIED` refusal on activate should also point at ending the live lease (today it says "Cancel this draft, or activate it after that lease has ended.", because there is no way to end a lease yet).
 15. **Missed whole months on the dashboard (from piece 23).** The monthly job bills only the current month; a month missed entirely (worker down across a month boundary) shows only as `previousMonthUnbilled` in the job's log. The Owner dashboard (Phase 6) should show "Rent for M not billed for N leases" with one query, "live leases with a billable day in M and no RENT invoice for M" (the job's `billableIn` + `rentInvoiceIn`), linking to each lease's generate.
 16. **Piece 25 obligations from piece 24:**
-    - *Reversing a CREDIT payment has no ledger row to write.* It must give credit back (`+`), but `CreditTransaction_sign` allows REVERSAL only as a negative. Either a new type or a looser rule, with a migration.
+    - *Reversing a CREDIT payment has no ledger row to write.* It must give credit back (`+`), but `CreditTransaction_sign` allows REVERSAL only as a negative. **Resolved in piece 25a:** the new type `APPLIED_REVERSAL` (§2.5).
     - The online reservation, the webhook and the reconciliation poll take the **Lease** `FOR UPDATE` first, never an invoice row on its own (§1 Lock order).
     - When a pending payment fails, its reservation is released: call `applyLeaseCredit`, so credit that had to wait is used then rather than at the next issue.
     - Paying a DEPOSIT invoice writes the deposit COLLECTION. Once that exists, credit may pay DEPOSIT invoices too.

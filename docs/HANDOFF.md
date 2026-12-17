@@ -408,7 +408,7 @@ Sources: ARCHITECTURE §3.1 (the lease table) and §6 open items 7–13. Each is
   - **moved:** the agreement PDF goes to Phase 8 (piece 29 was dropped).
 - **Monthly billing job: done in piece 23** (ARCHITECTURE §4.5): BullMQ worker, hourly at :30 IST, current month only, one transaction per lease. Missed whole months show as `previousMonthUnbilled` in the log; the dashboard item is ARCHITECTURE §6 item 15. Credit waiting on a lease pays the new invoice (piece 24).
 - **Credit notes, void and the lease credit ledger: done in piece 24** (ARCHITECTURE §5 "Credit notes, void and lease credit").
-- **Piece 25 obligations from piece 24** (ARCHITECTURE §6 item 16): a ledger row for reversing a CREDIT payment (the sign CHECK allows REVERSAL only as a negative); every payment path locks the Lease first; `applyLeaseCredit` when a reservation is released; the deposit COLLECTION, then credit may pay DEPOSIT invoices.
+- **Piece 25 obligations from piece 24** (ARCHITECTURE §6 item 16): a ledger row for reversing a CREDIT payment (**done in 25a:** the `APPLIED_REVERSAL` type); every payment path locks the Lease first; `applyLeaseCredit` when a reservation is released; the deposit COLLECTION, then credit may pay DEPOSIT invoices.
 - **Piece 26 obligation from piece 24:** sweep or refund credit left on an ended lease (ARCHITECTURE §6 item 18).
 - **Piece 26 obligation from piece 22:** the `FLAT_OCCUPIED` message on activate should point at ending the live lease once `end` exists (ARCHITECTURE §6 item 14).
 - **First money code path:** lock the Lease `FOR UPDATE` first (section 5 rule 4), and add **a pause test against tenant archive** for it. **Done in piece 20.**
