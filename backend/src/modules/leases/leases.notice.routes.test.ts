@@ -97,7 +97,7 @@ describe('POST /leases/:id/notice', () => {
       status: 'NOTICE',
       endDate: '2027-06-30',
       moveOutDate: '2027-01-31',
-      allowedActions: ['WITHDRAW_NOTICE', 'RENEW', 'RAISE_CHARGE'],
+      allowedActions: ['WITHDRAW_NOTICE', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
     });
 
     const audit = await prisma.auditLog.findFirstOrThrow({
@@ -258,7 +258,7 @@ describe('POST /leases/:id/withdraw-notice', () => {
     expect(res.body.lease).toMatchObject({
       status: 'ACTIVE',
       moveOutDate: null,
-      allowedActions: ['RECORD_NOTICE', 'RENEW', 'RAISE_CHARGE'],
+      allowedActions: ['RECORD_NOTICE', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
     });
 
     const audit = await prisma.auditLog.findFirstOrThrow({

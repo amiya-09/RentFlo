@@ -86,7 +86,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
    - A lease's first invoice is created at activation, prorated.
    - Off-cycle invoices (activation, deposit, manual) are due `dueDay − generationDay` days (default 4) after issue.
    - The billing job runs daily and catches up if a run was missed.
-2. **Proration.** `amount = round(monthlyRentPaise × daysBilled ÷ daysInMonth)`, using the actual days in that month.
+2. **Proration.** `amount = round(monthlyRentPaise × daysBilled ÷ daysInMonth)`, using the actual days in that month. Rounding is half up: a half paisa rounds up.
    - Days are inclusive: both the move-in and the move-out day are billed.
    - A full month is exactly the rent.
    - Invoices store `periodStart`, `periodEnd`, `daysBilled` and `daysInMonth`.

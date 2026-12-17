@@ -3,9 +3,16 @@ import {
   addDays,
   addMonths,
   daysFrom,
+  daysInMonth,
+  firstDayOfMonth,
   fromDateOnly,
+  lastDayOfMonth,
+  monthLabel,
+  monthSchema,
   renewalEnd,
+  shortDayLabel,
   toDateOnly,
+  toMonthString,
   todayIn,
 } from './dates.js';
 
@@ -91,5 +98,54 @@ describe('renewalEnd', () => {
   it('keeps the number of days for a term that is not whole months', () => {
     expect(end('2026-01-01', '2026-11-20', '2026-11-21')).toBe('2027-10-10'); // 324 days, both ends
     expect(end('2026-06-10', '2026-06-10', '2026-12-01')).toBe('2026-12-01'); // a one-day term
+  });
+});
+
+describe('monthSchema', () => {
+  it('takes YYYY-MM and turns it into the 1st of that month', () => {
+    expect(toDateOnly(monthSchema.parse('2026-12'))).toBe('2026-12-01');
+    expect(toDateOnly(monthSchema.parse('2000-01'))).toBe('2000-01-01');
+    expect(toDateOnly(monthSchema.parse('2099-12'))).toBe('2099-12-01');
+  });
+
+  it('rejects anything else', () => {
+    for (const month of [
+      '2026-13',
+      '2026-00',
+      '2026-1',
+      '26-12',
+      '2026-12-01',
+      '1999-12',
+      '2100-01',
+      '',
+      202612,
+    ]) {
+      expect(monthSchema.safeParse(month).success, String(month)).toBe(false);
+    }
+  });
+});
+
+describe('month helpers', () => {
+  it('know each month`s length, February in leap years included', () => {
+    const cases: [string, number][] = [
+      ['2026-12-15', 31],
+      ['2026-11-30', 30],
+      ['2027-02-01', 28],
+      ['2028-02-10', 29],
+      ['2100-02-01', 28], // divisible by 100, not by 400: not a leap year
+    ];
+    for (const [day, length] of cases) {
+      const date = fromDateOnly(day);
+      expect(daysInMonth(date), day).toBe(length);
+      expect(toDateOnly(firstDayOfMonth(date))).toBe(`${day.slice(0, 7)}-01`);
+      expect(toDateOnly(lastDayOfMonth(date))).toBe(`${day.slice(0, 7)}-${length}`);
+    }
+  });
+
+  it('label months and days in fixed English, and give back YYYY-MM', () => {
+    expect(monthLabel(fromDateOnly('2026-12-01'))).toBe('December 2026');
+    expect(monthLabel(fromDateOnly('2027-01-31'))).toBe('January 2027');
+    expect(shortDayLabel(fromDateOnly('2026-12-05'))).toBe('5 Dec');
+    expect(toMonthString(fromDateOnly('2026-02-28'))).toBe('2026-02');
   });
 });

@@ -501,12 +501,15 @@ describe('allowedActions', () => {
 
     const expected: [string, string[]][] = [
       [await draft(owner, f1!, priya), ['UPDATE', 'REPLACE_TENANTS', 'CANCEL']],
-      [await addLeaseWithRoster(f1!, 'ACTIVE', member), ['RECORD_NOTICE', 'RENEW', 'RAISE_CHARGE']],
+      [
+        await addLeaseWithRoster(f1!, 'ACTIVE', member),
+        ['RECORD_NOTICE', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
+      ],
       [
         await addLeaseWithRoster(f2!, 'NOTICE', member),
-        ['WITHDRAW_NOTICE', 'RENEW', 'RAISE_CHARGE'],
+        ['WITHDRAW_NOTICE', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
       ],
-      [await addLeaseWithRoster(f3!, 'ENDED', member), ['RAISE_CHARGE']],
+      [await addLeaseWithRoster(f3!, 'ENDED', member), ['RAISE_CHARGE', 'GENERATE_RENT']],
       [cancelled, []],
     ];
     for (const [leaseId, actions] of expected) {

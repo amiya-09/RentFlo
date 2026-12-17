@@ -2,8 +2,17 @@ import type { Request, Response } from 'express';
 import { clientIp } from '../../lib/clientIp.js';
 import { parseIdParam } from '../../lib/validation.js';
 import { getAuth } from '../../middleware/requireAuth.js';
-import { createChargeBodySchema, listInvoicesQuerySchema } from './invoices.schemas.js';
-import { createChargeInvoice, getInvoice, listInvoices } from './invoices.service.js';
+import {
+  createChargeBodySchema,
+  generateRentBodySchema,
+  listInvoicesQuerySchema,
+} from './invoices.schemas.js';
+import {
+  createChargeInvoice,
+  generateRentInvoice,
+  getInvoice,
+  listInvoices,
+} from './invoices.service.js';
 
 // ZodErrors from .parse() become 400 "Validation failed" with details (errorHandler).
 
@@ -11,6 +20,14 @@ import { createChargeInvoice, getInvoice, listInvoices } from './invoices.servic
 export async function createChargeInvoiceHandler(req: Request, res: Response): Promise<void> {
   const body = createChargeBodySchema.parse(req.body);
   res.status(201).json(await createChargeInvoice(body, getAuth(req), clientIp(req)));
+}
+
+// 201 { invoice, created: true, warnings } when the month's rent invoice is issued now;
+// 200 { invoice, created: false, warnings } when it already existed (idempotent).
+export async function generateRentInvoiceHandler(req: Request, res: Response): Promise<void> {
+  const body = generateRentBodySchema.parse(req.body);
+  const result = await generateRentInvoice(body, getAuth(req), clientIp(req));
+  res.status(result.created ? 201 : 200).json(result);
 }
 
 // 200 { items, nextCursor }, newest first.

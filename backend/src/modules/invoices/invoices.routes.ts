@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { requireAuth, requireRole } from '../../middleware/requireAuth.js';
 import {
   createChargeInvoiceHandler,
+  generateRentInvoiceHandler,
   getInvoiceHandler,
   listInvoicesHandler,
 } from './invoices.controller.js';
@@ -13,5 +14,7 @@ export const invoicesRouter = Router();
 invoicesRouter.use(requireAuth, requireRole('OWNER'));
 
 invoicesRouter.get('/', listInvoicesHandler);
-invoicesRouter.post('/', createChargeInvoiceHandler); // CHARGE only; RENT is POST /generate (piece 21)
+invoicesRouter.post('/', createChargeInvoiceHandler); // CHARGE only
+// RENT for one month (piece 21). A POST, so it can't clash with GET /:id; listed first anyway.
+invoicesRouter.post('/generate', generateRentInvoiceHandler);
 invoicesRouter.get('/:id', getInvoiceHandler);

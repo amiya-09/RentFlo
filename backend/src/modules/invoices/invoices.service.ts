@@ -1,17 +1,25 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import type { LeaseStatus } from '../../../generated/prisma/enums.js';
-import { AppError, atField, notFound } from '../../lib/AppError.js';
+import { AppError, atField, notFound, validationFailed } from '../../lib/AppError.js';
 import { readBillingSettings } from '../../lib/billingSettings.js';
-import { todayIn } from '../../lib/dates.js';
+import {
+  firstDayOfMonth,
+  lastDayOfMonth,
+  monthLabel,
+  toDateOnly,
+  todayIn,
+} from '../../lib/dates.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { pageWhere, toPage, type Page } from '../../lib/pagination.js';
 import { prisma } from '../../lib/prisma.js';
 import { ownerToday } from '../../lib/today.js';
+import type { Warning } from '../../lib/warnings.js';
 import { lockLeaseForUpdate } from '../leases/leases.locks.js';
 import { assertNoArchivedMember } from '../leases/leases.members.js';
 import { issueInvoice } from './invoices.issue.js';
+import { ensureRentInvoice, type NotBillableReason, type RentLease } from './invoices.rent.js';
 import { UNPAID_INVOICE_STATUSES } from './invoices.rules.js';
-import type { CreateChargeBody, ListInvoicesQuery } from './invoices.schemas.js';
+import type { CreateChargeBody, GenerateRentBody, ListInvoicesQuery } from './invoices.schemas.js';
 import {
   invoiceDetailInclude,
   invoiceListInclude,
@@ -21,15 +29,45 @@ import {
   type InvoiceListItem,
 } from './invoices.views.js';
 
-// Invoices, piece 20 (ARCHITECTURE §5 "Invoices"): the Owner's CHARGE invoice and the
-// invoice reads. Owner-only (router guard). RENT generation comes in piece 21.
+// Invoices (ARCHITECTURE §5 "Invoices"): the Owner's CHARGE invoice and the invoice reads
+// (piece 20), and RENT for a month (piece 21). Owner-only (router guard).
+
+// ── The start of every Owner money action ──
+
+// Money can go on a lease that has started: ACTIVE, NOTICE, or ENDED (damages found at
+// move-out, a charge or a month's rent missed while it ran; SPEC rule 10). Not a DRAFT,
+// which isn't billed until it's activated, and not a CANCELLED one, which never started.
+const MONEY_STATUSES = ['ACTIVE', 'NOTICE', 'ENDED'] as const satisfies readonly LeaseStatus[];
+
+// The Lease FOR UPDATE first (ARCHITECTURE §1, money rows): tenant archive holds this lease
+// FOR SHARE while its guard reads, so the two queue (the rule-4 race tests). Then the
+// status and the archived-member rule, each refusal pointed at the `leaseId` field.
+// `action` finishes the status message: "A charge can be raised on", "Rent can be
+// generated for".
+async function lockLeaseForMoney(
+  tx: Prisma.TransactionClient,
+  leaseId: string,
+  action: string,
+): Promise<void> {
+  const lease = await lockLeaseForUpdate(tx, leaseId);
+  if (!lease) {
+    throw atField(notFound('Lease'), ['leaseId']);
+  }
+  const allowed: readonly LeaseStatus[] = MONEY_STATUSES;
+  if (!allowed.includes(lease.status)) {
+    throw atField(
+      new AppError(
+        409,
+        `This lease is ${lease.status}. ${action} an ACTIVE, NOTICE or ENDED lease.`,
+        'INVALID_STATUS',
+      ),
+      ['leaseId'],
+    );
+  }
+  await assertNoArchivedMember(tx, leaseId, ['leaseId']);
+}
 
 // ── CHARGE ──
-
-// A charge can go on a lease that has started: ACTIVE, NOTICE, or ENDED (damages found at
-// move-out, or a charge missed while it ran; SPEC rule 10). Not a DRAFT, which isn't billed
-// until it's activated, and not a CANCELLED one, which never started.
-const CHARGEABLE_STATUSES = ['ACTIVE', 'NOTICE', 'ENDED'] as const satisfies readonly LeaseStatus[];
 
 export async function createChargeInvoice(
   body: CreateChargeBody,
@@ -37,24 +75,7 @@ export async function createChargeInvoice(
   ip: string,
 ): Promise<{ invoice: InvoiceDetail }> {
   const invoiceId = await prisma.$transaction(async (tx) => {
-    // The Lease FOR UPDATE first (ARCHITECTURE §1, money rows): tenant archive holds this
-    // lease FOR SHARE while its guard reads, so the two queue (the rule-4 race tests).
-    const lease = await lockLeaseForUpdate(tx, body.leaseId);
-    if (!lease) {
-      throw atField(notFound('Lease'), ['leaseId']);
-    }
-    const chargeable: readonly LeaseStatus[] = CHARGEABLE_STATUSES;
-    if (!chargeable.includes(lease.status)) {
-      throw atField(
-        new AppError(
-          409,
-          `This lease is ${lease.status}. A charge can be raised on an ACTIVE, NOTICE or ENDED lease.`,
-          'INVALID_STATUS',
-        ),
-        ['leaseId'],
-      );
-    }
-    await assertNoArchivedMember(tx, body.leaseId, ['leaseId']);
+    await lockLeaseForMoney(tx, body.leaseId, 'A charge can be raised on');
 
     // After the locks (§1 "Today"). A refusal above rolls the transaction back, and a
     // rollback would hand back a number anyway (counter.ts). The checks still come before
@@ -74,6 +95,90 @@ export async function createChargeInvoice(
     return invoice.id;
   });
   return { invoice: await getInvoice(invoiceId) };
+}
+
+// ── RENT for one month ──
+
+export interface GenerateRentResult {
+  invoice: InvoiceDetail;
+  created: boolean; // false: the month already had its invoice, which is returned instead
+  warnings: Warning[];
+}
+
+// Why a month can't be billed, as a message for the month field.
+function notBillableMessage(reason: NotBillableReason, lease: RentLease, month: Date): string {
+  switch (reason) {
+    case 'BEFORE_START':
+      return `This lease starts on ${toDateOnly(lease.startDate)}, after ${monthLabel(month)}.`;
+    case 'AFTER_MOVE_OUT':
+      // rentForMonth only gives this reason when there is a move-out date.
+      if (lease.moveOutDate === null) {
+        throw new Error('AFTER_MOVE_OUT without a move-out date');
+      }
+      return `This lease's move-out date is ${toDateOnly(lease.moveOutDate)}, before ${monthLabel(month)}.`;
+    case 'NOTHING_DUE':
+      return "The rent for these days rounds to ₹0, so there's nothing to bill.";
+  }
+}
+
+// POST /invoices/generate. Idempotent: the month's RENT invoice is created once; asking
+// again returns it (201 the first time, 200 after). Any month from the lease's first to
+// the current one (catch-up is allowed; D9 still gives it the full due offset), and on an
+// ENDED lease up to its move-out month. Future months are refused: the monthly job bills a
+// month once it starts, and a bill for next month would be due before the month it's for.
+export async function generateRentInvoice(
+  body: GenerateRentBody,
+  claims: AccessTokenClaims,
+  ip: string,
+): Promise<GenerateRentResult> {
+  const result = await prisma.$transaction(async (tx) => {
+    await lockLeaseForMoney(tx, body.leaseId, 'Rent can be generated for');
+    const settings = await readBillingSettings(tx);
+    const today = todayIn(settings.timezone, new Date()); // after the lock (§1 "Today")
+    if (body.month > firstDayOfMonth(today)) {
+      throw validationFailed([
+        {
+          path: ['month'],
+          message: `Rent for ${monthLabel(body.month)} can't be generated before that month starts. The monthly job bills it then.`,
+        },
+      ]);
+    }
+    const lease = await tx.lease.findUniqueOrThrow({
+      where: { id: body.leaseId },
+      select: { id: true, startDate: true, moveOutDate: true, monthlyRentPaise: true },
+    });
+    const ensured = await ensureRentInvoice(tx, lease, body.month, {
+      issueDate: today,
+      settings,
+      actor: { actorType: claims.role, actorUserId: claims.userId, ip },
+    });
+    switch (ensured.outcome) {
+      case 'CREATED':
+        return { invoiceId: ensured.invoiceId, created: true };
+      case 'EXISTS':
+        return { invoiceId: ensured.invoiceId, created: false };
+      case 'NOT_BILLABLE':
+        throw validationFailed([
+          { path: ['month'], message: notBillableMessage(ensured.reason, lease, body.month) },
+        ]);
+      default: {
+        // `never`: every outcome is handled above, so this only compiles while that's true.
+        const unreachable: never = ensured;
+        throw new Error(`Unhandled outcome ${JSON.stringify(unreachable)}`);
+      }
+    }
+  });
+
+  const invoice = await getInvoice(result.invoiceId);
+  const warnings: Warning[] = [];
+  // D10: a voided RENT invoice waived the month, and the unique index keeps it that way.
+  if (!result.created && invoice.status === 'VOID') {
+    warnings.push({
+      code: 'RENT_MONTH_WAIVED',
+      message: `${invoice.number} for ${monthLabel(body.month)} was voided, which waives the month. Rent can't be billed for it again; raise a charge if it's owed after all.`,
+    });
+  }
+  return { invoice, created: result.created, warnings };
 }
 
 // ── Reads ──
@@ -107,6 +212,11 @@ export async function listInvoices(query: ListInvoicesQuery): Promise<Page<Invoi
         query.buildingId === undefined
           ? {}
           : { lease: { flat: { floor: { buildingId: query.buildingId } } } },
+        // The billing period (periodStart is inside the month), not the issue date, so only
+        // RENT invoices match. Served by the periodStart index.
+        query.month === undefined
+          ? {}
+          : { periodStart: { gte: query.month, lte: lastDayOfMonth(query.month) } },
         pageWhere(query.cursor, 'desc'),
       ],
     },

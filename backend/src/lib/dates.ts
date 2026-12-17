@@ -109,3 +109,78 @@ export function renewalEnd(source: { startDate: Date; endDate: Date }, newStart:
   }
   return addDays(newStart, daysFrom(source.startDate, source.endDate));
 }
+
+// ── Months (piece 21: rent is billed per calendar month) ──
+//
+// A month is passed around as its first day: a Date at UTC midnight of the 1st, like every
+// other calendar date here.
+
+// "YYYY-MM" (the API's month format, e.g. POST /invoices/generate) to the month's 1st.
+// Month 01–12 only, so "2026-13", "2026-1" and "2026-12-01" are 400s; the year range is the
+// same as dateOnlySchema's.
+export const monthSchema = z
+  .string()
+  .regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Use a month in the form YYYY-MM, e.g. 2026-12')
+  .refine(
+    (month) => month >= '2000-01' && month <= '2099-12',
+    'Month must be between 2000-01 and 2099-12',
+  )
+  .transform((month) => fromDateOnly(`${month}-01`));
+
+// The 1st of the month `day` falls in.
+export function firstDayOfMonth(day: Date): Date {
+  return new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), 1));
+}
+
+// The last day of the month `day` falls in (day 0 of the next month).
+export function lastDayOfMonth(day: Date): Date {
+  return new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth() + 1, 0));
+}
+
+// 28–31, from the calendar itself, so February in a leap year is 29.
+export function daysInMonth(day: Date): number {
+  return lastDayOfMonth(day).getUTCDate();
+}
+
+// Fixed English names rather than Intl: invoice line text must not change with the ICU
+// version Node ships (piece 19 saw ICU rename Asia/Kolkata).
+export const MONTH_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+] as const;
+
+// With noUncheckedIndexedAccess (tsconfig), MONTH_NAMES[i] is `string | undefined`: the
+// compiler can't know i is 0–11. getUTCMonth() always is, so a miss is a bug, and it throws
+// rather than printing "undefined" on an invoice.
+function monthName(day: Date): string {
+  const name = MONTH_NAMES[day.getUTCMonth()];
+  if (name === undefined) {
+    throw new Error(`No month name for ${day.toISOString()}`);
+  }
+  return name;
+}
+
+// "December 2026"
+export function monthLabel(day: Date): string {
+  return `${monthName(day)} ${day.getUTCFullYear()}`;
+}
+
+// "12 Dec": a day within a month, for invoice line text.
+export function shortDayLabel(day: Date): string {
+  return `${day.getUTCDate()} ${monthName(day).slice(0, 3)}`;
+}
+
+// "2026-12": back to the API's month format.
+export function toMonthString(day: Date): string {
+  return toDateOnly(day).slice(0, 7);
+}

@@ -101,7 +101,8 @@ export type LeaseAction =
   | 'RECORD_NOTICE'
   | 'WITHDRAW_NOTICE'
   | 'RENEW'
-  | 'RAISE_CHARGE'; // POST /invoices (piece 20)
+  | 'RAISE_CHARGE' // POST /invoices (piece 20)
+  | 'GENERATE_RENT'; // POST /invoices/generate (piece 21)
 
 // readonly T[]: an array that can't be changed (no push, no index assignment). This table
 // is shared by every response, so code that edited one list in place would change it for
@@ -109,9 +110,9 @@ export type LeaseAction =
 // status that isn't listed here fails to compile.
 const ALLOWED_ACTIONS: Record<LeaseStatus, readonly LeaseAction[]> = {
   DRAFT: ['UPDATE', 'REPLACE_TENANTS', 'CANCEL'],
-  ACTIVE: ['RECORD_NOTICE', 'RENEW', 'RAISE_CHARGE'],
-  NOTICE: ['WITHDRAW_NOTICE', 'RENEW', 'RAISE_CHARGE'],
-  ENDED: ['RAISE_CHARGE'], // damages or a missed charge after move-out
+  ACTIVE: ['RECORD_NOTICE', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
+  NOTICE: ['WITHDRAW_NOTICE', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
+  ENDED: ['RAISE_CHARGE', 'GENERATE_RENT'], // damages, or a charge or month missed before move-out
   CANCELLED: [],
 };
 

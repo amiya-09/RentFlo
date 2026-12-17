@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { InvoiceStatus, InvoiceType } from '../../../generated/prisma/enums.js';
+import { monthSchema } from '../../lib/dates.js';
 import { pageQuerySchema } from '../../lib/pagination.js';
 import { INT32_MAX, positivePaiseSchema, queryFlagValueSchema } from '../../lib/validation.js';
 import { CHARGE_LINE_KINDS } from './invoices.rules.js';
@@ -39,6 +40,15 @@ export const createChargeBodySchema = z
 
 export type CreateChargeBody = z.infer<typeof createChargeBodySchema>;
 
+// POST /invoices/generate: the RENT invoice for one month ("2026-12"). Strict, like the
+// charge body. `month` becomes the month's 1st (monthSchema).
+export const generateRentBodySchema = z.strictObject({
+  leaseId: idSchema,
+  month: monthSchema,
+});
+
+export type GenerateRentBody = z.infer<typeof generateRentBodySchema>;
+
 // GET /invoices. Every filter is optional; `overdue` left out lists both kinds.
 export const listInvoicesQuerySchema = pageQuerySchema.extend({
   status: z.enum(InvoiceStatus).optional(),
@@ -47,6 +57,8 @@ export const listInvoicesQuerySchema = pageQuerySchema.extend({
   leaseId: z.uuid().optional(),
   tenantId: z.uuid().optional(), // any roster member, so a co-tenant's shared invoices too
   buildingId: z.uuid().optional(),
+  // The billing period, not the issue date: only RENT invoices have one (piece 21).
+  month: monthSchema.optional(),
 });
 
 export type ListInvoicesQuery = z.infer<typeof listInvoicesQuerySchema>;

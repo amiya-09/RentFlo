@@ -17,6 +17,8 @@ export interface InvoiceFixture {
   paidPaise?: number;
   issueDate?: string; // YYYY-MM-DD
   dueDate?: string;
+  periodStart?: string; // a RENT invoice's billed days (YYYY-MM-DD)
+  periodEnd?: string;
 }
 
 // Returns the invoice id. `n` is its number (INV-2026-00000n).
@@ -40,6 +42,8 @@ export async function addInvoice(
       paidPaise,
       issueDate: fromDateOnly(fixture.issueDate ?? '2026-12-01'),
       dueDate: fromDateOnly(fixture.dueDate ?? '2026-12-05'),
+      periodStart: fixture.periodStart === undefined ? null : fromDateOnly(fixture.periodStart),
+      periodEnd: fixture.periodEnd === undefined ? null : fromDateOnly(fixture.periodEnd),
       voidedAt: status === 'VOID' ? new Date() : null,
       voidReason: status === 'VOID' ? 'Raised by mistake' : null,
       lines: { create: [{ kind: 'OTHER', description: `Charge ${n}`, amountPaise: totalPaise }] },
