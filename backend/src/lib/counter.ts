@@ -38,13 +38,14 @@ export function formatNumber(kind: CounterKind, year: number, value: number): st
 //
 // Always the LAST lock a transaction takes (ARCHITECTURE §1 Lock order). Every issue in the
 // system queues on this row, so it should be held as briefly as possible, and a transaction
-// holding it must never wait for another lock: after it, only rows of the lease the caller
-// already holds FOR UPDATE are written (the new invoice, credit note or payment, and the
-// credit applied to that lease's invoices). Its callers are issueInvoice, issueCreditNote
-// and recordPayment.
+// holding it must never wait for any other lock but a later Counter row: after it, only rows
+// of the lease the caller already holds FOR UPDATE are written (the new invoice, credit note
+// or payment, and the credit applied to that lease's invoices). Its callers are issueInvoice,
+// writeCreditNote and recordPayment.
 //
-// No transaction takes two kinds today. One that ever does takes them in key order
-// (CREDIT_NOTE, INVOICE, RECEIPT), so that two of them can't each hold what the other wants.
+// Two kinds in one transaction are taken in key order (CREDIT_NOTE, INVOICE, RECEIPT), so two
+// transactions can't each hold what the other wants. endLease is the one that takes two: all
+// its credit notes, then its invoices (race R-2ctr).
 export async function allocateNumber(
   tx: Prisma.TransactionClient,
   kind: CounterKind,

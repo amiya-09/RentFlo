@@ -1,14 +1,13 @@
 import { AppError, notFound, validationFailed } from '../../lib/AppError.js';
-import { recordAudit } from '../../lib/audit.js';
 import { readBillingSettings } from '../../lib/billingSettings.js';
-import { allocateNumber } from '../../lib/counter.js';
 import { toDateOnly, todayIn } from '../../lib/dates.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { formatRupees } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
-import { applyLeaseCredit, type AppliedCredit } from '../credit/credit.apply.js';
+import type { AppliedCredit } from '../credit/credit.apply.js';
 import { lockLeaseForUpdate } from '../leases/leases.locks.js';
 import { creditedSoFar } from './invoices.corrections.js';
+import { writeCreditNote } from './invoices.creditNotes.write.js';
 import type { CreateCreditNoteBody } from './invoices.schemas.js';
 import { getInvoice } from './invoices.service.js';
 import type { InvoiceDetail } from './invoices.views.js';
@@ -81,53 +80,24 @@ export async function issueCreditNote(
 
     const settings = await readBillingSettings(tx);
     const today = todayIn(settings.timezone, new Date()); // after the lock (§1 "Today")
-    // The LAST lock (counter.ts). Below it, only rows of the lease we hold.
-    const number = await allocateNumber(tx, 'CREDIT_NOTE', today.getUTCFullYear());
-    const row = await tx.creditTransaction.create({
-      data: {
-        leaseId,
-        type: 'CREDIT_NOTE',
-        number,
-        invoiceId,
-        amountPaise: body.amountPaise,
-        reason: body.reason,
-        occurredOn: today,
-      },
-      select: { id: true },
-    });
-    await tx.lease.update({
-      where: { id: leaseId },
-      data: { creditBalancePaise: { increment: body.amountPaise } },
-    });
-    const applied = await applyLeaseCredit(tx, leaseId, { today, first: invoiceId });
-
-    await recordAudit(tx, {
-      actorType: claims.role,
-      actorUserId: claims.userId,
-      ip,
-      action: 'CREDIT_NOTE_ISSUED',
-      entityType: 'INVOICE',
-      entityId: invoiceId,
+    const written = await writeCreditNote(tx, {
+      leaseId,
+      invoiceId,
+      amountPaise: body.amountPaise,
       reason: body.reason,
-      after: {
-        creditNoteId: row.id,
-        number,
-        leaseId,
-        amountPaise: body.amountPaise,
-        // The APPLIED ledger rows this caused (SPEC rule 8).
-        creditApplied: applied.applied,
-      },
+      today,
+      actor: { actorType: claims.role, actorUserId: claims.userId, ip },
     });
     return {
       creditNote: {
-        id: row.id,
-        number,
+        id: written.id,
+        number: written.number,
         invoiceId,
         amountPaise: body.amountPaise,
         reason: body.reason,
         occurredOn: toDateOnly(today),
       },
-      credit: applied,
+      credit: written.credit,
     };
   });
   return { creditNote, invoice: await getInvoice(invoiceId), credit };

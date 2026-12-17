@@ -150,8 +150,9 @@ export async function expectLedgerConsistent(
       expect(lease.creditBalancePaise, `credit left beside unpaid ${invoice.number}`).toBe(0);
     }
   }
-  // The deposit's balance is its ledger, which holds exactly what DEPOSIT invoices were paid,
-  // and it's HELD only when all of it is in.
+  // The deposit's balance is its ledger, which holds exactly what DEPOSIT invoices were paid
+  // plus the credit swept in at move-out. While it's collected it's HELD only when all of it
+  // is in; once the lease has ended it's being settled, or settled with nothing left.
   if (lease.deposit !== null) {
     const { balancePaise, status, transactions } = lease.deposit;
     const collected = lease.invoices
@@ -160,7 +161,18 @@ export async function expectLedgerConsistent(
     expect(balancePaise, 'deposit = Σ ledger').toBe(
       transactions.reduce((sum, row) => sum + row.amountPaise, 0),
     );
-    expect(balancePaise, 'deposit = paid on DEPOSIT invoices').toBe(collected);
-    expect(status, 'deposit status').toBe(depositStatusFor(balancePaise, lease.depositPaise));
+    const swept = -lease.creditTransactions
+      .filter((row) => row.type === 'SETTLEMENT_TRANSFER')
+      .reduce((sum, row) => sum + row.amountPaise, 0);
+    expect(balancePaise, 'deposit = paid on DEPOSIT invoices + swept credit').toBe(
+      collected + swept,
+    );
+    expect(status, 'deposit status').toBe(
+      lease.status !== 'ENDED'
+        ? depositStatusFor(balancePaise, lease.depositPaise)
+        : balancePaise === 0
+          ? 'SETTLED'
+          : 'IN_SETTLEMENT',
+    );
   }
 }

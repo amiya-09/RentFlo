@@ -5,6 +5,8 @@ import {
   activateLeaseHandler,
   cancelLeaseHandler,
   createLeaseHandler,
+  endLeaseHandler,
+  endPreviewHandler,
   getLeaseHandler,
   listLeasesHandler,
   recordNoticeHandler,
@@ -30,4 +32,6 @@ leasesRouter.post('/:id/activate', activateLeaseHandler);
 leasesRouter.post('/:id/cancel', cancelLeaseHandler);
 leasesRouter.post('/:id/notice', recordNoticeHandler);
 leasesRouter.post('/:id/withdraw-notice', withdrawNoticeHandler);
+leasesRouter.get('/:id/end-preview', endPreviewHandler);
+leasesRouter.post('/:id/end', endLeaseHandler);
 leasesRouter.post('/:id/renew', renewLeaseHandler);

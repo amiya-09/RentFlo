@@ -7,6 +7,7 @@ import { signAccessToken } from '../../lib/jwt.js';
 import { prisma } from '../../lib/prisma.js';
 import { createUser } from '../../test/authHelpers.js';
 import { fakeMailer } from '../../test/fakeMailer.js';
+import { addInvoice } from '../../test/invoiceHelpers.js';
 import {
   addLeaseWithRoster,
   createLease,
@@ -97,7 +98,7 @@ describe('POST /leases/:id/notice', () => {
       status: 'NOTICE',
       endDate: '2027-06-30',
       moveOutDate: '2027-01-31',
-      allowedActions: ['WITHDRAW_NOTICE', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
+      allowedActions: ['WITHDRAW_NOTICE', 'END', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
     });
 
     const audit = await prisma.auditLog.findFirstOrThrow({
@@ -254,11 +255,11 @@ describe('POST /leases/:id/withdraw-notice', () => {
 
     const res = await withdraw(owner, leaseId);
     expect(res.status).toBe(200);
-    expect(res.body).not.toHaveProperty('warnings');
+    expect(res.body.warnings).toEqual([]);
     expect(res.body.lease).toMatchObject({
       status: 'ACTIVE',
       moveOutDate: null,
-      allowedActions: ['RECORD_NOTICE', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
+      allowedActions: ['RECORD_NOTICE', 'END', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
     });
 
     const audit = await prisma.auditLog.findFirstOrThrow({
@@ -274,6 +275,48 @@ describe('POST /leases/:id/withdraw-notice', () => {
     });
   });
 
+  it('warns when this month`s rent was billed only to the noticed day', async () => {
+    const owner = await ownerToken();
+    const [f1, f2] = await flatsOnOneFloor(owner, 2);
+    const month = { type: 'RENT', periodStart: '2026-12-01' } as const;
+    const rent = { monthlyRentPaise: 3_100_000, endDate: '2027-06-30', moveOutDate: '2026-12-20' };
+    const short = await lease(f1!, 'NOTICE', rent);
+    const billedTo20th = { ...month, periodEnd: '2026-12-20', totalPaise: 2_000_000 };
+    await addInvoice(short, 901, billedTo20th);
+
+    const res = await withdraw(owner, short);
+    expect(res.status).toBe(200);
+    expect(res.body.warnings).toEqual([
+      {
+        code: 'MONTH_BILLED_SHORT',
+        message:
+          "INV-2026-000901 billed December 2026 only to 20 Dec. Not billed: Rent for 21 to 31 Dec 2026 (11 of 31 days), ₹11,000. If you haven't charged for these days yet, raise a charge.",
+      },
+    ]);
+
+    // Nothing to say when the month was billed in full before the notice, or was waived. An
+    // older short month was already pointed out when that notice was withdrawn.
+    const full = await lease(f2!, 'NOTICE', { ...rent, startDate: '2026-11-01' });
+    await addInvoice(full, 903, {
+      type: 'RENT',
+      periodStart: '2026-11-01',
+      periodEnd: '2026-11-20',
+      totalPaise: 2_066_667,
+    });
+    const inFull = { ...month, periodEnd: '2026-12-31', totalPaise: 3_100_000 };
+    const invoiceId = await addInvoice(full, 902, inFull);
+    expect((await withdraw(owner, full)).body.warnings).toEqual([]);
+    await prisma.lease.update({
+      where: { id: full },
+      data: { status: 'NOTICE', moveOutDate: new Date('2026-12-20T00:00:00.000Z') },
+    });
+    await prisma.invoice.update({
+      where: { id: invoiceId },
+      data: { status: 'VOID', voidedAt: new Date(), totalPaise: 2_000_000 },
+    });
+    expect((await withdraw(owner, full)).body.warnings).toEqual([]);
+  });
+
   it('refuses once the move-out date has passed, and on a lease not under notice', async () => {
     const owner = await ownerToken();
     const [f1, f2] = await flatsOnOneFloor(owner, 2);
@@ -285,7 +328,8 @@ describe('POST /leases/:id/withdraw-notice', () => {
     expect(late.status).toBe(409);
     expect(late.body.error).toEqual({
       code: 'MOVE_OUT_PASSED',
-      message: "The move-out date (2026-12-09) has passed, so the notice can't be withdrawn.",
+      message:
+        "The move-out date (2026-12-09) has passed, so the notice can't be withdrawn. If the tenants have left, end the lease. If they stayed on, end it with their actual last day once they leave.",
     });
     expect((await prisma.lease.findUniqueOrThrow({ where: { id: passed } })).status).toBe('NOTICE');
 

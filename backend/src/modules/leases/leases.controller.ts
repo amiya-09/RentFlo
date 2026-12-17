@@ -5,6 +5,8 @@ import { getTenantId } from '../../middleware/requireActiveTenant.js';
 import { getAuth } from '../../middleware/requireAuth.js';
 import {
   createLeaseBodySchema,
+  endLeaseBodySchema,
+  endPreviewQuerySchema,
   listLeasesQuerySchema,
   recordNoticeBodySchema,
   renewLeaseBodySchema,
@@ -23,6 +25,7 @@ import {
   withdrawNotice,
 } from './leases.service.js';
 import { activateLease } from './leases.activate.js';
+import { endLease, previewEnd } from './leases.end.js';
 import { getMyLease, listMyLeases } from './myLeases.service.js';
 
 // ZodErrors from .parse() become 400 "Validation failed" with details (errorHandler).
@@ -76,10 +79,25 @@ export async function recordNoticeHandler(req: Request, res: Response): Promise<
   res.status(200).json(await recordNotice(leaseId, body, getAuth(req), clientIp(req)));
 }
 
-// 200 { lease }. No body.
+// 200 { lease, warnings }. No body.
 export async function withdrawNoticeHandler(req: Request, res: Response): Promise<void> {
   const leaseId = parseIdParam(req.params, 'Lease');
   res.status(200).json(await withdrawNotice(leaseId, getAuth(req), clientIp(req)));
+}
+
+// 200 { creditNotes, newInvoices, depositInvoiceToClose, deposit, creditBalancePaise, warnings }:
+// what ending on ?moveOutDate= would do. Refused with the same errors as ending.
+export async function endPreviewHandler(req: Request, res: Response): Promise<void> {
+  const leaseId = parseIdParam(req.params, 'Lease');
+  const { moveOutDate } = endPreviewQuerySchema.parse(req.query);
+  res.status(200).json(await previewEnd(leaseId, moveOutDate));
+}
+
+// 200 { lease, moveOut, warnings }
+export async function endLeaseHandler(req: Request, res: Response): Promise<void> {
+  const leaseId = parseIdParam(req.params, 'Lease');
+  const body = endLeaseBodySchema.parse(req.body);
+  res.status(200).json(await endLease(leaseId, body, getAuth(req), clientIp(req)));
 }
 
 // 201 { lease, warnings }: the new renewal draft. No body (any key is a 400).

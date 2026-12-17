@@ -90,6 +90,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
    - Days are inclusive: both the move-in and the move-out day are billed.
    - A full month is exactly the rent.
    - Invoices store `periodStart`, `periodEnd`, `daysBilled` and `daysInMonth`.
+   - **The final month is settled to the actual last day.** Days billed after it come back as a credit note, days lived but not billed become a charge or the month's invoice, and an issued invoice is never edited. If a notice is withdrawn after the month was billed only to the noticed day, the Owner is told to raise a charge for the rest.
    - A partial month is shown as two lines: the full `RENT` line, plus a negative `PRORATION_ADJUSTMENT` line equal to `prorated − rent`.
 3. **Reminder schedule (bounded, then manual).** Tenant emails go out at 09:00 IST: when the invoice is issued, on D0 (the due date), D+3, and D+7 (marked final).
    - On D+7 the Owner also gets an overdue digest.
@@ -104,6 +105,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
 5. **Deposit (ledger).** Each deposit has an append-only ledger: `COLLECTION`, `DEDUCTION`, `RENT_ADJUSTMENT`, `REFUND`, `TRANSFER_IN/OUT` (renewal), `CREDIT_TRANSFER` (unused lease credit brought into the move-out settlement) and `REVERSAL`.
    - States: `PENDING → HELD → IN_SETTLEMENT → SETTLED`. The outcome (fully or partially refunded, forfeited) is derived from the ledger.
    - Collection uses a DEPOSIT-type invoice, so it reuses the Razorpay and offline payment flow. It can be paid in parts: the deposit stays `PENDING` until all of it is in, then becomes `HELD`.
+   - **When the lease ends**, the deposit stops being collected: an unpaid or part-paid deposit invoice is `CLOSED`, and what was paid (plus unused lease credit) goes to settlement. With nothing in it, the deposit is `SETTLED` at once.
    - Refunds are recorded manually with a UTR.
    - The Owner may record **offline payments** (cash, direct UPI, bank transfer) against any invoice.
 6. **Archival (guarded cascade).** Archiving a Building or Floor archives everything under it in one transaction, but only if no flat underneath has an ACTIVE, NOTICE or DRAFT lease.
@@ -137,7 +139,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
     - **Offline:** the Owner records the day the money arrived, who paid and how. A paid invoice still takes a payment (rent handed over early). Excess on an Owner-recorded payment becomes **lease credit**, stored in an append-only ledger (`OVERPAYMENT`, `CREDIT_NOTE`, `APPLIED`, `REFUND`, `TRANSFER_IN/OUT`, `SETTLEMENT_TRANSFER`, `REVERSAL`, `APPLIED_REVERSAL`).
     - **Reversing:** an offline or credit payment entered wrongly is reversed with a reason, never edited or deleted. The invoice is owed again and the ledgers get opposite rows. If the credit the payment created has been used, the payments that used it must be reversed first. Credit freed by a reversal waits on the lease until credit is next applied.
     - **Applying credit:** it's applied automatically to the lease's oldest unpaid invoice, a deposit invoice included (a credit note's credit to its own invoice first), otherwise to the next invoice issued.
-    - **At move-out:** credit is settled **together with the deposit**. Remaining credit first pays any unpaid invoices. The rest is moved into the deposit ledger (`CREDIT_TRANSFER`), where it can be offset against damages (`DEDUCTION`) or refunded (`REFUND`) as one balance. If the lease had no deposit, a settlement-only Deposit is created. Damages beyond deposit + credit are billed as a `CHARGE` invoice. On renewal, credit is transferred to the new lease instead.
+    - **At move-out:** credit is settled **together with the deposit**. Remaining credit first pays any unpaid invoices, the deposit invoice included. The rest is moved into the deposit ledger (`CREDIT_TRANSFER`), where it can be offset against damages (`DEDUCTION`) or refunded (`REFUND`) as one balance. If the lease had no deposit, a settlement-only Deposit is created. Damages beyond deposit + credit are billed as a `CHARGE` invoice. On renewal, credit is transferred to the new lease instead.
     - **Late online captures:** a capture that arrives after its order expired can't be refused. If the balance was paid meanwhile, its excess also becomes credit and the Owner is alerted.
 11. **Invoices are immutable once issued.**
     - Each invoice is made of lines: `RENT`, `PRORATION_ADJUSTMENT`, `DEPOSIT`, `UTILITY` (future) and `OTHER`.

@@ -28,6 +28,7 @@ export type ErrorCode =
   | 'INVALID_STATUS' // the record's status doesn't allow this action (the message names it) → refresh
   | 'MOVE_OUT_PASSED' // withdraw-notice after the move-out date: the tenant has left, the notice stands
   | 'ALREADY_RENEWED' // renew on a lease that already has a renewal that isn't cancelled → edit or cancel that one
+  | 'RENEWAL_DRAFT_EXISTS' // end a lease whose renewal draft is waiting → cancel the draft first
   | 'FLAT_OCCUPIED' // activate while the flat has another ACTIVE or NOTICE lease (the message names it)
   | 'TERM_ENDED' // activate a draft whose endDate is already past → change the end date or cancel
   | 'VOID_BLOCKED' // void on an invoice with money paid, a payment pending or a credit note → credit note instead

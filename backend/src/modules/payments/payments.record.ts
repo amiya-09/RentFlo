@@ -106,6 +106,13 @@ async function recordInTransaction(
       'INVALID_STATUS',
     );
   }
+  if (invoice.status === 'CLOSED') {
+    throw new AppError(
+      409,
+      `${invoice.number} was closed when the lease ended, so it can't take a payment. Record the money on another invoice of this lease, or raise a charge for damages.`,
+      'INVALID_STATUS',
+    );
+  }
   const settings = await readBillingSettings(tx);
   const today = todayIn(settings.timezone, new Date()); // after the locks (§1 "Today")
   const payer = await tx.leaseTenant.findUnique({

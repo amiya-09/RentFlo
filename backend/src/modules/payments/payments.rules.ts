@@ -53,6 +53,13 @@ export function creditReversalFor(payment: {
   return excessPaise === 0 ? null : { type: 'REVERSAL', amountPaise: -excessPaise };
 }
 
+// Money can be collected into a deposit, or taken back out by a reversal, only in these. Once
+// the lease has ended the balance is being settled and mustn't change underneath.
+export const OPEN_DEPOSIT_STATUSES = [
+  'PENDING',
+  'HELD',
+] as const satisfies readonly DepositStatus[];
+
 // A deposit being collected is HELD only once all of it is in: ₹20,000 of ₹60,000 stays
 // PENDING. `requiredPaise` is the lease's depositPaise.
 export function depositStatusFor(

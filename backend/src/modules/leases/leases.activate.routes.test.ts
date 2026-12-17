@@ -185,7 +185,7 @@ describe('POST /leases/:id/activate', () => {
       status: 'ACTIVE',
       activatedAt: NOW,
       startDate: '2026-12-12',
-      allowedActions: ['RECORD_NOTICE', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
+      allowedActions: ['RECORD_NOTICE', 'END', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
       invoiceSummary: {
         count: 2,
         unpaidCount: 2,
@@ -366,7 +366,7 @@ describe('POST /leases/:id/activate', () => {
       expect(res.status, status).toBe(409);
       expect(res.body.error).toEqual({
         code: 'FLAT_OCCUPIED',
-        message: `Flat ${101 + i} already has a live lease (${status}, from 2026-04-01). Cancel this draft, or activate it after that lease has ended.`,
+        message: `Flat ${101 + i} already has a live lease (${status}, from 2026-04-01). End that lease first if the tenants have left, or cancel this draft.`,
       });
       await expectNothingWritten(leaseId);
     }
@@ -551,7 +551,7 @@ describe('races', () => {
     expect(rb.body.error).toEqual({
       code: 'FLAT_OCCUPIED',
       message:
-        'Flat 101 already has a live lease (ACTIVE, from 2026-12-12). Cancel this draft, or activate it after that lease has ended.',
+        'Flat 101 already has a live lease (ACTIVE, from 2026-12-12). End that lease first if the tenants have left, or cancel this draft.',
     });
     expect(await prisma.lease.count({ where: { status: 'ACTIVE' } })).toBe(1);
     expect(await prisma.invoice.count({ where: { leaseId: second } })).toBe(0);

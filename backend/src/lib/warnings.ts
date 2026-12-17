@@ -6,6 +6,9 @@ export type WarningCode =
   | 'FLAT_OCCUPIED'
   | 'NOTICE_SHORTER_THAN_AGREED'
   | 'RENT_MONTH_WAIVED' // a rent invoice is VOID, so its month can't be billed again (void, piece 24; generate, piece 21)
+  | 'MONTH_BILLED_SHORT' // a month's rent was billed only to a notice that was withdrawn (withdraw-notice and end, piece 26)
+  | 'UNBILLED_MONTHS' // ending a lease with months that never got a rent invoice (piece 26)
+  | 'MOVE_OUT_DIFFERS_FROM_NOTICE' // ending on another day than the notice said (piece 26)
   | 'BACKDATED_START'; // activation billed only the current month of a lease that began earlier (piece 22)
 
 export interface Warning {

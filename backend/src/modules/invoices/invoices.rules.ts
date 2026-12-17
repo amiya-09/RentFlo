@@ -65,14 +65,21 @@ export function checkLines(type: InvoiceType, lines: readonly NewInvoiceLine[]):
 
 // ── Status ──
 
-// Owed, so they count as unpaid (and can be overdue). VOID and PAID don't.
+// Owed, so they count as unpaid (and can be overdue). PAID, VOID and CLOSED don't.
 export const UNPAID_INVOICE_STATUSES = [
   'ISSUED',
   'PARTIALLY_PAID',
 ] as const satisfies readonly InvoiceStatus[];
 
+// Over, whatever was paid: VOID as if never issued, CLOSED a deposit that stopped being
+// collected when the lease ended (piece 26). Neither owes anything or takes a payment.
+export function isOver(status: InvoiceStatus): boolean {
+  return status === 'VOID' || status === 'CLOSED';
+}
+
 // The one place an invoice's status is decided (§2.4): never set by hand, always recomputed
 // from what was paid. Voiding wins over everything (only allowed with nothing paid, §3.2).
+// CLOSED is the exception: endLease writes it, because it isn't about what was paid.
 export function computeInvoiceStatus(
   totalPaise: number,
   paidPaise: number,

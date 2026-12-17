@@ -9,7 +9,7 @@ import type {
 import { toDateOnly } from '../../lib/dates.js';
 import { flatSelect, toLeaseMembers, type LeaseMember } from '../leases/leases.views.js';
 import { paymentSelect, toPaymentView, type PaymentView } from '../payments/payments.views.js';
-import { isOverdue } from './invoices.rules.js';
+import { isOverdue, isOver } from './invoices.rules.js';
 
 // What the invoice list, the invoice page and the lease page show. A list row carries
 // everything a row needs to display and link (place names with ids, who it's billed to,
@@ -76,7 +76,7 @@ export interface InvoiceListItem {
   periodEnd: string | null;
   totalPaise: number;
   paidPaise: number;
-  balancePaise: number; // what's still owed; 0 when VOID
+  balancePaise: number; // what's still owed; 0 when VOID or CLOSED
   lease: { id: string; status: LeaseStatus };
   flat: { id: string; number: string };
   floor: { id: string; number: number; label: string | null };
@@ -124,6 +124,7 @@ export interface InvoiceDetail extends InvoiceListItem {
   daysInMonth: number | null;
   voidedAt: Date | null;
   voidReason: string | null;
+  closedAt: Date | null; // a deposit invoice that stopped being collected at move-out
   createdAt: Date;
 }
 
@@ -147,8 +148,8 @@ export function toInvoiceListItem(row: InvoiceListRow, today: Date): InvoiceList
     periodEnd: dateOrNull(row.periodEnd),
     totalPaise: row.totalPaise,
     paidPaise: row.paidPaise,
-    // A void invoice owes nothing, although nothing was paid on it.
-    balancePaise: row.status === 'VOID' ? 0 : row.totalPaise - row.paidPaise,
+    // A void or closed invoice owes nothing, although it wasn't (all) paid.
+    balancePaise: isOver(row.status) ? 0 : row.totalPaise - row.paidPaise,
     lease: { id: row.lease.id, status: row.lease.status },
     flat: { id: flat.id, number: flat.number },
     floor: { id: flat.floor.id, number: flat.floor.number, label: flat.floor.label },
@@ -161,7 +162,7 @@ export function toInvoiceDetail(row: InvoiceDetailRow, today: Date): InvoiceDeta
   const creditedPaise = row.creditNotes.reduce((sum, note) => sum + note.amountPaise, 0);
   // The same rules the two endpoints check under the lock, so a button that shows is
   // refused only if something changed since the page loaded. DEPOSIT invoices have neither.
-  const correctable = row.type !== 'DEPOSIT' && row.status !== 'VOID';
+  const correctable = row.type !== 'DEPOSIT' && !isOver(row.status);
   const creditablePaise = correctable ? row.totalPaise - creditedPaise : 0;
   const pendingPaise = row.payments
     .filter((payment) => payment.status === 'PENDING')
@@ -170,7 +171,7 @@ export function toInvoiceDetail(row: InvoiceDetailRow, today: Date): InvoiceDeta
   const { deposit, depositPaise } = row.lease;
   const allowedActions: InvoiceAction[] = [];
   // PAID too: the money becomes credit (rent handed over early).
-  if (row.status !== 'VOID') {
+  if (!isOver(row.status)) {
     allowedActions.push('RECORD_PAYMENT');
   }
   if (creditablePaise > 0) {
@@ -190,7 +191,7 @@ export function toInvoiceDetail(row: InvoiceDetailRow, today: Date): InvoiceDeta
     creditablePaise,
     payments: row.payments.map(toPaymentView),
     pendingPaise,
-    availablePaise: row.status === 'VOID' ? 0 : row.totalPaise - row.paidPaise - pendingPaise,
+    availablePaise: isOver(row.status) ? 0 : row.totalPaise - row.paidPaise - pendingPaise,
     members: toLeaseMembers(row.lease.tenants),
     deposit:
       row.type === 'DEPOSIT' && deposit !== null
@@ -201,6 +202,7 @@ export function toInvoiceDetail(row: InvoiceDetailRow, today: Date): InvoiceDeta
     daysInMonth: row.daysInMonth,
     voidedAt: row.voidedAt,
     voidReason: row.voidReason,
+    closedAt: row.closedAt,
     createdAt: row.createdAt,
   };
 }

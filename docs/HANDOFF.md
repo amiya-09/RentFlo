@@ -170,8 +170,9 @@ Details and reasons are in ARCHITECTURE §1 (conventions, lock order), §5 (Buil
      - A new lease or maintenance request may not.
      - An expense for an archived building may (recording past costs).
   2. **Adding a tenant to a lease roster** (lease create, the DRAFT roster replace, renewal): after the Flat lock, lock each Tenant `FOR SHARE` in id order and refuse an archived one (409 `ARCHIVED`). A foreign key alone isn't enough: `LeaseTenant`'s FK takes only KEY SHARE on the Tenant, which doesn't block tenant archive's update of `archivedAt`.
-  3. **Any action that touches both a lease and its tenants** (activate, renew, roster replace, end) locks **the Flat, then the Tenants in id order, then the Lease**, even when the lease is the thing being changed.
+  3. **Any action that touches both a lease and its tenants** (activate, renew, roster replace) locks **the Flat, then the Tenants in id order, then the Lease**, even when the lease is the thing being changed.
      - Locking the Lease first and a Tenant second would deadlock against tenant archive, which holds the Tenant and then wants the Lease. That is the same reversed-order deadlock as piece 7.
+     - `end` takes only the Lease (piece 26b): it writes nothing that refers to a Flat or a Tenant.
   4. **Anything that can leave a lease owing money or holding an unsettled deposit** (issuing an invoice, reversing a payment, deposit transitions) locks that Lease `FOR UPDATE` first.
      - Tenant archive holds the tenant's leases `FOR SHARE` while its guard reads, so such a change either commits before the guard reads or waits for the archive.
      - **Tested in piece 20** (the CHARGE invoice): pause tests against tenant archive in both orders, 10/10 on the real code and 10/10 failing without the Lease lock (ARCHITECTURE §5 "Invoices (piece 20)").
@@ -412,20 +413,15 @@ Sources: ARCHITECTURE §3.1 (the lease table) and §6 open items 7–13. Each is
 - **Offline payments, receipts and deposit collection: done in piece 25b** (ARCHITECTURE §5 "Offline payments"). Credit now pays DEPOSIT invoices too.
 - **Reversals of offline and credit payments: done in piece 25c** (ARCHITECTURE §5 "Reversals").
 - **Phase 5 obligations from pieces 24 and 25** (ARCHITECTURE §6 items 16 and 19): checkout, webhook and poll lock the payer's Tenant (when they insert a payment), then the Lease; a capture pays its invoice through `payInvoice`; a failed pending payment is followed by `applyLeaseCredit`.
-- **Piece 26 obligation from piece 25:** apply credit before the deposit leaves PENDING or HELD, and decide what an unpaid DEPOSIT invoice means after that; `payInvoice` refuses to collect on it (ARCHITECTURE §6 item 19). **Decided in piece 26:** `end` closes it with the new status CLOSED; the status and the move-out CHECKs exist since 26a, `end` comes in 26b.
+- **Piece 26 obligation from piece 25:** apply credit before the deposit leaves PENDING or HELD, and decide what an unpaid DEPOSIT invoice means after that; `payInvoice` refuses to collect on it (ARCHITECTURE §6 item 19). **Decided in piece 26:** `end` closes it with the new status CLOSED; **done in piece 26b.**
 - **Pieces 26 and 27 obligation from piece 25c (deposit reversals):** reversing a deposit collection is refused with a 409 unless the deposit is PENDING or HELD. The settlement pieces must give the Owner a way to undo a wrong deposit payment found after that, or say in the message what to do (ARCHITECTURE §6 item 19).
 - **Pieces 26 to 28 obligation from piece 25c (`CREDIT_SPENT`):** name the sweep, refund or transfer that used the credit, not only CREDIT payments; piece 27 decides how a DEPOSIT_ADJUSTMENT payment is undone.
 - **Piece 28 obligation from piece 25:** create the renewal's Deposit row before issuing its top-up invoice.
-- **Piece 26 obligation from piece 24:** sweep or refund credit left on an ended lease (ARCHITECTURE §6 item 18).
-- **Piece 26 obligation from piece 22:** the `FLAT_OCCUPIED` message on activate should point at ending the live lease once `end` exists (ARCHITECTURE §6 item 14).
+- **Piece 26 obligation from piece 24:** sweep or refund credit left on an ended lease (ARCHITECTURE §6 item 18). `end` sweeps since 26b; credit that appears after the end is piece 26c.
+- **Piece 26 obligation from piece 22:** the `FLAT_OCCUPIED` message on activate should point at ending the live lease once `end` exists (ARCHITECTURE §6 item 14). **Done in piece 26b.**
 - **First money code path:** lock the Lease `FOR UPDATE` first (section 5 rule 4), and add **a pause test against tenant archive** for it. **Done in piece 20.**
-- **End (move-out), ACTIVE/NOTICE → ENDED:**
-  - a credit note for billed days after `moveOutDate`;
-  - apply the lease's credit to unpaid invoices, then sweep the rest into the deposit ledger;
-  - deposit → IN_SETTLEMENT; audit `LEASE_ENDED` (§3.1, §2.7);
-  - extend the `MOVE_OUT_PASSED` message to point at recording the move-out (§6 item 12);
-  - add the DB CHECK `(status IN ('NOTICE', 'ENDED')) = ("moveOutDate" IS NOT NULL)` (§6 item 10);
-  - a "past move-out, needs ending" list: NOTICE leases with `moveOutDate < today` (§6 item 11).
+- **End (move-out), ACTIVE/NOTICE → ENDED: done in piece 26b** (ARCHITECTURE §5 "Ending a lease"), with its preview, `?needsEnding` and the new `MOVE_OUT_PASSED` wording.
+- **Obligations from piece 26b** (ARCHITECTURE §6 item 20): Phase 5 decides what an online payment in progress means when `end` closes its deposit invoice; piece 27 settles and corrects the deposit; piece 28 may reuse `planMoveOut` and keeps the counter order (credit notes, then invoices).
 - **Renewal activation** (§6 item 13):
   - under the source's lock, refuse unless the source is still ACTIVE or NOTICE;
   - re-check that the renewal starts after the source's start;

@@ -232,7 +232,7 @@ export async function activateLease(
       });
       if (live) {
         throw flatOccupiedError(
-          `Flat ${flat.number} already has a live lease (${live.status}, from ${toDateOnly(live.startDate)}). Cancel this draft, or activate it after that lease has ended.`,
+          `Flat ${flat.number} already has a live lease (${live.status}, from ${toDateOnly(live.startDate)}). End that lease first if the tenants have left, or cancel this draft.`,
         );
       }
       const settings = await readBillingSettings(tx);

@@ -171,6 +171,7 @@ describe('POST /invoices (CHARGE)', () => {
         daysInMonth: null,
         voidedAt: null,
         voidReason: null,
+        closedAt: null,
         createdAt: expect.any(String),
       },
     });

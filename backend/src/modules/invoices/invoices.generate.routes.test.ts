@@ -129,6 +129,7 @@ describe('POST /invoices/generate', () => {
         daysInMonth: 31,
         voidedAt: null,
         voidReason: null,
+        closedAt: null,
         createdAt: expect.any(String),
       },
       created: true,

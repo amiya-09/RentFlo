@@ -1,5 +1,6 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { UNPAID_INVOICE_STATUSES } from '../invoices/invoices.rules.js';
+import { OPEN_DEPOSIT_STATUSES } from '../payments/payments.rules.js';
 import { payInvoice } from '../payments/payments.settle.js';
 
 // Lease credit paying the lease's invoices (ARCHITECTURE §2.7, SPEC rule 10). Runs in the
@@ -49,8 +50,19 @@ export async function applyLeaseCredit(
 
   // Oldest unpaid first (by due date; ids are in creation order), whatever its type. A DEPOSIT
   // invoice too: payInvoice records the money as collected (piece 25).
+  // But not once the deposit is being settled (piece 26b): skipped, not refused. payInvoice
+  // would throw, and an unrelated credit note or charge on this lease would fail with it.
+  // Ending a lease closes its unpaid deposit invoice, so none should be found here; this
+  // keeps one bad row from blocking every other document on the lease.
   const unpaid = await tx.invoice.findMany({
-    where: { leaseId, status: { in: [...UNPAID_INVOICE_STATUSES] } },
+    where: {
+      leaseId,
+      status: { in: [...UNPAID_INVOICE_STATUSES] },
+      NOT: {
+        type: 'DEPOSIT',
+        lease: { deposit: { is: { status: { notIn: [...OPEN_DEPOSIT_STATUSES] } } } },
+      },
+    },
     select: {
       id: true,
       leaseId: true,
@@ -122,6 +134,6 @@ export async function applyLeaseCredit(
       data: { creditBalancePaise: { decrement: lease.creditBalancePaise - balancePaise } },
     });
   }
-  // Whatever is left waits for the next invoice, or the move-out settlement (piece 26).
+  // Whatever is left waits for the next invoice, or the move-out settlement (endLease).
   return { applied, balancePaise };
 }

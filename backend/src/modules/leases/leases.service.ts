@@ -12,7 +12,14 @@ import {
   type ErrorDetail,
 } from '../../lib/AppError.js';
 import { recordAudit } from '../../lib/audit.js';
-import { addDays, daysFrom, renewalEnd, toDateOnly } from '../../lib/dates.js';
+import {
+  addDays,
+  daysFrom,
+  firstDayOfMonth,
+  lastDayOfMonth,
+  renewalEnd,
+  toDateOnly,
+} from '../../lib/dates.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { liveLeaseWhere } from '../../lib/occupancy.js';
 import { pageWhere, toPage, type Page } from '../../lib/pagination.js';
@@ -26,7 +33,9 @@ import { leaseInvoices, type LeaseInvoices } from '../invoices/invoices.service.
 import { leasePayments } from '../payments/payments.service.js';
 import type { PaymentListItem } from '../payments/payments.views.js';
 import { accountStatus, tenantInclude, type AccountStatus } from '../tenants/tenants.service.js';
+import { readMoveOut } from './leases.end.reads.js';
 import { lockLeaseForUpdate } from './leases.locks.js';
+import { billedShortWarning, shortfallOf } from './leases.moveOut.js';
 import type {
   CreateLeaseBody,
   ListLeasesQuery,
@@ -48,7 +57,8 @@ import {
 // Leases, Phase 3 (ARCHITECTURE §3.1, §5 "Lease drafts"). Owner-only (router guard).
 // Piece 13: create a DRAFT with its roster, list and read. Piece 14: edit, re-roster and
 // cancel a DRAFT. Piece 15: record and withdraw notice, and the expiring filter. Piece 16:
-// renewal drafts. Phase 4: activate (piece 22, leases.activate.ts); end comes in piece 26.
+// renewal drafts. Phase 4: activate (piece 22, leases.activate.ts) and end (piece 26,
+// leases.end.ts).
 
 // ── Views (the list view is in leases.views.ts) ──
 
@@ -116,16 +126,18 @@ export interface LeaseDetail extends Omit<LeaseView, 'tenants'>, LeaseMoney {
 // buttons without copying the state machine (ARCHITECTURE §3.1). Derived from the status
 // (plus one exception until piece 28: a renewal draft can't be activated yet): it says "cancel is possible in this status", not "activate will succeed" (a
 // conditional refusal still comes back as an error). Each piece adds its action as the
-// endpoint is built (activate and end in Phase 4). Status only: a NOTICE lease past its
+// endpoint is built. Status only: a NOTICE lease past its
 // move-out date still lists WITHDRAW_NOTICE (the click gets MOVE_OUT_PASSED), and a lease
 // that already has a renewal draft still lists RENEW (the UI shows `renewedBy` instead), and
-// an ENDED lease with an archived member still lists RAISE_CHARGE (the click gets ARCHIVED).
+// an ENDED lease with an archived member still lists RAISE_CHARGE (the click gets ARCHIVED),
+// and one with a renewal draft still lists END (the click gets RENEWAL_DRAFT_EXISTS).
 export type LeaseAction =
   | 'UPDATE'
   | 'REPLACE_TENANTS'
   | 'CANCEL'
   | 'RECORD_NOTICE'
   | 'WITHDRAW_NOTICE'
+  | 'END' // POST /leases/:id/end, after GET /leases/:id/end-preview (piece 26)
   | 'RENEW'
   | 'RAISE_CHARGE' // POST /invoices (piece 20)
   | 'GENERATE_RENT' // POST /invoices/generate (piece 21)
@@ -137,8 +149,8 @@ export type LeaseAction =
 // status that isn't listed here fails to compile.
 const ALLOWED_ACTIONS: Record<LeaseStatus, readonly LeaseAction[]> = {
   DRAFT: ['UPDATE', 'REPLACE_TENANTS', 'CANCEL', 'ACTIVATE'],
-  ACTIVE: ['RECORD_NOTICE', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
-  NOTICE: ['WITHDRAW_NOTICE', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
+  ACTIVE: ['RECORD_NOTICE', 'END', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
+  NOTICE: ['WITHDRAW_NOTICE', 'END', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
   ENDED: ['RAISE_CHARGE', 'GENERATE_RENT'], // damages, or a charge or month missed before move-out
   CANCELLED: [],
 };
@@ -707,14 +719,17 @@ export async function recordNotice(
 
 // POST /leases/:id/withdraw-notice. NOTICE → ACTIVE: the tenant stays after all. Allowed up
 // to and including the move-out day (they're still in the flat on their last day); from
-// the next day the notice stands, because billing stops after moveOutDate (Phase 4) and
-// the tenant has normally left.
+// the next day the notice stands, because billing stops after moveOutDate and the tenant has
+// normally left.
+//
+// If this month's rent was billed only to the noticed day, the rest of the month is now owed
+// but nothing will ever bill it (the month has its one RENT invoice), so the response says so.
 export async function withdrawNotice(
   leaseId: string,
   claims: AccessTokenClaims,
   ip: string,
-): Promise<{ lease: LeaseDetail }> {
-  await prisma.$transaction(async (tx) => {
+): Promise<{ lease: LeaseDetail; warnings: Warning[] }> {
+  const warnings = await prisma.$transaction(async (tx) => {
     const locked = await lockLeaseForUpdate(tx, leaseId);
     if (!locked) {
       throw notFound('Lease');
@@ -734,7 +749,7 @@ export async function withdrawNotice(
     if (moveOutDate !== null && today > moveOutDate) {
       throw new AppError(
         409,
-        `The move-out date (${toDateOnly(moveOutDate)}) has passed, so the notice can't be withdrawn.`,
+        `The move-out date (${toDateOnly(moveOutDate)}) has passed, so the notice can't be withdrawn. If the tenants have left, end the lease. If they stayed on, end it with their actual last day once they leave.`,
         'MOVE_OUT_PASSED',
       );
     }
@@ -756,8 +771,40 @@ export async function withdrawNotice(
       after: { status: 'ACTIVE', moveOutDate: null },
       ip,
     });
+    return billedShortWarnings(tx, leaseId, today);
   });
-  return { lease: await getLease(leaseId) };
+  return { lease: await getLease(leaseId), warnings };
+}
+
+// This month's rent invoice, if it stops before the month does.
+async function billedShortWarnings(
+  tx: Prisma.TransactionClient,
+  leaseId: string,
+  today: Date,
+): Promise<Warning[]> {
+  const lease = await readMoveOut(tx, leaseId);
+  const month = firstDayOfMonth(today);
+  const invoice = lease?.rentInvoices.find(
+    ({ periodStart }) => periodStart >= month && periodStart <= lastDayOfMonth(month),
+  );
+  if (!lease || !invoice) {
+    return [];
+  }
+  const short = shortfallOf(lease, null, invoice);
+  return short === null ? [] : [billedShortWarning(invoice, short)];
+}
+
+// ?needsEnding=true: notice given and the last day passed, but nobody has ended the lease
+// (nothing does it automatically, §3.1). The last day itself doesn't count: they're still in.
+async function needsEndingWhere(wanted: boolean | undefined): Promise<Prisma.LeaseWhereInput> {
+  if (wanted === undefined) {
+    return {};
+  }
+  const overdue: Prisma.LeaseWhereInput = {
+    status: 'NOTICE',
+    moveOutDate: { lt: await ownerToday(prisma) },
+  };
+  return wanted ? overdue : { NOT: overdue };
 }
 
 // ?expiringWithinDays=N: live leases whose expected last day is in [today, today + N], both
@@ -950,6 +997,7 @@ export async function listLeases(query: ListLeasesQuery): Promise<Page<LeaseView
         // Any roster member: EXISTS on LeaseTenant, served by its tenantId index.
         query.tenantId === undefined ? {} : { tenants: { some: { tenantId: query.tenantId } } },
         await expiringWhere(query.expiringWithinDays),
+        await needsEndingWhere(query.needsEnding),
         pageWhere(query.cursor),
       ],
     },

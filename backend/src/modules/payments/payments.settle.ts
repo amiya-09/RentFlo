@@ -2,7 +2,7 @@ import type { Prisma } from '../../../generated/prisma/client.js';
 import type { DepositStatus, InvoiceType } from '../../../generated/prisma/enums.js';
 import { AppError } from '../../lib/AppError.js';
 import { computeInvoiceStatus } from '../invoices/invoices.rules.js';
-import { depositStatusFor } from './payments.rules.js';
+import { depositStatusFor, OPEN_DEPOSIT_STATUSES } from './payments.rules.js';
 
 // payInvoice is what every successful payment does to its invoice, whoever made it: the
 // Owner's offline payment (recordPayment), lease credit (applyLeaseCredit) and, in Phase 5,
@@ -65,6 +65,10 @@ export async function unpayInvoice(
   invoice: InvoiceToPay,
   payment: { id: string; appliedPaise: number; occurredOn: Date; reason: string },
 ): Promise<DepositReversal | null> {
+  // The deposit first, because it may refuse: ending the lease can have CLOSED this invoice,
+  // and taking money off a CLOSED one would fail as a database error (Invoice_closed).
+  const deposit =
+    invoice.type === 'DEPOSIT' ? await uncollectDeposit(tx, invoice.leaseId, payment) : null;
   await tx.invoice.update({
     where: { id: invoice.id },
     data: {
@@ -76,7 +80,7 @@ export async function unpayInvoice(
       ),
     },
   });
-  return invoice.type === 'DEPOSIT' ? uncollectDeposit(tx, invoice.leaseId, payment) : null;
+  return deposit;
 }
 
 // The lease's deposit, while money can still be collected into it or taken back out. Once
@@ -97,9 +101,9 @@ async function readOpenDeposit(
       lease: { select: { depositPaise: true } },
     },
   });
-  // Not reachable until move-out exists (piece 26), which decides what an unpaid DEPOSIT
-  // invoice means once the deposit is being settled.
-  if (deposit.status !== 'PENDING' && deposit.status !== 'HELD') {
+  // Collecting: ending the lease closes its unpaid deposit invoice (piece 26b) and credit skips
+  // such invoices, so only a caller that checked neither gets here. Reversing: reachable.
+  if (!OPEN_DEPOSIT_STATUSES.some((open) => open === deposit.status)) {
     throw new AppError(
       409,
       `This lease's deposit is ${deposit.status}, so ${refusal}.`,

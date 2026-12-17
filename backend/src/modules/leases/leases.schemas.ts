@@ -3,7 +3,12 @@ import { LeaseStatus } from '../../../generated/prisma/enums.js';
 import type { ErrorDetail } from '../../lib/AppError.js';
 import { dateOnlySchema } from '../../lib/dates.js';
 import { pageQuerySchema } from '../../lib/pagination.js';
-import { nonNegativePaiseSchema, positivePaiseSchema } from '../../lib/validation.js';
+import {
+  nonNegativePaiseSchema,
+  positivePaiseSchema,
+  queryFlagValueSchema,
+  reasonSchema,
+} from '../../lib/validation.js';
 
 // A roster has one primary and at most 9 co-tenants (10 people on one lease).
 export const MAX_CO_TENANTS = 9;
@@ -128,6 +133,19 @@ export const recordNoticeBodySchema = z.strictObject({ moveOutDate: dateOnlySche
 
 export type RecordNoticeBody = z.infer<typeof recordNoticeBodySchema>;
 
+// POST /leases/:id/end. `moveOutDate` is the actual last day, always sent, even under notice:
+// the form fills in the notice's date, and the Owner confirms it. Strict: this issues
+// documents that can't be taken back.
+export const endLeaseBodySchema = z.strictObject({
+  moveOutDate: dateOnlySchema,
+  note: reasonSchema.optional(),
+});
+
+export type EndLeaseBody = z.infer<typeof endLeaseBodySchema>;
+
+// GET /leases/:id/end-preview?moveOutDate=
+export const endPreviewQuerySchema = z.object({ moveOutDate: dateOnlySchema });
+
 // POST /leases/:id/renew takes no body: the renewal copies the lease, and the new draft is
 // then edited with PATCH /leases/:id and PUT /leases/:id/tenants. Any key is a 400, so a
 // client that tries to send a new rent here learns it can't, instead of silently getting
@@ -160,6 +178,8 @@ export const listLeasesQuerySchema = pageQuerySchema.extend({
   flatId: z.uuid().optional(),
   tenantId: z.uuid().optional(),
   expiringWithinDays: expiringWithinDaysSchema.optional(),
+  // Under notice with the move-out date passed, so the Owner still has to end them.
+  needsEnding: queryFlagValueSchema.optional(),
 });
 
 export type ListLeasesQuery = z.infer<typeof listLeasesQuerySchema>;
