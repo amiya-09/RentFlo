@@ -49,6 +49,15 @@ Local dev: PostgreSQL and Redis run via docker-compose.
 - When writing commit messages, never add a Co-Authored-By line or any
   attribution trailer. I commit under my own name.
 
+## Testing
+- Claude never runs tests against `rentflo_test` or the dev database (`rentflo`).
+  `rentflo_test` belongs to my `npm test`. Two runs on one database empty each other's
+  tables (setup.ts TRUNCATEs before every test), so both runs fail at random.
+- For its own runs, Claude creates a throwaway `*_test` database (e.g.
+  `rentflo_scratch27_test`), applies the migrations with `prisma migrate deploy`, and
+  points `TEST_DATABASE_URL` at it. It drops the database when it is done.
+- The full `npm test` is mine to run.
+
 
   ## Project documentation (Notion)
 Notion workspace: https://app.notion.com/p/3ca9946c2b1b808ab1f2d0ca99500990
