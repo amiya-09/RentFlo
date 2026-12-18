@@ -87,14 +87,18 @@ async function refundInTransaction(
   assertInSettlement(deposit.status, 'nothing more can be refunded from it');
   const lease = await tx.lease.findUniqueOrThrow({
     where: { id: leaseId },
-    select: { moveOutDate: true },
+    select: { moveOutDate: true, endReason: true, endedAt: true, previousLeaseId: true },
   });
   const settings = await readBillingSettings(tx);
   const now = new Date();
   const today = todayIn(settings.timezone, now); // after the locks (§1 "Today")
   // A deposit is IN_SETTLEMENT only once its lease has ENDED, which has a last day (CHECK
   // Lease_move_out).
-  await checkRecipientAndDay(tx, leaseId, body, { moveOutDate: lease.moveOutDate!, today });
+  await checkRecipientAndDay(tx, leaseId, body, {
+    lease: { ...lease, moveOutDate: lease.moveOutDate! },
+    today,
+    timeZone: settings.timezone,
+  });
 
   // Waiting credit first, as settling will apply it: it pays what's owed and the rest joins
   // the deposit, where this refund can pay it back. Its own transaction would trap the Owner

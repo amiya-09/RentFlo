@@ -146,6 +146,12 @@ export type EndLeaseBody = z.infer<typeof endLeaseBodySchema>;
 // GET /leases/:id/end-preview?moveOutDate=
 export const endPreviewQuerySchema = z.object({ moveOutDate: dateOnlySchema });
 
+// POST /leases/:id/back-out (piece 28d). No last day to send: it's always the day before the
+// start. The note is optional, and so is the body.
+export const backOutBodySchema = z.strictObject({ note: reasonSchema.optional() }).optional();
+
+export type BackOutBody = z.infer<typeof backOutBodySchema>;
+
 // POST /leases/:id/renew takes no body: the renewal copies the lease, and the new draft is
 // then edited with PATCH /leases/:id and PUT /leases/:id/tenants. Any key is a 400, so a
 // client that tries to send a new rent here learns it can't, instead of silently getting

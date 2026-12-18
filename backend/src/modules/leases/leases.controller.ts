@@ -5,6 +5,7 @@ import { getTenantId } from '../../middleware/requireActiveTenant.js';
 import { getAuth } from '../../middleware/requireAuth.js';
 import {
   createLeaseBodySchema,
+  backOutBodySchema,
   endLeaseBodySchema,
   endPreviewQuerySchema,
   listLeasesQuerySchema,
@@ -26,6 +27,7 @@ import {
 } from './leases.service.js';
 import { activateLease } from './leases.activate.js';
 import { previewActivation } from './leases.renew.activate.js';
+import { backOutLease, previewBackOut } from './leases.backOut.js';
 import { endLease, previewEnd } from './leases.end.js';
 import { getMyLease, listMyLeases } from './myLeases.service.js';
 
@@ -106,6 +108,20 @@ export async function endLeaseHandler(req: Request, res: Response): Promise<void
   const leaseId = parseIdParam(req.params, 'Lease');
   const body = endLeaseBodySchema.parse(req.body);
   res.status(200).json(await endLease(leaseId, body, getAuth(req), clientIp(req)));
+}
+
+// 200 { lastDay, creditNotes, newInvoices, depositInvoiceToClose, deposit, creditBalancePaise,
+// warnings }: what backing out would do (piece 28d). Refused with the same errors.
+export async function backOutPreviewHandler(req: Request, res: Response): Promise<void> {
+  const leaseId = parseIdParam(req.params, 'Lease');
+  res.status(200).json(await previewBackOut(leaseId));
+}
+
+// 200 { lease, moveOut, warnings }, as `end`. Body optional: { note? }.
+export async function backOutHandler(req: Request, res: Response): Promise<void> {
+  const leaseId = parseIdParam(req.params, 'Lease');
+  const body = backOutBodySchema.parse(req.body);
+  res.status(200).json(await backOutLease(leaseId, body, getAuth(req), clientIp(req)));
 }
 
 // 201 { lease, warnings }: the new renewal draft. No body (any key is a 400).

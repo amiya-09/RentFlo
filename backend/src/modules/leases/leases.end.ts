@@ -1,8 +1,12 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
-import type { DepositStatus, LeaseStatus } from '../../../generated/prisma/enums.js';
+import type {
+  DepositStatus,
+  LeaseEndReason,
+  LeaseStatus,
+} from '../../../generated/prisma/enums.js';
 import { AppError, notFound, validationFailed } from '../../lib/AppError.js';
 import { recordAudit } from '../../lib/audit.js';
-import { readBillingSettings } from '../../lib/billingSettings.js';
+import { readBillingSettings, type BillingSettings } from '../../lib/billingSettings.js';
 import { toDateOnly, todayIn } from '../../lib/dates.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { isLiveStatus, LIVE_LEASE_STATUSES } from '../../lib/occupancy.js';
@@ -28,7 +32,9 @@ import { getLease, type LeaseDetail } from './leases.service.js';
 
 // POST /leases/:id/end and its preview (piece 26b; ARCHITECTURE §3.1, §5 "Ending a lease").
 // ACTIVE or NOTICE → ENDED in one transaction: the final month settled to the day, the
-// deposit no longer collected and ready to settle, leftover credit moved into it.
+// deposit no longer collected and ready to settle, leftover credit moved into it. Backing out
+// before the start (piece 28d, leases.backOut.ts) checks its own rules and then runs the same
+// steps, closeLease and previewClose below, with the day before the start as the last day.
 //
 // Locks: the Lease FOR UPDATE, then money rows, then the Counters. No Flat or Tenant lock: no
 // row of theirs is written, and nothing inserted here points at one (a CREDIT payment has no
@@ -36,7 +42,7 @@ import { getLease, type LeaseDetail } from './leases.service.js';
 
 // ── Checks (shared with the preview) ──
 
-function notEndable(status: LeaseStatus): AppError {
+export function notEndable(status: LeaseStatus): AppError {
   return new AppError(
     409,
     status === 'ENDED'
@@ -46,24 +52,33 @@ function notEndable(status: LeaseStatus): AppError {
   );
 }
 
+// The draft could never be activated afterwards (§6 item 13) and would block archiving the
+// flat and its tenants. Refused rather than cancelled, because it may be the Owner who is
+// about to do the wrong thing: end a lease they meant to renew. Backing out refuses it too.
+export function checkNoRenewalDraft(lease: MoveOutRead, doing: string): void {
+  if (lease.renewalDraft !== null) {
+    throw new AppError(
+      409,
+      `This lease has a renewal draft from ${toDateOnly(lease.renewalDraft.startDate)}. Cancel that draft before ${doing}.`,
+      'RENEWAL_DRAFT_EXISTS',
+    );
+  }
+}
+
 function checkEnd(lease: MoveOutRead, lastDay: Date, today: Date): void {
   if (!isLiveStatus(lease.status)) {
     throw notEndable(lease.status);
   }
-  // The draft could never be activated afterwards (§6 item 13) and would block archiving the
-  // flat and its tenants. Refused rather than cancelled, because it may be the Owner who is
-  // about to do the wrong thing: end a lease they meant to renew.
-  if (lease.renewalDraft !== null) {
-    throw new AppError(
-      409,
-      `This lease has a renewal draft from ${toDateOnly(lease.renewalDraft.startDate)}. Cancel that draft before ending the lease.`,
-      'RENEWAL_DRAFT_EXISTS',
-    );
-  }
+  checkNoRenewalDraft(lease, 'ending the lease');
   const refuse = (message: string): AppError =>
     validationFailed([{ path: ['moveOutDate'], message }]);
   if (lastDay < lease.startDate) {
-    throw refuse(`The last day can't be before the start date (${toDateOnly(lease.startDate)}).`);
+    // Before the start, the way out is backing out (piece 28d), which needs no last day.
+    const backOut =
+      today <= lease.startDate ? ' If they never moved in, back out of the lease instead.' : '';
+    throw refuse(
+      `The last day can't be before the start date (${toDateOnly(lease.startDate)}).${backOut}`,
+    );
   }
   // Today is fine: it's billed (SPEC rule 2).
   if (lastDay > today) {
@@ -102,6 +117,13 @@ export async function previewEnd(leaseId: string, lastDay: Date): Promise<EndPre
     throw notFound('Lease');
   }
   checkEnd(lease, lastDay, await ownerToday(prisma));
+  return previewClose(lease, lastDay);
+}
+
+// What closeLease would do to this lease, already checked, with this last day. Shared with
+// back-out's preview.
+export async function previewClose(lease: MoveOutRead, lastDay: Date): Promise<EndPreview> {
+  const leaseId = lease.id;
   const plan = planFor(lease, lastDay);
   return {
     ...previewMoveOut(plan, await readUnpaidDepositInvoice(prisma, leaseId)),
@@ -192,76 +214,95 @@ export async function endLease(
     const now = new Date(); // after the lock (§1 "Today")
     const today = todayIn(settings.timezone, now);
     checkEnd(lease, lastDay, today);
-    const plan = planFor(lease, lastDay);
-
-    // Only if it's still live, checked by the UPDATE itself. The Lease lock already makes a
-    // second end wait and see ENDED; this is the guard in the database, because ending twice
-    // would credit the unused days twice and no CHECK could tell.
-    const endNote = body.note ?? null;
-    const { count } = await tx.lease.updateMany({
-      where: { id: leaseId, status: { in: [...LIVE_LEASE_STATUSES] } },
-      data: {
-        status: 'ENDED',
-        moveOutDate: lastDay,
-        endedAt: now,
-        endReason: 'MOVED_OUT',
-        endNote,
-      },
-    });
-    if (count === 0) {
-      throw notEndable('ENDED');
-    }
-
-    const { creditNotes, invoices } = await writeMoveOut(tx, lease, lastDay, plan, {
-      issueDate: today,
-      settings,
+    return closeLease(tx, lease, {
+      lastDay,
+      endReason: 'MOVED_OUT',
+      endNote: body.note ?? null,
+      clock: { now, today, settings },
       actor,
     });
-
-    // Credit that was already waiting pays what's still owed before any of it is swept (SPEC
-    // rule 10). The documents above did this too, but there may have been none.
-    const { applied: creditApplied } = await applyLeaseCredit(tx, leaseId, { today });
-
-    // Only now: credit may have paid some of the deposit invoice, which needs the deposit to
-    // still be PENDING or HELD (payInvoice).
-    const closedInvoice = await closeDepositInvoice(tx, leaseId, now);
-    const deposit = await startSettlement(tx, leaseId, today, now);
-
-    await recordAudit(tx, {
-      ...actor,
-      action: 'LEASE_ENDED',
-      entityType: 'LEASE',
-      entityId: leaseId,
-      before: {
-        status: lease.status,
-        moveOutDate: lease.moveOutDate === null ? null : toDateOnly(lease.moveOutDate),
-        depositStatus: lease.deposit?.status ?? null,
-        depositBalancePaise: lease.deposit?.balancePaise ?? null,
-      },
-      after: {
-        status: 'ENDED',
-        moveOutDate: toDateOnly(lastDay),
-        endedAt: now.toISOString(),
-        endReason: 'MOVED_OUT',
-        endNote,
-        // Each has its own entry too, with the credit it applied.
-        creditNoteIds: creditNotes.map((note) => note.id),
-        invoiceIds: invoices.map((invoice) => invoice.id),
-        closedInvoice,
-        // The ledger rows written here (SPEC rule 8): credit applied, and both of the sweep.
-        creditApplied,
-        deposit,
-      },
-    });
-    return {
-      moveOut: {
-        creditNotes,
-        invoices,
-        closedInvoice,
-        sweptPaise: deposit?.sweep?.amountPaise ?? 0,
-      },
-      warnings: plan.warnings,
-    };
   });
   return { lease: await getLease(leaseId), moveOut, warnings };
+}
+
+export interface Closing {
+  lastDay: Date;
+  endReason: Extract<LeaseEndReason, 'MOVED_OUT' | 'BACKED_OUT'>;
+  endNote: string | null;
+  clock: { now: Date; today: Date; settings: BillingSettings }; // read after the lock
+  actor: Actor;
+}
+
+// The steps of ending a lease, once its checks have passed. PRECONDITION: the caller holds
+// the Lease FOR UPDATE, read `lease` under it, and checked it (checkEnd, checkBackOut).
+export async function closeLease(
+  tx: Prisma.TransactionClient,
+  lease: MoveOutRead,
+  { lastDay, endReason, endNote, clock, actor }: Closing,
+): Promise<Omit<EndResult, 'lease'>> {
+  const leaseId = lease.id;
+  const { now, today, settings } = clock;
+  const plan = planFor(lease, lastDay);
+
+  // Only if it's still live, checked by the UPDATE itself. The Lease lock already makes a
+  // second end wait and see ENDED; this is the guard in the database, because ending twice
+  // would credit the unused days twice and no CHECK could tell.
+  const { count } = await tx.lease.updateMany({
+    where: { id: leaseId, status: { in: [...LIVE_LEASE_STATUSES] } },
+    data: { status: 'ENDED', moveOutDate: lastDay, endedAt: now, endReason, endNote },
+  });
+  if (count === 0) {
+    throw notEndable('ENDED');
+  }
+
+  const { creditNotes, invoices } = await writeMoveOut(tx, lease, lastDay, plan, {
+    issueDate: today,
+    settings,
+    actor,
+  });
+
+  // Credit that was already waiting pays what's still owed before any of it is swept (SPEC
+  // rule 10). The documents above did this too, but there may have been none.
+  const { applied: creditApplied } = await applyLeaseCredit(tx, leaseId, { today });
+
+  // Only now: credit may have paid some of the deposit invoice, which needs the deposit to
+  // still be PENDING or HELD (payInvoice).
+  const closedInvoice = await closeDepositInvoice(tx, leaseId, now);
+  const deposit = await startSettlement(tx, leaseId, today, now);
+
+  await recordAudit(tx, {
+    ...actor,
+    action: 'LEASE_ENDED',
+    entityType: 'LEASE',
+    entityId: leaseId,
+    before: {
+      status: lease.status,
+      moveOutDate: lease.moveOutDate === null ? null : toDateOnly(lease.moveOutDate),
+      depositStatus: lease.deposit?.status ?? null,
+      depositBalancePaise: lease.deposit?.balancePaise ?? null,
+    },
+    after: {
+      status: 'ENDED',
+      moveOutDate: toDateOnly(lastDay),
+      endedAt: now.toISOString(),
+      endReason,
+      endNote,
+      // Each has its own entry too, with the credit it applied.
+      creditNoteIds: creditNotes.map((note) => note.id),
+      invoiceIds: invoices.map((invoice) => invoice.id),
+      closedInvoice,
+      // The ledger rows written here (SPEC rule 8): credit applied, and both of the sweep.
+      creditApplied,
+      deposit,
+    },
+  });
+  return {
+    moveOut: {
+      creditNotes,
+      invoices,
+      closedInvoice,
+      sweptPaise: deposit?.sweep?.amountPaise ?? 0,
+    },
+    warnings: plan.warnings,
+  };
 }

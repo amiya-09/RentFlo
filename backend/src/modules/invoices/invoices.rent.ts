@@ -24,7 +24,8 @@ import type { NewInvoiceLine } from './invoices.rules.js';
 export type RentInput = Pick<Lease, 'startDate' | 'moveOutDate' | 'monthlyRentPaise'>;
 
 // Why a month has nothing to bill: the lease starts after it, the tenants moved out before
-// it, or the few days billed round to ₹0 (a rent under 16 paise; an edge, not a real case).
+// it (or backed out before moving in), or the few days billed round to ₹0 (a rent under 16
+// paise; an edge, not a real case).
 export type NotBillableReason = 'BEFORE_START' | 'AFTER_MOVE_OUT' | 'NOTHING_DUE';
 
 export type RentForMonth =
@@ -55,6 +56,12 @@ export function rentForMonth(lease: RentInput, monthStart: Date): RentForMonth {
     return { billable: false, reason: 'BEFORE_START' };
   }
   if (lease.moveOutDate !== null && lease.moveOutDate < monthStart) {
+    return { billable: false, reason: 'AFTER_MOVE_OUT' };
+  }
+  // Backed out (piece 28d): the last day is the day before the start, so no day was lived.
+  // Said here rather than left to the arithmetic below, which would count from the start to
+  // the day before it (0 days) and call it NOTHING_DUE, a reason that means "a tiny rent".
+  if (lease.moveOutDate !== null && lease.moveOutDate < lease.startDate) {
     return { billable: false, reason: 'AFTER_MOVE_OUT' };
   }
 

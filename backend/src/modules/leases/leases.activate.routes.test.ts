@@ -185,7 +185,8 @@ describe('POST /leases/:id/activate', () => {
       status: 'ACTIVE',
       activatedAt: NOW,
       startDate: '2026-12-12',
-      allowedActions: ['RECORD_NOTICE', 'END', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
+      // It starts on the 12th: before then they can back out, but there's no last day to end on.
+      allowedActions: ['RECORD_NOTICE', 'BACK_OUT', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
       invoiceSummary: {
         count: 2,
         unpaidCount: 2,

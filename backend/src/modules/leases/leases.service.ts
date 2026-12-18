@@ -152,6 +152,7 @@ export type LeaseAction =
   | 'RECORD_NOTICE'
   | 'WITHDRAW_NOTICE'
   | 'END' // POST /leases/:id/end, after GET /leases/:id/end-preview (piece 26)
+  | 'BACK_OUT' // POST /leases/:id/back-out, after GET /leases/:id/back-out-preview (piece 28d)
   | 'RENEW'
   | 'RAISE_CHARGE' // POST /invoices (piece 20)
   | 'GENERATE_RENT' // POST /invoices/generate (piece 21)
@@ -164,24 +165,35 @@ export type LeaseAction =
 // status that isn't listed here fails to compile.
 const ALLOWED_ACTIONS: Record<LeaseStatus, readonly LeaseAction[]> = {
   DRAFT: ['UPDATE', 'REPLACE_TENANTS', 'CANCEL', 'ACTIVATE'],
-  ACTIVE: ['RECORD_NOTICE', 'END', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
-  NOTICE: ['WITHDRAW_NOTICE', 'END', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
+  ACTIVE: ['RECORD_NOTICE', 'END', 'BACK_OUT', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
+  NOTICE: ['WITHDRAW_NOTICE', 'END', 'BACK_OUT', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
   ENDED: ['RAISE_CHARGE', 'GENERATE_RENT'], // damages, or a charge or month missed before move-out
   CANCELLED: [],
 };
 
-// The status's actions, except that a renewal draft lists ACTIVATE only when the two checks
-// that depend on more than its status would pass (piece 28b): the lease it renews is still
-// live, and today is in the activation window. Before the window the button would only be
-// refused (RENEWAL_NOT_DUE), so the page shows `activatableFrom` instead. (A new array each
-// time, so the shared table is never handed out.)
+// The status's actions, except those that also depend on today (a new array each time, so the
+// shared table is never handed out):
+// - A renewal draft lists ACTIVATE only when the lease it renews is still live and today is in
+//   the activation window (piece 28b). Before it the page shows `activatableFrom` instead.
+// - A live lease lists BACK_OUT up to its start day and END from its start day (piece 28d),
+//   so both on the start day itself: before the start no last day can be recorded, and after
+//   it they've lived there. The endpoints check the same dates.
 function allowedActionsFor(row: LeaseDetailRow, today: Date): LeaseAction[] {
-  const actions = ALLOWED_ACTIONS[row.status];
   const from = renewalActivatableFrom(row);
   const canActivate =
     row.previousLease === null ||
     (isLiveStatus(row.previousLease.status) && from !== null && today >= from);
-  return canActivate ? [...actions] : actions.filter((a) => a !== 'ACTIVATE');
+  const hidden = new Set<LeaseAction>();
+  if (!canActivate) {
+    hidden.add('ACTIVATE');
+  }
+  if (today < row.startDate) {
+    hidden.add('END');
+  }
+  if (today > row.startDate) {
+    hidden.add('BACK_OUT');
+  }
+  return ALLOWED_ACTIONS[row.status].filter((action) => !hidden.has(action));
 }
 
 function renewalActivatableFrom(row: LeaseDetailRow): Date | null {

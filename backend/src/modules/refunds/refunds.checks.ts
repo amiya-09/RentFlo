@@ -1,6 +1,7 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { AppError, validationFailed, type ErrorDetail } from '../../lib/AppError.js';
-import { toDateOnly } from '../../lib/dates.js';
+import type { LeaseEndReason } from '../../../generated/prisma/enums.js';
+import { toDateOnly, todayIn } from '../../lib/dates.js';
 import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
 import type { RefundBody } from './refunds.schemas.js';
 
@@ -78,23 +79,47 @@ export function refundRequestIdError(err: unknown): AppError | null {
     : null;
 }
 
-// The recipient is on this lease, and the day is between the move-out day and today, both
-// included. All problems at once, so the form can mark every field.
+// The lease as the refund date's rule needs it: ended, so it has a last day (CHECK
+// Lease_move_out) and an end time.
+export interface EndedLease {
+  moveOutDate: Date;
+  endReason: LeaseEndReason | null;
+  endedAt: Date | null;
+  previousLeaseId: string | null; // set on a renewal
+}
+
+// The first day a refund can be dated. The money goes back once the tenants have left, so
+// normally the move-out day. Tenants who backed out of a new lease (piece 28d) never moved
+// in, and their last day, the day before the start, may still be ahead: from the day they
+// backed out. Not a renewal they backed out of: they still live there under the old lease
+// until its last day, which is this one's move-out day, and the deposit that moved over still
+// secures those days. Its refunds keep the move-out day.
+function firstRefundDay(lease: EndedLease, timeZone: string): { day: Date; named: string } {
+  const neverMovedIn = lease.endReason === 'BACKED_OUT' && lease.previousLeaseId === null;
+  if (neverMovedIn && lease.endedAt !== null) {
+    return { day: todayIn(timeZone, lease.endedAt), named: 'the day they backed out' };
+  }
+  return { day: lease.moveOutDate, named: 'the move-out day' };
+}
+
+// The recipient is on this lease, and the day is between the first refund day and today,
+// both included. All problems at once, so the form can mark every field.
 export async function checkRecipientAndDay(
   tx: Prisma.TransactionClient,
   leaseId: string,
   body: RefundBody,
-  { moveOutDate, today }: { moveOutDate: Date; today: Date },
+  { lease, today, timeZone }: { lease: EndedLease; today: Date; timeZone: string },
 ): Promise<void> {
   const member = await tx.leaseTenant.findUnique({
     where: { leaseId_tenantId: { leaseId, tenantId: body.payeeTenantId } },
     select: { tenantId: true },
   });
+  const first = firstRefundDay(lease, timeZone);
   const problems: ErrorDetail[] = [];
-  if (body.paidOn < moveOutDate) {
+  if (body.paidOn < first.day) {
     problems.push({
       path: ['paidOn'],
-      message: `The refund date can't be before the move-out day (${toDateOnly(moveOutDate)}).`,
+      message: `The refund date can't be before ${first.named} (${toDateOnly(first.day)}).`,
     });
   }
   if (body.paidOn > today) {

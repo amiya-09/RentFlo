@@ -183,6 +183,32 @@ describe('rentForMonth: months with nothing to bill', () => {
     });
   });
 
+  it('a lease backed out before a mid-month start: nothing lived, so after the move-out', () => {
+    // Moving in on 15 Dec, backed out: the last day is 14 Dec (piece 28d). Without the guard,
+    // 15 → 14 Dec is 0 days, ₹0, NOTHING_DUE: the right amount for the wrong reason.
+    expect(bill(lease('2026-12-15', '2026-12-14'), '2026-12')).toEqual({
+      billable: false,
+      reason: 'AFTER_MOVE_OUT',
+    });
+    expect(bill(lease('2026-12-15', '2026-12-14'), '2027-01')).toEqual({
+      billable: false,
+      reason: 'AFTER_MOVE_OUT',
+    });
+  });
+
+  it('a lease backed out before a start on the 1st: every month is after the move-out', () => {
+    for (const month of ['2026-12', '2027-01']) {
+      expect(bill(lease('2026-12-01', '2026-11-30'), month), month).toEqual({
+        billable: false,
+        reason: 'AFTER_MOVE_OUT',
+      });
+    }
+    expect(bill(lease('2026-12-01', '2026-11-30'), '2026-11')).toEqual({
+      billable: false,
+      reason: 'BEFORE_START',
+    });
+  });
+
   it('refuses a month that isn`t given as its 1st (a bug in the caller)', () => {
     expect(() => rentForMonth(lease('2026-01-01'), fromDateOnly('2026-12-02'))).toThrow(
       'A month starts on the 1st',

@@ -180,6 +180,44 @@ describe('planMoveOut', () => {
   });
 });
 
+describe('planMoveOut for tenants who backed out (piece 28d)', () => {
+  // A lease from 1 Dec, backed out on its start day: the last day is 30 Nov.
+  const december = { startDate: fromDateOnly('2026-12-01'), monthlyRentPaise: RENT };
+
+  it('credits a month billed before the start in full, says why, and bills nothing', () => {
+    const result = planMoveOut({
+      lease: december,
+      noticedLastDay: null,
+      lastDay: fromDateOnly('2026-11-30'),
+      rentInvoices: [DEC],
+    });
+    expect(result).toEqual({
+      credits: [
+        {
+          invoiceId: DEC.id,
+          number: DEC.number,
+          month: fromDateOnly('2026-12-01'),
+          amountPaise: RENT,
+          alreadyCreditedPaise: 0,
+          reason: 'Backed out before moving in on 2026-12-01 (31 of 31 days)',
+        },
+      ],
+      invoices: [],
+      warnings: [],
+    });
+  });
+
+  it('with nothing billed yet, and a mid-month start, has nothing to do', () => {
+    const result = planMoveOut({
+      lease: { startDate: fromDateOnly('2026-12-15'), monthlyRentPaise: RENT },
+      noticedLastDay: null,
+      lastDay: fromDateOnly('2026-12-14'),
+      rentInvoices: [],
+    });
+    expect(result).toEqual({ credits: [], invoices: [], warnings: [] });
+  });
+});
+
 describe('shortfallOf', () => {
   it('counts to the month`s end when the lease goes on', () => {
     const toTheTenth = billed('2026-12-01', '2026-12-10', { totalPaise: 1_000_000 });

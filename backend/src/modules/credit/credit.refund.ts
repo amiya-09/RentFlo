@@ -69,7 +69,14 @@ async function refundInTransaction(
 
   const lease = await tx.lease.findUniqueOrThrow({
     where: { id: leaseId },
-    select: { status: true, moveOutDate: true, deposit: { select: { status: true } } },
+    select: {
+      status: true,
+      moveOutDate: true,
+      endReason: true,
+      endedAt: true,
+      previousLeaseId: true,
+      deposit: { select: { status: true } },
+    },
   });
   if (lease.status !== 'ENDED') {
     throw new AppError(
@@ -88,7 +95,11 @@ async function refundInTransaction(
   const settings = await readBillingSettings(tx);
   const today = todayIn(settings.timezone, new Date()); // after the locks (§1 "Today")
   // An ENDED lease has a last day (CHECK Lease_move_out).
-  await checkRecipientAndDay(tx, leaseId, body, { moveOutDate: lease.moveOutDate!, today });
+  await checkRecipientAndDay(tx, leaseId, body, {
+    lease: { ...lease, moveOutDate: lease.moveOutDate! },
+    today,
+    timeZone: settings.timezone,
+  });
 
   // What the tenants still owe is paid first: they're never paid back money they owe. The
   // deposit is SETTLED or absent, so nothing is swept.

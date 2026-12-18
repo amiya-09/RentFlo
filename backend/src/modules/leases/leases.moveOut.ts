@@ -38,7 +38,9 @@ export interface BilledRent {
 export interface MoveOutInput {
   lease: Pick<Lease, 'startDate' | 'monthlyRentPaise'>;
   noticedLastDay: Date | null; // the notice's date, when the lease is under notice
-  lastDay: Date; // the actual last day, already checked: startDate ≤ lastDay ≤ today
+  // The actual last day, already checked: startDate ≤ lastDay ≤ today, or exactly the day
+  // before the start for tenants who backed out (piece 28d), when every month is credited.
+  lastDay: Date;
   rentInvoices: readonly BilledRent[];
 }
 
@@ -141,13 +143,17 @@ function creditFor(input: MoveOutInput, invoice: BilledRent): PlannedCredit | nu
     invoice.creditedPaise === 0
       ? ''
       : `, less ${formatRupees(invoice.creditedPaise)} already credited`;
+  const why =
+    input.lastDay < input.lease.startDate
+      ? `Backed out before moving in on ${toDateOnly(input.lease.startDate)}`
+      : `Unused days after move-out on ${toDateOnly(input.lastDay)}`;
   return {
     invoiceId: invoice.id,
     number: invoice.number,
     month,
     amountPaise,
     alreadyCreditedPaise: invoice.creditedPaise,
-    reason: `Unused days after move-out on ${toDateOnly(input.lastDay)} (${unusedDays} of ${daysInMonth(month)} days)${less}`,
+    reason: `${why} (${unusedDays} of ${daysInMonth(month)} days)${less}`,
   };
 }
 

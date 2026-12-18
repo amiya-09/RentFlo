@@ -10,6 +10,8 @@ import {
   activatePreviewHandler,
   cancelLeaseHandler,
   createLeaseHandler,
+  backOutHandler,
+  backOutPreviewHandler,
   endLeaseHandler,
   endPreviewHandler,
   getLeaseHandler,
@@ -42,4 +44,6 @@ leasesRouter.post('/:id/notice', recordNoticeHandler);
 leasesRouter.post('/:id/withdraw-notice', withdrawNoticeHandler);
 leasesRouter.get('/:id/end-preview', endPreviewHandler);
 leasesRouter.post('/:id/end', endLeaseHandler);
+leasesRouter.get('/:id/back-out-preview', backOutPreviewHandler);
+leasesRouter.post('/:id/back-out', backOutHandler);
 leasesRouter.post('/:id/renew', renewLeaseHandler);

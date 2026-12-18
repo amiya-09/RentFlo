@@ -69,10 +69,17 @@ async function readBlockers(tx: Prisma.TransactionClient, tenantId: string, toda
   });
   // Still living there (piece 28c): a renewed lease ends when its renewal is activated, up to
   // a month before its last day. A roommate leaving at the renewal is on it until that day.
-  // `end` only takes a last day up to today, so for any other ENDED lease this finds nothing.
-  // The last day itself doesn't block, as `end` can record that day as today.
+  // `end` only takes a last day up to today, so no lease it ended is found here. Nor is one the
+  // tenants backed out of (piece 28d): its last day, the day before the start, may be ahead,
+  // but they never lived there. The last day itself doesn't block, as `end` can record that
+  // day as today.
   const living = await tx.lease.findMany({
-    where: { ...onTheLease, status: 'ENDED', moveOutDate: { gt: today } },
+    where: {
+      ...onTheLease,
+      status: 'ENDED',
+      endReason: { not: 'BACKED_OUT' },
+      moveOutDate: { gt: today },
+    },
     select: { moveOutDate: true, flat: { select: { number: true } } },
     orderBy: { id: 'asc' },
   });
