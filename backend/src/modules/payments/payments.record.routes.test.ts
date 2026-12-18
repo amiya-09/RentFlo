@@ -114,7 +114,7 @@ describe('POST /invoices/:id/payments', () => {
     };
     expect(res.body.payment).toEqual({
       ...view,
-      invoice: { id: invoiceId, number: invoiceNumber(901), type: 'CHARGE' },
+      invoice: { id: invoiceId, number: invoiceNumber(901), type: 'CHARGE', status: 'PAID' },
       lease: { id: leaseId, status: 'ACTIVE' },
       flat: { id: flats[0], number: '101' },
       floor: { id: expect.any(String), number: 1, label: null },

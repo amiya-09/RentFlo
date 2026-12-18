@@ -286,6 +286,7 @@ describe('POST /leases/:id/back-out', () => {
       'RECORD_NOTICE',
       'BACK_OUT',
       'RENEW',
+      'CHANGE_DEPOSIT',
       'RAISE_CHARGE',
       'GENERATE_RENT',
     ]);
@@ -305,6 +306,7 @@ describe('POST /leases/:id/back-out', () => {
       'END',
       'BACK_OUT',
       'RENEW',
+      'CHANGE_DEPOSIT',
       'RAISE_CHARGE',
       'GENERATE_RENT',
     ]);
@@ -313,6 +315,7 @@ describe('POST /leases/:id/back-out', () => {
       'RECORD_NOTICE',
       'END',
       'RENEW',
+      'CHANGE_DEPOSIT',
       'RAISE_CHARGE',
       'GENERATE_RENT',
     ]);

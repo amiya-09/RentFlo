@@ -6,6 +6,7 @@ import { getAuth } from '../../middleware/requireAuth.js';
 import {
   createLeaseBodySchema,
   backOutBodySchema,
+  changeDepositBodySchema,
   endLeaseBodySchema,
   endPreviewQuerySchema,
   listLeasesQuerySchema,
@@ -28,6 +29,7 @@ import {
 import { activateLease } from './leases.activate.js';
 import { previewActivation } from './leases.renew.activate.js';
 import { backOutLease, previewBackOut } from './leases.backOut.js';
+import { changeDepositAmount } from './leases.depositAmount.js';
 import { endLease, previewEnd } from './leases.end.js';
 import { getMyLease, listMyLeases } from './myLeases.service.js';
 
@@ -122,6 +124,14 @@ export async function backOutHandler(req: Request, res: Response): Promise<void>
   const leaseId = parseIdParam(req.params, 'Lease');
   const body = backOutBodySchema.parse(req.body);
   res.status(200).json(await backOutLease(leaseId, body, getAuth(req), clientIp(req)));
+}
+
+// 200 { lease, depositChange }: the lease as it now stands, and what changed (piece 28e).
+// Body: { depositPaise, reason }.
+export async function changeDepositHandler(req: Request, res: Response): Promise<void> {
+  const leaseId = parseIdParam(req.params, 'Lease');
+  const body = changeDepositBodySchema.parse(req.body);
+  res.status(200).json(await changeDepositAmount(leaseId, body, getAuth(req), clientIp(req)));
 }
 
 // 201 { lease, warnings }: the new renewal draft. No body (any key is a 400).

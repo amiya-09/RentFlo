@@ -78,7 +78,7 @@ enum InvoiceStatus {
   PARTIALLY_PAID
   PAID
   VOID
-  CLOSED // a DEPOSIT invoice still unpaid or part-paid when its lease ended: the rest is no longer owed
+  CLOSED // a DEPOSIT invoice still unpaid or part-paid when its lease ended or was renewed, or its deposit amount changed: the rest is no longer owed
 }
 
 enum PaymentMethod {

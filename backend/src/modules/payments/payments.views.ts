@@ -1,5 +1,6 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import type {
+  InvoiceStatus,
   InvoiceType,
   LeaseStatus,
   PaymentMethod,
@@ -31,6 +32,8 @@ export const paymentSelect = {
     where: { type: { in: ['DEDUCTION', 'COLLECTION'] } },
     select: { type: true, deposit: { select: { status: true } } },
   },
+  // A deposit invoice CLOSED by a deposit change keeps its payments (piece 28e). Not shown.
+  invoice: { select: { status: true } },
 } satisfies Prisma.PaymentSelect;
 
 export const paymentListSelect = {
@@ -40,6 +43,7 @@ export const paymentListSelect = {
       id: true,
       number: true,
       type: true,
+      status: true,
       lease: { select: { id: true, status: true, flat: flatSelect } },
     },
   },
@@ -71,7 +75,7 @@ export interface PaymentView {
 }
 
 export interface PaymentListItem extends PaymentView {
-  invoice: { id: string; number: string; type: InvoiceType };
+  invoice: { id: string; number: string; type: InvoiceType; status: InvoiceStatus };
   lease: { id: string; status: LeaseStatus };
   flat: { id: string; number: string };
   floor: { id: string; number: number; label: string | null };
@@ -79,7 +83,9 @@ export interface PaymentListItem extends PaymentView {
 }
 
 // A deduction only while its deposit is being settled; a deposit collection until the deposit
-// is SETTLED, which is final (piece 27d).
+// is SETTLED, which is final (piece 27d), and not once a deposit change has CLOSED its invoice
+// on a live lease (piece 28e). Money a change released from the deposit shows up as a 409 on
+// the click, as spent credit does.
 function reversible(row: PaymentRow): boolean {
   if (row.status !== 'SUCCEEDED' || !isReversibleMethod(row.method)) {
     return false;
@@ -88,7 +94,12 @@ function reversible(row: PaymentRow): boolean {
   if (row.method === 'DEPOSIT_ADJUSTMENT') {
     return touched?.deposit.status === 'IN_SETTLEMENT';
   }
-  return touched?.type !== 'COLLECTION' || touched.deposit.status !== 'SETTLED';
+  if (touched?.type !== 'COLLECTION') {
+    return true;
+  }
+  const { status } = touched.deposit;
+  const closedByChange = row.invoice.status === 'CLOSED' && status !== 'IN_SETTLEMENT';
+  return status !== 'SETTLED' && !closedByChange;
 }
 
 export function toPaymentView(row: PaymentRow): PaymentView {

@@ -503,11 +503,11 @@ describe('allowedActions', () => {
       [await draft(owner, f1!, priya), ['UPDATE', 'REPLACE_TENANTS', 'CANCEL', 'ACTIVATE']],
       [
         await addLeaseWithRoster(f1!, 'ACTIVE', member),
-        ['RECORD_NOTICE', 'END', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
+        ['RECORD_NOTICE', 'END', 'RENEW', 'CHANGE_DEPOSIT', 'RAISE_CHARGE', 'GENERATE_RENT'],
       ],
       [
         await addLeaseWithRoster(f2!, 'NOTICE', member),
-        ['WITHDRAW_NOTICE', 'END', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
+        ['WITHDRAW_NOTICE', 'END', 'RENEW', 'CHANGE_DEPOSIT', 'RAISE_CHARGE', 'GENERATE_RENT'],
       ],
       [await addLeaseWithRoster(f3!, 'ENDED', member), ['RAISE_CHARGE', 'GENERATE_RENT']],
       [cancelled, []],

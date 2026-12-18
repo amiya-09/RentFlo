@@ -54,3 +54,23 @@ export async function transferCredit(
   });
   return { creditTransactionId: row.id, amountPaise };
 }
+
+// The other half of a deposit's RELEASE (piece 28e): the deposit was lowered below what it
+// holds, and the money above the new amount is the lease's credit now, to pay its next
+// invoices or be refunded. `reason` is the Owner's reason for the change.
+export async function writeDepositRelease(
+  tx: Prisma.TransactionClient,
+  entry: { leaseId: string; amountPaise: number; reason: string; occurredOn: Date },
+): Promise<CreditTransfer> {
+  const { leaseId, reason, occurredOn } = entry;
+  const amountPaise = CREDIT_SIGN.DEPOSIT_RELEASE * entry.amountPaise;
+  const row = await tx.creditTransaction.create({
+    data: { leaseId, type: 'DEPOSIT_RELEASE', amountPaise, reason, occurredOn },
+    select: { id: true },
+  });
+  await tx.lease.update({
+    where: { id: leaseId },
+    data: { creditBalancePaise: { increment: amountPaise } },
+  });
+  return { creditTransactionId: row.id, amountPaise };
+}

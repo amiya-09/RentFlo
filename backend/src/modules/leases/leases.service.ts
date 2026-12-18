@@ -154,6 +154,7 @@ export type LeaseAction =
   | 'END' // POST /leases/:id/end, after GET /leases/:id/end-preview (piece 26)
   | 'BACK_OUT' // POST /leases/:id/back-out, after GET /leases/:id/back-out-preview (piece 28d)
   | 'RENEW'
+  | 'CHANGE_DEPOSIT' // POST /leases/:id/deposit-amount (piece 28e)
   | 'RAISE_CHARGE' // POST /invoices (piece 20)
   | 'GENERATE_RENT' // POST /invoices/generate (piece 21)
   | 'ACTIVATE' // POST /leases/:id/activate (piece 22)
@@ -165,8 +166,24 @@ export type LeaseAction =
 // status that isn't listed here fails to compile.
 const ALLOWED_ACTIONS: Record<LeaseStatus, readonly LeaseAction[]> = {
   DRAFT: ['UPDATE', 'REPLACE_TENANTS', 'CANCEL', 'ACTIVATE'],
-  ACTIVE: ['RECORD_NOTICE', 'END', 'BACK_OUT', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
-  NOTICE: ['WITHDRAW_NOTICE', 'END', 'BACK_OUT', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
+  ACTIVE: [
+    'RECORD_NOTICE',
+    'END',
+    'BACK_OUT',
+    'RENEW',
+    'CHANGE_DEPOSIT',
+    'RAISE_CHARGE',
+    'GENERATE_RENT',
+  ],
+  NOTICE: [
+    'WITHDRAW_NOTICE',
+    'END',
+    'BACK_OUT',
+    'RENEW',
+    'CHANGE_DEPOSIT',
+    'RAISE_CHARGE',
+    'GENERATE_RENT',
+  ],
   ENDED: ['RAISE_CHARGE', 'GENERATE_RENT'], // damages, or a charge or month missed before move-out
   CANCELLED: [],
 };

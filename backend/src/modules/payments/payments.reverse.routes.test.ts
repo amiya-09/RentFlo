@@ -88,6 +88,7 @@ describe('POST /payments/:id/reverse', () => {
       reversedAt: NOW,
       reversalReason: 'Typed the wrong amount',
       allowedActions: [],
+      invoice: { ...payment.invoice, status: 'ISSUED' }, // owed again
     });
     expect(res.body.payment.receiptNumber).toBe('RCPT-2026-000001');
     expect(res.body.credit).toEqual({

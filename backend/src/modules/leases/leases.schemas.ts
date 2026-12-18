@@ -152,6 +152,15 @@ export const backOutBodySchema = z.strictObject({ note: reasonSchema.optional() 
 
 export type BackOutBody = z.infer<typeof backOutBodySchema>;
 
+// POST /leases/:id/deposit-amount (piece 28e): the new amount the lease requires, and why.
+// The reason goes on the release and the voided invoice, and in the audit row.
+export const changeDepositBodySchema = z.strictObject({
+  depositPaise: nonNegativePaiseSchema,
+  reason: reasonSchema,
+});
+
+export type ChangeDepositBody = z.infer<typeof changeDepositBodySchema>;
+
 // POST /leases/:id/renew takes no body: the renewal copies the lease, and the new draft is
 // then edited with PATCH /leases/:id and PUT /leases/:id/tenants. Any key is a 400, so a
 // client that tries to send a new rent here learns it can't, instead of silently getting

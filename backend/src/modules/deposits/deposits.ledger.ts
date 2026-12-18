@@ -10,7 +10,8 @@ import { DEPOSIT_SIGN } from './deposits.rules.js';
 // transaction. Callers pass positive amounts; the row's type decides the sign (DEPOSIT_SIGN).
 //
 // PRECONDITION: the caller holds the Lease FOR UPDATE and the deposit is IN_SETTLEMENT, except
-// for the two transfers at the end (renewal activation, piece 28b).
+// for the two transfers (renewal activation, piece 28b) and the release (a deposit change on a
+// live lease, piece 28e) at the end.
 
 // A `type`, not an `interface`, so it fits the audit row's JSON (credit.apply.ts says why).
 export type DepositEntry = {
@@ -141,4 +142,15 @@ export function writeTransfer(
 ): Promise<DepositEntry> {
   const { type, amountPaise, ...fields } = entry;
   return write(tx, type, amountPaise, fields);
+}
+
+// The deposit was lowered below what it holds (piece 28e): the money above the new amount
+// leaves it for the lease's credit. The other half is DEPOSIT_RELEASE, in credit.transfer.ts.
+// Both carry the reason the Owner gave for the change (CHECK DepositTransaction_links).
+export function writeRelease(
+  tx: Prisma.TransactionClient,
+  entry: { depositId: string; amountPaise: number; reason: string; occurredOn: Date },
+): Promise<DepositEntry> {
+  const { amountPaise, ...fields } = entry;
+  return write(tx, 'RELEASE', amountPaise, fields);
 }

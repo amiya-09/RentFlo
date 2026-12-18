@@ -117,7 +117,7 @@ describe('GET /payments', () => {
       reversalReason: null,
       allowedActions: ['REVERSE'],
       createdAt: expect.any(String),
-      invoice: { id: second, number: invoiceNumber(902), type: 'CHARGE' },
+      invoice: { id: second, number: invoiceNumber(902), type: 'CHARGE', status: 'PARTIALLY_PAID' },
       lease: { id: sunriseLease, status: 'ACTIVE' },
       flat: { id: expect.any(String), number: '101' },
       floor: { id: expect.any(String), number: 1, label: null },

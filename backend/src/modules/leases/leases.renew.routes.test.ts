@@ -174,7 +174,14 @@ describe('POST /leases/:id/renew', () => {
       status: 'ACTIVE',
       renewedBy: { id: renewal.id, status: 'DRAFT', startDate: '2026-12-01' },
       activatableFrom: null,
-      allowedActions: ['RECORD_NOTICE', 'END', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
+      allowedActions: [
+        'RECORD_NOTICE',
+        'END',
+        'RENEW',
+        'CHANGE_DEPOSIT',
+        'RAISE_CHARGE',
+        'GENERATE_RENT',
+      ],
     });
   });
 

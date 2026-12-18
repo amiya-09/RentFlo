@@ -46,6 +46,8 @@ export async function readReversal(tx: Prisma.TransactionClient, paymentId: stri
           leaseId: true,
           number: true,
           type: true,
+          status: true,
+          closedAt: true,
           totalPaise: true,
           paidPaise: true,
           lease: {

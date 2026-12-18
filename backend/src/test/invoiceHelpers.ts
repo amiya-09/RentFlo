@@ -163,7 +163,8 @@ export async function expectLedgerConsistent(
     }
   }
   // The deposit's balance is its ledger, which holds exactly what DEPOSIT invoices were paid,
-  // plus the credit swept in at move-out (less any returned), less what it paid on the chain's
+  // plus what a renewal brought, plus the credit swept in at move-out (less any returned), less
+  // what a deposit change released, less what it paid on the chain's
   // invoices (each DEDUCTION matching its DEPOSIT_ADJUSTMENT payment; undone ones cancel out). While it's
   // collected it's HELD only when all of it is in; once the lease has ended it's being
   // settled, or SETTLED with nothing left.
@@ -232,10 +233,33 @@ export async function expectLedgerConsistent(
     const transferred = transactions
       .filter((row) => row.type === 'TRANSFER_IN' || row.type === 'TRANSFER_OUT')
       .reduce((sum, row) => sum + row.amountPaise, 0);
+    // Released to credit when the deposit was lowered (piece 28e): each RELEASE out of the
+    // deposit is matched by a DEPOSIT_RELEASE onto the lease, for the same amount and reason.
+    const releases = (rows: { type: string; reason: string | null; amountPaise: number }[]) =>
+      rows
+        .filter((row) => row.type === 'RELEASE' || row.type === 'DEPOSIT_RELEASE')
+        .map((row) => [row.reason, Math.abs(row.amountPaise)])
+        .sort();
+    expect(releases(transactions), 'released to credit in pairs').toEqual(
+      releases(lease.creditTransactions),
+    );
+    const released = -transactions
+      .filter((row) => row.type === 'RELEASE')
+      .reduce((sum, row) => sum + row.amountPaise, 0);
     expect(
       balancePaise,
-      'deposit = paid on DEPOSIT invoices + transferred + swept credit (net) − deducted − refunded',
-    ).toBe(collected + transferred + swept - deducted - refunded);
+      'deposit = paid on DEPOSIT invoices + transferred + swept credit (net) − deducted − refunded − released',
+    ).toBe(collected + transferred + swept - deducted - refunded - released);
+    // While it's collected, what it holds and what its open invoice still asks for add up to
+    // what the lease requires: activation, a renewal's top-up and a deposit change (piece 28e)
+    // each bill exactly the difference.
+    if (status === 'PENDING' || status === 'HELD') {
+      const stillBilled = lease.invoices
+        .filter((invoice) => invoice.type === 'DEPOSIT')
+        .filter((invoice) => ['ISSUED', 'PARTIALLY_PAID'].includes(invoice.status))
+        .reduce((sum, invoice) => sum + invoice.totalPaise - invoice.paidPaise, 0);
+      expect(balancePaise + stillBilled, 'held + still billed = required').toBe(lease.depositPaise);
+    }
     if (status === 'SETTLED') {
       expect(balancePaise, 'nothing left in a settled deposit').toBe(0);
     }

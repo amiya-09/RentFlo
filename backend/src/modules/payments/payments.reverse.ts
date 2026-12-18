@@ -205,9 +205,28 @@ function creditSpent(
   return new AppError(409, message, 'CREDIT_SPENT');
 }
 
-// This reversal takes money out of a deposit being settled (a wrong deposit payment, or swept
-// credit going back), and the deposit no longer holds it: it paid invoices or was refunded.
-// Names what to undo first, newest first, until the gap is covered (piece 27d).
+// What the deposit held right after a row: the amount a RELEASE lowered it to, since a
+// release leaves exactly the new required amount (piece 28e).
+async function balanceAfter(
+  tx: Prisma.TransactionClient,
+  depositId: string,
+  rowId: string,
+): Promise<number> {
+  const sum = await tx.depositTransaction.aggregate({
+    where: { depositId, id: { lte: rowId } }, // UUIDv7: the rows up to it, in order
+    _sum: { amountPaise: true },
+  });
+  return sum._sum.amountPaise ?? 0;
+}
+
+// This reversal takes money out of a deposit (a wrong deposit payment, or swept credit going
+// back), and the deposit no longer holds it. Newest first, until the gap is covered:
+// - While it's being settled, it paid invoices or was refunded: those are undone first
+//   (piece 27d).
+// - It was RELEASEd to credit when the deposit was lowered (piece 28e), on a live lease or
+//   before this one ended. A release can't be undone (raising the deposit again bills it), so
+//   then the payment can't be reversed, and undoing the others first wouldn't help either.
+//   On a live lease nothing else takes money out, so a release is the only cause there.
 async function depositSpent(
   tx: Prisma.TransactionClient,
   depositId: string,
@@ -220,9 +239,11 @@ async function depositSpent(
       OR: [
         { type: 'DEDUCTION', payment: { status: 'SUCCEEDED' } },
         { type: 'REFUND', reversedBy: { is: null } },
+        { type: 'RELEASE' },
       ],
     },
     select: {
+      id: true,
       type: true,
       amountPaise: true,
       number: true,
@@ -231,6 +252,7 @@ async function depositSpent(
     orderBy: { id: 'desc' },
   });
   const named: string[] = [];
+  const releasedTo: number[] = []; // newest first, as walked
   let namesRefund = false;
   let missingPaise = gapPaise;
   for (const row of rows) {
@@ -238,18 +260,55 @@ async function depositSpent(
       break;
     }
     const amount = formatRupees(-row.amountPaise); // stored negative
-    named.push(
-      row.type === 'REFUND'
-        ? `refund ${row.number!} (${amount})`
-        : `${amount} deducted for ${row.payment!.invoice.number}`,
-    );
-    namesRefund ||= row.type === 'REFUND';
+    if (row.type === 'RELEASE') {
+      releasedTo.push(await balanceAfter(tx, depositId, row.id));
+    } else {
+      named.push(
+        row.type === 'REFUND'
+          ? `refund ${row.number!} (${amount})`
+          : `${amount} deducted for ${row.payment!.invoice.number}`,
+      );
+      namesRefund ||= row.type === 'REFUND';
+    }
     missingPaise += row.amountPaise;
+  }
+  const gap = `${formatRupees(gapPaise)} of what ${nameOf(payment)} put into the deposit`;
+  if (releasedTo.length > 0) {
+    const lowered = releasedTo
+      .reverse()
+      .map((paise) => formatRupees(paise))
+      .join(' and then to ');
+    const released = `released to credit when the deposit was lowered to ${lowered}, so this payment can't be reversed. If it never arrived, raise a charge for it.`;
+    return new AppError(
+      409,
+      named.length === 0
+        ? `${gap} was ${released}`
+        : `${gap} has left it: ${named.join(', ')}, and some was ${released}`,
+      'DEPOSIT_SPENT',
+    );
   }
   return new AppError(
     409,
-    `${formatRupees(gapPaise)} of what ${nameOf(payment)} put into the deposit has left it. First reverse: ${named.join(', ')}.${namesRefund ? REFUND_NOTE : ''}`,
+    `${gap} has left it. First reverse: ${named.join(', ')}.${namesRefund ? REFUND_NOTE : ''}`,
     'DEPOSIT_SPENT',
+  );
+}
+
+// A deposit invoice that a deposit change CLOSED on a live lease (piece 28e). The new amount
+// was billed from what its payments had put into the deposit, so undoing one would leave the
+// tenants owing money no invoice asks for. (Closed by `end` instead, the deposit is being
+// settled, and piece 27d's rule applies; by a renewal, it's SETTLED and moved.)
+function closedByChange(
+  invoice: { number: string; closedAt: Date | null },
+  payment: { receiptNumber: string | null },
+  timeZone: string,
+): AppError {
+  const on =
+    invoice.closedAt === null ? '' : ` on ${toDateOnly(todayIn(timeZone, invoice.closedAt))}`;
+  return new AppError(
+    409,
+    `${invoice.number} was closed${on}, when the deposit was changed, so its payments can't be reversed: the new amount was billed from what they had paid. If ${nameOf(payment)} never arrived, raise a charge for it.`,
+    'INVALID_STATUS',
   );
 }
 
@@ -305,6 +364,13 @@ async function reverseInTransaction(
   // a new charge.
   await assertNoArchivedMember(tx, leaseId, { action: 'reversing this payment' });
   const { invoice } = payment;
+  const settings = await readBillingSettings(tx);
+  const now = new Date();
+  const today = todayIn(settings.timezone, now); // after the lock (§1 "Today")
+  const collecting = leaseDeposit?.status === 'PENDING' || leaseDeposit?.status === 'HELD';
+  if (invoice.status === 'CLOSED' && collecting && payment.appliedPaise > 0) {
+    throw closedByChange(invoice, payment, settings.timezone);
+  }
   const creditRow = creditReversalFor(payment);
   const changePaise = creditRow?.amountPaise ?? 0;
   const settling = leaseDeposit?.status === 'IN_SETTLEMENT';
@@ -320,21 +386,16 @@ async function reverseInTransaction(
   }
   const balancePaise = invoice.lease.creditBalancePaise + returnPaise + changePaise;
 
-  // What leaves a deposit being settled: a wrong deposit payment, and swept credit going back.
-  // It must still be there; if it paid invoices or was refunded, those are undone first.
+  // What leaves the deposit: a wrong deposit payment, and (while it's being settled) swept
+  // credit going back. It must still be there. Being settled, it may have paid invoices or
+  // been refunded, which are undone first; collected or settled, part may have been released
+  // to credit by a deposit change (piece 28e), which can't be. (A SETTLED one is refused by
+  // unpayInvoice: the settlement is final.)
   const fromDepositPaise = (invoice.type === 'DEPOSIT' ? payment.appliedPaise : 0) + returnPaise;
-  if (settling && fromDepositPaise > leaseDeposit.balancePaise) {
-    throw await depositSpent(
-      tx,
-      leaseDeposit.id,
-      payment,
-      fromDepositPaise - leaseDeposit.balancePaise,
-    );
+  const holding = leaseDeposit !== null && leaseDeposit.status !== 'SETTLED' ? leaseDeposit : null;
+  if (holding !== null && fromDepositPaise > holding.balancePaise) {
+    throw await depositSpent(tx, holding.id, payment, fromDepositPaise - holding.balancePaise);
   }
-
-  const settings = await readBillingSettings(tx);
-  const now = new Date();
-  const today = todayIn(settings.timezone, now); // after the lock (§1 "Today")
 
   // Only if it's still SUCCEEDED, checked by the UPDATE itself: a plain payment's second
   // reversal has no ledger row, so no unique index or CHECK would stop it lowering the
