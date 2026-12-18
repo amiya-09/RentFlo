@@ -1,10 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { fromDateOnly } from '../../lib/dates.js';
 import { prisma } from '../../lib/prisma.js';
 import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
 import { addInvoice } from '../../test/invoiceHelpers.js';
-import { addLeaseWithRoster, flatsOnOneFloor } from '../../test/leaseHelpers.js';
+import { addLeaseWithRoster, flatsOnOneFloor, newTenant } from '../../test/leaseHelpers.js';
 import { ownerToken } from '../../test/propertyHelpers.js';
 
 // What the database itself refuses on the credit ledger (ARCHITECTURE §2.5), checked with
@@ -15,10 +16,13 @@ type CreditRow = Prisma.CreditTransactionUncheckedCreateInput;
 let leaseId: string;
 let invoiceId: string;
 let paymentId: string;
+let payeeTenantId: string;
 
 beforeEach(async () => {
-  const [flatId] = await flatsOnOneFloor(await ownerToken(), 1);
+  const owner = await ownerToken();
+  const [flatId] = await flatsOnOneFloor(owner, 1);
   leaseId = await addLeaseWithRoster(flatId!, 'ACTIVE', []);
+  payeeTenantId = await newTenant(owner, 'Priya Sharma', 'priya@example.com');
   invoiceId = await addInvoice(leaseId, 1);
   const payment = await prisma.payment.create({
     data: {
@@ -50,6 +54,18 @@ function creditNote(overrides: Partial<CreditRow> = {}) {
   });
 }
 
+function refund(overrides: Partial<CreditRow> = {}) {
+  return insert({
+    type: 'REFUND',
+    amountPaise: -500,
+    number: 'RFD-2026-000001',
+    requestId: randomUUID(),
+    payeeTenantId,
+    refundMethod: 'CASH',
+    ...overrides,
+  });
+}
+
 describe('CreditTransaction_links', () => {
   it('a credit note needs its number, its invoice and its reason', async () => {
     await expect(creditNote({ number: null })).rejects.toThrow('CreditTransaction_links');
@@ -59,7 +75,7 @@ describe('CreditTransaction_links', () => {
     expect(await prisma.creditTransaction.count()).toBe(1);
   });
 
-  it('only a credit note has a number', async () => {
+  it('only a credit note or a refund has a number', async () => {
     const overpayment = { type: 'OVERPAYMENT', amountPaise: 500, paymentId } as const;
     await expect(insert({ ...overpayment, number: 'CN-2026-000001' })).rejects.toThrow(
       'CreditTransaction_links',
@@ -102,6 +118,60 @@ describe('CreditTransaction_links', () => {
   });
 });
 
+// Refunds of leftover credit and the way back for swept credit (piece 27a): the same rules as
+// the deposit ledger's, in deposits.constraints.test.ts.
+describe('CreditTransaction_links: refunds and returned credit', () => {
+  it('a refund has a number, a request id, a recipient and a method', async () => {
+    for (const missing of ['number', 'requestId', 'payeeTenantId', 'refundMethod'] as const) {
+      await expect(refund({ [missing]: null }), missing).rejects.toThrow('CreditTransaction_links');
+    }
+    await refund();
+  });
+
+  it('no other row has a request id, a recipient or a method', async () => {
+    const refundOnly: Partial<CreditRow>[] = [
+      { requestId: randomUUID() },
+      { payeeTenantId },
+      { refundMethod: 'CASH' },
+    ];
+    for (const extra of refundOnly) {
+      await expect(creditNote(extra), JSON.stringify(extra)).rejects.toThrow(
+        'CreditTransaction_links',
+      );
+    }
+  });
+
+  it('a reversed refund names the refund, once, and says why; nothing else names one', async () => {
+    const { id: reversesId } = await refund();
+    const undone = { type: 'REFUND_REVERSAL', amountPaise: 500 } as const;
+    const reason = 'Typo';
+    await expect(insert({ ...undone, reason })).rejects.toThrow('CreditTransaction_links');
+    await expect(insert({ ...undone, reversesId })).rejects.toThrow('CreditTransaction_links');
+    await expect(creditNote({ reversesId })).rejects.toThrow('CreditTransaction_links');
+    await insert({ ...undone, reversesId, reason });
+    const again: unknown = await insert({ ...undone, reversesId, reason }).catch((e: unknown) => e);
+    expect(uniqueViolationIndex(again)).toBe('CreditTransaction_reversesId_key');
+  });
+
+  it('credit returned from a settlement names the payment and says why', async () => {
+    const returned = { type: 'SETTLEMENT_RETURN', amountPaise: 500 } as const;
+    await expect(insert({ ...returned, reason: 'Typo' })).rejects.toThrow(
+      'CreditTransaction_links',
+    );
+    await expect(insert({ ...returned, paymentId })).rejects.toThrow('CreditTransaction_links');
+    await insert({ ...returned, paymentId, reason: 'Typo' });
+  });
+
+  it('one refund per request', async () => {
+    const requestId = randomUUID();
+    await refund({ requestId });
+    const err: unknown = await refund({ number: 'RFD-2026-000002', requestId }).catch(
+      (e: unknown) => e,
+    );
+    expect(uniqueViolationIndex(err)).toBe('CreditTransaction_requestId_key');
+  });
+});
+
 // The type alone decides the sign. That's why giving credit back is APPLIED_REVERSAL and not
 // a positive REVERSAL: the database can still refuse a reversal written the wrong way round.
 describe('CreditTransaction_sign', () => {
@@ -111,6 +181,23 @@ describe('CreditTransaction_sign', () => {
       'CreditTransaction_sign',
     );
     await expect(insert({ ...row, type: 'APPLIED_REVERSAL', amountPaise: -100 })).rejects.toThrow(
+      'CreditTransaction_sign',
+    );
+  });
+});
+
+describe('CreditTransaction_sign: refunds and returned credit', () => {
+  it('a refund takes credit away; undoing one, or a sweep, only gives it back', async () => {
+    const { id: reversesId } = await refund();
+    const reason = 'Typo';
+    const wrongWay = [
+      { type: 'REFUND_REVERSAL', amountPaise: -500, reversesId, reason },
+      { type: 'SETTLEMENT_RETURN', amountPaise: -500, paymentId, reason },
+    ] as const;
+    for (const row of wrongWay) {
+      await expect(insert(row), row.type).rejects.toThrow('CreditTransaction_sign');
+    }
+    await expect(refund({ amountPaise: 500, number: 'RFD-2026-000002' })).rejects.toThrow(
       'CreditTransaction_sign',
     );
   });

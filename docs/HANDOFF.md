@@ -422,7 +422,9 @@ Sources: ARCHITECTURE §3.1 (the lease table) and §6 open items 7–13. Each is
 - **First money code path:** lock the Lease `FOR UPDATE` first (section 5 rule 4), and add **a pause test against tenant archive** for it. **Done in piece 20.**
 - **End (move-out), ACTIVE/NOTICE → ENDED: done in piece 26b** (ARCHITECTURE §5 "Ending a lease"), with its preview, `?needsEnding` and the new `MOVE_OUT_PASSED` wording.
 - **Obligations from piece 26b** (ARCHITECTURE §6 item 20): Phase 5 decides what an online payment in progress means when `end` closes its deposit invoice; piece 27 settles and corrects the deposit; piece 28 may reuse `planMoveOut` and keeps the counter order (credit notes, then invoices).
-- **Open, piece 27 or 28:** an ACTIVE lease whose start is still in the future can't be ended or cancelled if the tenant backs out (ARCHITECTURE §6 item 21).
+- **Settlement (piece 27), in four commits:** 27a the ledger types, columns and CHECKs (ARCHITECTURE §2.5); 27b deductions and settle; 27c refunds and the archive guard; 27d corrections to payments found during settlement (ARCHITECTURE §2.7). `RENT_ADJUSTMENT` is retired: a `DEDUCTION` pays any invoice.
+- **Phase 5 obligation from piece 27's plan:** an online payment that succeeds on a lease with an archived member can't be refused. Accept it and leave a way out: unarchive and refund the credit, with a dashboard warning (ARCHITECTURE §6 item 20).
+- **Piece 28, decided with piece 27's plan:** a tenant who backs out before an ACTIVE lease starts (§6 item 21), and changing a deposit billed wrongly (§6 item 17).
 - **Renewal activation** (§6 item 13):
   - under the source's lock, refuse unless the source is still ACTIVE or NOTICE;
   - re-check that the renewal starts after the source's start;

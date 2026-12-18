@@ -117,11 +117,14 @@ enum DepositTransactionType {
   COLLECTION // + money received for the deposit
   TRANSFER_IN // + balance carried over from the previous lease on renewal
   CREDIT_TRANSFER // + unused lease credit brought into the move-out settlement
-  DEDUCTION // − kept for damages/cleaning, reason required
-  RENT_ADJUSTMENT // − used to pay an unpaid invoice
+  DEDUCTION // − pays an unpaid invoice of the lease: rent, or damages raised as a CHARGE
+  RENT_ADJUSTMENT // retired in piece 27 (DEDUCTION covers it); refused by a CHECK
   REFUND // − returned to a tenant
   TRANSFER_OUT // − balance carried over to the renewal lease
   REVERSAL // − a COLLECTION whose payment was reversed/refunded
+  DEDUCTION_REVERSAL // + a DEDUCTION undone: the invoice is owed again
+  REFUND_REVERSAL // + a REFUND entered wrongly, or that never arrived
+  CREDIT_RETURN // − swept credit going back to the lease, because the payment it came from is being reversed
 }
 
 enum CreditTransactionType {
@@ -129,11 +132,13 @@ enum CreditTransactionType {
   CREDIT_NOTE // + reduction of an already-issued invoice (invoices are immutable)
   TRANSFER_IN // + balance carried over from the previous lease on renewal
   APPLIED // − used on an invoice (creates a CREDIT payment)
-  REFUND // − returned to a tenant (only if credit appears after the deposit is SETTLED)
+  REFUND // − returned to a tenant (credit on an ended lease whose deposit is SETTLED, or that has none)
   TRANSFER_OUT // − balance carried over to the renewal lease
   SETTLEMENT_TRANSFER // − moved into the deposit ledger at move-out, settled there with the deposit
   REVERSAL // − an OVERPAYMENT whose payment was reversed/refunded
   APPLIED_REVERSAL // + credit given back because the CREDIT payment that used it was reversed
+  REFUND_REVERSAL // + a REFUND entered wrongly, or that never arrived
+  SETTLEMENT_RETURN // + swept credit back from the deposit, because the payment it came from is being reversed
 }
 
 enum MaintenanceStatus {
@@ -532,8 +537,8 @@ model Payment {
 
   invoice             Invoice              @relation(fields: [invoiceId], references: [id], onDelete: Restrict) // N:1 — pays one invoice
   paidBy              Tenant?              @relation(fields: [paidByTenantId], references: [id], onDelete: Restrict) // N:1 optional — payer
-  depositTransactions DepositTransaction[] // 1:N — COLLECTION/REVERSAL/RENT_ADJUSTMENT rows this payment caused
-  creditTransactions  CreditTransaction[] // 1:N — OVERPAYMENT/APPLIED/REVERSAL rows this payment caused
+  depositTransactions DepositTransaction[] // 1:N — COLLECTION/REVERSAL/DEDUCTION/DEDUCTION_REVERSAL/CREDIT_RETURN rows this payment caused
+  creditTransactions  CreditTransaction[] // 1:N — OVERPAYMENT/APPLIED/REVERSAL/APPLIED_REVERSAL/SETTLEMENT_RETURN rows this payment caused
 
   @@index([invoiceId, status]) // invoice detail; recomputing paidPaise; summing PENDING reservations
   @@index([paidByTenantId]) // "payments made by this tenant"
@@ -567,19 +572,24 @@ model DepositTransaction {
   depositId     String                 @db.Uuid
   type          DepositTransactionType
   amountPaise   Int // signed: + into the deposit, − out of it (CHECK sign matches type)
-  reason        String? // required for REVERSAL (CHECK) and DEDUCTION (validated by Zod)
-  paymentId     String?                @db.Uuid // COLLECTION/REVERSAL: the payment (required, CHECK); RENT_ADJUSTMENT: the DEPOSIT_ADJUSTMENT payment it created
-  payeeTenantId String?                @db.Uuid // REFUND only: which lease member received it
-  refundMethod  OutgoingPaymentMethod? // REFUND only
+  reason        String? // required on the three reversals and CREDIT_RETURN (CHECK)
+  paymentId     String?                @db.Uuid // COLLECTION/REVERSAL: the payment; DEDUCTION/DEDUCTION_REVERSAL: the DEPOSIT_ADJUSTMENT payment; CREDIT_RETURN: the payment being reversed (required on all five, CHECK)
+  number        String?                @unique // REFUND only (CHECK): "RFD-2026-000001", one gapless series with credit refunds
+  requestId     String?                @unique @db.Uuid // REFUND only (CHECK): made by the form, so a double click or a retry records one refund
+  reversesId    String?                @unique @db.Uuid // REFUND_REVERSAL only (CHECK): the refund it undoes; unique, so once at most
+  payeeTenantId String?                @db.Uuid // REFUND only (CHECK): which lease member received it
+  refundMethod  OutgoingPaymentMethod? // REFUND only (CHECK)
   reference     String? // REFUND only: UTR / cheque number
   occurredOn    DateTime               @db.Date
   createdAt     DateTime               @default(now())
 
-  deposit Deposit  @relation(fields: [depositId], references: [id], onDelete: Restrict) // N:1 — belongs to one deposit
-  payment Payment? @relation(fields: [paymentId], references: [id], onDelete: Restrict) // N:1 — the payment behind a COLLECTION/REVERSAL/RENT_ADJUSTMENT
-  payee   Tenant?  @relation(fields: [payeeTenantId], references: [id], onDelete: Restrict) // N:1 optional — refund recipient
+  deposit    Deposit             @relation(fields: [depositId], references: [id], onDelete: Restrict) // N:1 — belongs to one deposit
+  payment    Payment?            @relation(fields: [paymentId], references: [id], onDelete: Restrict) // N:1 optional — the payment behind it (see paymentId)
+  payee      Tenant?             @relation(fields: [payeeTenantId], references: [id], onDelete: Restrict) // N:1 optional — refund recipient
+  reverses   DepositTransaction? @relation("DepositRefundReversal", fields: [reversesId], references: [id], onDelete: Restrict) // 1:1 optional — the refund this row undoes
+  reversedBy DepositTransaction? @relation("DepositRefundReversal") // 1:1 optional — the row that undid this refund
 
-  @@unique([paymentId, type]) // idempotency: a payment can be collected once and reversed once
+  @@unique([paymentId, type]) // idempotency: a payment makes at most one row of each type (collected once, reversed once)
   @@index([depositId, createdAt]) // ledger statement in chronological order
 }
 
@@ -591,21 +601,25 @@ model CreditTransaction {
   id            String                 @id @default(uuid(7)) @db.Uuid
   leaseId       String                 @db.Uuid
   type          CreditTransactionType
-  number        String?                @unique // CREDIT_NOTE only (CHECK): "CN-2026-000001", its own gapless series from Counter
+  number        String?                @unique // CREDIT_NOTE and REFUND only (CHECK): "CN-2026-000001" or "RFD-2026-000001", each kind its own gapless series from Counter
   amountPaise   Int // signed: + into credit, − out of it (CHECK sign matches type)
-  reason        String? // required for CREDIT_NOTE, REVERSAL and APPLIED_REVERSAL (CHECK)
-  paymentId     String?                @db.Uuid // OVERPAYMENT/REVERSAL: the source payment; APPLIED/APPLIED_REVERSAL: the CREDIT payment (required on all four, CHECK)
+  reason        String? // required on CREDIT_NOTE, the three reversals and SETTLEMENT_RETURN (CHECK)
+  paymentId     String?                @db.Uuid // OVERPAYMENT/REVERSAL: the source payment; APPLIED/APPLIED_REVERSAL: the CREDIT payment; SETTLEMENT_RETURN: the payment being reversed (required on all five, CHECK)
   invoiceId     String?                @db.Uuid // CREDIT_NOTE: the invoice being reduced (required, CHECK)
-  payeeTenantId String?                @db.Uuid // REFUND only
-  refundMethod  OutgoingPaymentMethod? // REFUND only
+  requestId     String?                @unique @db.Uuid // REFUND only (CHECK): as on DepositTransaction
+  reversesId    String?                @unique @db.Uuid // REFUND_REVERSAL only (CHECK): the refund it undoes; unique, so once at most
+  payeeTenantId String?                @db.Uuid // REFUND only (CHECK)
+  refundMethod  OutgoingPaymentMethod? // REFUND only (CHECK)
   reference     String? // REFUND only: UTR / cheque number
   occurredOn    DateTime               @db.Date
   createdAt     DateTime               @default(now())
 
-  lease   Lease    @relation(fields: [leaseId], references: [id], onDelete: Restrict) // N:1 — credit belongs to a lease, not a person
-  payment Payment? @relation(fields: [paymentId], references: [id], onDelete: Restrict) // N:1 optional
-  invoice Invoice? @relation(fields: [invoiceId], references: [id], onDelete: Restrict) // N:1 optional — credit note target
-  payee   Tenant?  @relation(fields: [payeeTenantId], references: [id], onDelete: Restrict) // N:1 optional — refund recipient
+  lease      Lease              @relation(fields: [leaseId], references: [id], onDelete: Restrict) // N:1 — credit belongs to a lease, not a person
+  payment    Payment?           @relation(fields: [paymentId], references: [id], onDelete: Restrict) // N:1 optional
+  invoice    Invoice?           @relation(fields: [invoiceId], references: [id], onDelete: Restrict) // N:1 optional — credit note target
+  payee      Tenant?            @relation(fields: [payeeTenantId], references: [id], onDelete: Restrict) // N:1 optional — refund recipient
+  reverses   CreditTransaction? @relation("CreditRefundReversal", fields: [reversesId], references: [id], onDelete: Restrict) // 1:1 optional — the refund this row undoes
+  reversedBy CreditTransaction? @relation("CreditRefundReversal") // 1:1 optional — the row that undid this refund
 
   @@unique([paymentId, type]) // idempotency: a payment creates at most one row of each type (one OVERPAYMENT and its REVERSAL, or one APPLIED and its APPLIED_REVERSAL)
   @@index([leaseId, createdAt]) // credit statement in chronological order

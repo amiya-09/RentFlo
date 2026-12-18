@@ -266,24 +266,40 @@ ALTER TABLE "Deposit" ADD CONSTRAINT "Deposit_balance" CHECK ("balancePaise" >= 
 ALTER TABLE "Deposit" ADD CONSTRAINT "Deposit_settled" CHECK (
   ("status" = 'SETTLED') = ("settledAt" IS NOT NULL)
   AND ("status" <> 'SETTLED' OR "balancePaise" = 0));
+-- The four ledger CHECKs, as they stand since 20261217231100_refund_numbers_and_links (piece
+-- 27a). Earlier versions came with pieces 24a and 25a.
 ALTER TABLE "DepositTransaction" ADD CONSTRAINT "DepositTransaction_sign" CHECK (
-  ("type" IN ('COLLECTION','TRANSFER_IN','CREDIT_TRANSFER') AND "amountPaise" > 0) OR
-  ("type" NOT IN ('COLLECTION','TRANSFER_IN','CREDIT_TRANSFER') AND "amountPaise" < 0));
--- As changed by piece 25a (APPLIED_REVERSAL added):
+  ("type" IN ('COLLECTION','TRANSFER_IN','CREDIT_TRANSFER','DEDUCTION_REVERSAL','REFUND_REVERSAL')
+    AND "amountPaise" > 0) OR
+  ("type" NOT IN ('COLLECTION','TRANSFER_IN','CREDIT_TRANSFER','DEDUCTION_REVERSAL','REFUND_REVERSAL')
+    AND "amountPaise" < 0));
 ALTER TABLE "CreditTransaction" ADD CONSTRAINT "CreditTransaction_sign" CHECK (
-  ("type" IN ('OVERPAYMENT','CREDIT_NOTE','TRANSFER_IN','APPLIED_REVERSAL') AND "amountPaise" > 0) OR
-  ("type" NOT IN ('OVERPAYMENT','CREDIT_NOTE','TRANSFER_IN','APPLIED_REVERSAL') AND "amountPaise" < 0));
--- Added by migration 20261217164703_credit_note_number (piece 24a), extended by piece 25a:
+  ("type" IN ('OVERPAYMENT','CREDIT_NOTE','TRANSFER_IN','APPLIED_REVERSAL','REFUND_REVERSAL','SETTLEMENT_RETURN')
+    AND "amountPaise" > 0) OR
+  ("type" NOT IN ('OVERPAYMENT','CREDIT_NOTE','TRANSFER_IN','APPLIED_REVERSAL','REFUND_REVERSAL','SETTLEMENT_RETURN')
+    AND "amountPaise" < 0));
 ALTER TABLE "CreditTransaction" ADD CONSTRAINT "CreditTransaction_links" CHECK (
-  ("type" <> 'CREDIT_NOTE'
-    OR ("number" IS NOT NULL AND "invoiceId" IS NOT NULL AND "reason" IS NOT NULL))
-  AND ("number" IS NULL OR "type" = 'CREDIT_NOTE')
-  AND ("type" NOT IN ('OVERPAYMENT','APPLIED','REVERSAL','APPLIED_REVERSAL') OR "paymentId" IS NOT NULL)
-  AND ("type" NOT IN ('REVERSAL','APPLIED_REVERSAL') OR "reason" IS NOT NULL));
--- Piece 25a:
+  ("type" <> 'CREDIT_NOTE' OR ("invoiceId" IS NOT NULL AND "reason" IS NOT NULL))
+  AND ("type" IN ('CREDIT_NOTE','REFUND')) = ("number" IS NOT NULL)
+  AND ("type" NOT IN ('OVERPAYMENT','APPLIED','REVERSAL','APPLIED_REVERSAL','SETTLEMENT_RETURN')
+    OR "paymentId" IS NOT NULL)
+  AND ("type" NOT IN ('REVERSAL','APPLIED_REVERSAL','REFUND_REVERSAL','SETTLEMENT_RETURN')
+    OR "reason" IS NOT NULL)
+  AND ("type" = 'REFUND') = ("requestId" IS NOT NULL)
+  AND ("type" = 'REFUND') = ("payeeTenantId" IS NOT NULL)
+  AND ("type" = 'REFUND') = ("refundMethod" IS NOT NULL)
+  AND ("type" = 'REFUND_REVERSAL') = ("reversesId" IS NOT NULL));
 ALTER TABLE "DepositTransaction" ADD CONSTRAINT "DepositTransaction_links" CHECK (
-  ("type" NOT IN ('COLLECTION','REVERSAL') OR "paymentId" IS NOT NULL)
-  AND ("type" <> 'REVERSAL' OR "reason" IS NOT NULL));
+  ("type" NOT IN ('COLLECTION','REVERSAL','DEDUCTION','DEDUCTION_REVERSAL','CREDIT_RETURN')
+    OR "paymentId" IS NOT NULL)
+  AND ("type" NOT IN ('REVERSAL','DEDUCTION_REVERSAL','REFUND_REVERSAL','CREDIT_RETURN')
+    OR "reason" IS NOT NULL)
+  AND ("type" = 'REFUND') = ("number" IS NOT NULL)
+  AND ("type" = 'REFUND') = ("requestId" IS NOT NULL)
+  AND ("type" = 'REFUND') = ("payeeTenantId" IS NOT NULL)
+  AND ("type" = 'REFUND') = ("refundMethod" IS NOT NULL)
+  AND ("type" = 'REFUND_REVERSAL') = ("reversesId" IS NOT NULL)
+  AND "type" <> 'RENT_ADJUSTMENT');
 
 -- Expenses
 ALTER TABLE "Expense" ADD CONSTRAINT "Expense_money" CHECK ("amountPaise" > 0);
@@ -321,6 +337,11 @@ A trigger could enforce these in the database, but it would hide business logic 
   - **`CLOSED` is its own invoice status** for a deposit that stopped being collected at move-out. VOID can't be used: it means "as if never issued" and can't have money on it, while a deposit may be part-paid. A status rather than an exception in each query: everything that asks "what is still owed?" filters on ISSUED and PARTIALLY_PAID (tenant archive, overdue, credit), so it is right without knowing about deposits.
   - **The CHECKs work in both directions** (`=` between two yes/no questions). `Lease_move_out` refuses a NOTICE lease without a last day, which would be billed forever, and an ACTIVE one with a last day, which would silently stop being billed.
   - **`Deposit_settled`** means no money can be left behind in a finished settlement.
+- Migrations `20261217231000_settlement_ledger_types` and `20261217231100_refund_numbers_and_links` (piece 27a) are hand-written, in two files for the same enum reason. Tests: `deposits.constraints.test.ts` and `credit.constraints.test.ts`.
+  - **Five new types undo a settlement step.** `DEDUCTION_REVERSAL` and `REFUND_REVERSAL` put money back into the deposit; credit has its own `REFUND_REVERSAL`. `CREDIT_RETURN` (out of the deposit) and `SETTLEMENT_RETURN` (into credit) are the two halves of undoing a sweep. As with `APPLIED_REVERSAL`, the type alone decides the sign.
+  - **A refund always has a number, a request id, a recipient and a method, and no other row has them** (a credit note has a number too). `requestId` makes a double click or a retry record one refund, as on Payment.
+  - **`reversesId` names the refund being undone.** It's unique, so a refund is reversed once at most. The CHECK sees one row, so it can't tell that the row named is a refund of the same deposit or lease: the service does that.
+  - **`RENT_ADJUSTMENT` is retired.** A `DEDUCTION` pays any invoice, and the invoice says whether it was rent or damage. Postgres can't simply drop an enum value, so it stays and a CHECK refuses it.
 - **Use `migrate diff` for this check.** `migrate dev --create-only --name x` *always* writes a migration file, even an empty one, so an empty file is not a sign of drift.
 
 ### 2.6 Roommates (LeaseTenant)
@@ -406,8 +427,7 @@ reservedPaise = Σ amountPaise of PENDING RAZORPAY payments on this invoice
    - If the lease has no Deposit row (`depositPaise = 0`) but has credit to settle, a Deposit is created directly in `IN_SETTLEMENT`, with no invoice.
    - If the deposit has ₹0 and there's no credit, it goes straight to SETTLED: there's nothing to settle, and the tenants can be archived at once.
 5. From here the Owner settles **one** balance (deposit + unused credit) with the deposit actions:
-   - `DEDUCTION` offsets damages or cleaning.
-   - `RENT_ADJUSTMENT` covers anything still unpaid.
+   - `DEDUCTION` pays an unpaid invoice of the lease, through a DEPOSIT_ADJUSTMENT payment: rent, or damages and cleaning, which are raised as a `CHARGE` first. Nothing is kept without an invoice that says what it was for.
    - `REFUND` returns the rest, and can be split across roommates.
    - `settle` requires the balance to be 0.
 
@@ -416,7 +436,12 @@ The tenant sees a single statement, for example: "Deposit ₹60,000 + unused cre
 - **Credit that appears later** (a credit note, an overpayment, a late capture) while the deposit is IN_SETTLEMENT is swept in the same way, immediately (piece 26c). It sits at the end of `applyLeaseCredit`, so no caller can forget it: the credit first pays what the lease owes, and the rest joins the deposit. The exception is the same as for applying credit: reversing a CREDIT payment leaves its credit waiting (below). The next credit event, or piece 27's settlement, sweeps it.
 - **An ended lease with no Deposit row behaves like a SETTLED one** (piece 26c): later credit stays on the lease, and no Deposit is created after the end. A finished settlement isn't reopened either.
 - **Credit that appears after the deposit is SETTLED** (rare) is refunded straight from the credit ledger (`REFUND`, `POST /leases/:id/credit/refunds`).
-- **Damages that exceed deposit + credit:** the Owner raises a `CHARGE` invoice on the ended lease for the shortfall. Deductions can't take the balance below 0 (CHECK).
+- **Damages that exceed deposit + credit:** the deposit pays what it can of the damages' `CHARGE`; the rest of that invoice stays owed. Deductions can't take the balance below 0 (CHECK).
+- **A wrong deposit payment found after a refund really went out** (decided with piece 27's plan, built in 27d). ₹60,000 was recorded but ₹50,000 received; ₹14,000 was deducted and ₹46,000 refunded, so the tenants got ₹10,000 too much.
+  - Reversing the payment needs its ₹60,000 to be in the deposit, and it isn't: 409 `DEPOSIT_SPENT`. The refund may be reversed **only if it was entered wrongly or bounced**. Reversing one that really went out would make the ledger deny money that left.
+  - *The way out:* keep the records and raise a `CHARGE` of ₹10,000 whose description says why. The debt is visible, it blocks archiving, and the deposit can settle at ₹0.
+  - *Cost:* the books keep saying ₹60,000 was received, so money received stays ₹10,000 too high and the charge counts as income. The charge's description is the explanation.
+  - *Exact instead, if the tenants pay it back while the deposit is still IN_SETTLEMENT and no charge was raised:* record the true ₹50,000 and the ₹10,000 returned on a paid invoice of the lease. Both become credit and are swept, the deposit holds ₹60,000, and the wrong payment can be reversed.
 - **On renewal**, nothing is settled. Credit moves to the new lease with `TRANSFER_OUT`/`TRANSFER_IN`, as the deposit does.
 
 *Why sweep into the deposit instead of settling two balances side by side?* One balance, one set of deduction and refund actions, one statement for the tenant, and one "settled" condition. **Cost:** a Deposit row may exist for a lease that never had a deposit, and the deposit ledger now holds money that wasn't originally a deposit. The `CREDIT_TRANSFER` type keeps that visible.
@@ -540,7 +565,7 @@ stateDiagram-v2
 | PENDING → FAILED | Reconciliation job (no capture after 30 min) or superseded by the same tenant's new checkout | Releases the reservation. Audit PAYMENT_FAILED. |
 | FAILED → SUCCEEDED | A capture webhook arrives after we expired the order | **Money received always wins.** `appliedPaise = min(amount, available)`. Any excess → OVERPAYMENT credit and an Owner alert. |
 | — → SUCCEEDED (offline) | Owner records CASH/UPI_DIRECT/BANK_TRANSFER with `paidOn`, payer, optional `reference`. **Built (piece 25b)** | `appliedPaise = min(amount, available)`. Excess → OVERPAYMENT credit, then `applyLeaseCredit`. `paidAt` stays null: the Owner knows the day, not the moment. Audit PAYMENT_RECORDED_OFFLINE. |
-| — → SUCCEEDED (internal) | `applyLeaseCredit` (CREDIT) or a deposit RENT_ADJUSTMENT (DEPOSIT_ADJUSTMENT) | `amount = applied`. No receipt number. |
+| — → SUCCEEDED (internal) | `applyLeaseCredit` (CREDIT) or a deposit DEDUCTION (DEPOSIT_ADJUSTMENT) | `amount = applied`. No receipt number. |
 | SUCCEEDED → REFUNDED | Owner refunds a Razorpay payment in full (e.g. the wrong lease was paid) | Invoice recomputed. Deposit or credit REVERSAL row where relevant. Partial refunds aren't needed, because excess never stays on an invoice. |
 | SUCCEEDED → REVERSED | Owner `reverse` with reason. **Built (piece 25c)** | **Offline and CREDIT payments only** (409 `NOT_REVERSIBLE` otherwise). Razorpay money must be refunded; a DEPOSIT_ADJUSTMENT belongs to the settlement (piece 27). Invoice recomputed, plus a REVERSAL row in the deposit ledger and a REVERSAL or APPLIED_REVERSAL row in the credit ledger. Blocked (409 `CREDIT_SPENT`) if the credit it created has already been spent. Terminal: a corrected entry is a new payment. |
 
@@ -568,7 +593,7 @@ stateDiagram-v2
 | PENDING/HELD → IN_SETTLEMENT | Lease ENDED (MOVED_OUT). **Built (piece 26b)** | `CREDIT_TRANSFER +x` if the lease had unused credit |
 | PENDING → SETTLED | Lease ENDED with ₹0 in the deposit and no credit (piece 26b) | none |
 | — → IN_SETTLEMENT | Lease ENDED with no Deposit row but credit > 0 (piece 26b) | `CREDIT_TRANSFER +x` |
-| *(within IN_SETTLEMENT)* | Owner records deductions, rent adjustments, refunds | `DEDUCTION −x` (reason required). `RENT_ADJUSTMENT −x` (also creates a DEPOSIT_ADJUSTMENT payment on the unpaid invoice). `REFUND −x` (payee member, method, UTR; may be split across roommates). The balance can never go below 0 (CHECK). |
+| *(within IN_SETTLEMENT)* | Owner records deductions and refunds, or undoes one | `DEDUCTION −x` (with a DEPOSIT_ADJUSTMENT payment on the unpaid invoice). `REFUND −x` (number, payee member, method, UTR; may be split across roommates). `DEDUCTION_REVERSAL +x`, `REFUND_REVERSAL +x`. The balance can never go below 0 (CHECK). |
 | IN_SETTLEMENT → SETTLED | Owner `settle` | Only when balance = 0. Terminal. Audit DEPOSIT_SETTLED. |
 | HELD → SETTLED | Renewal activation | `TRANSFER_OUT −balance` here, `TRANSFER_IN +balance` on the new lease's deposit |
 
@@ -1030,7 +1055,8 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 | POST | /leases/:id/renew | O | Create a DRAFT renewal with `previousLeaseId` (copies roster and terms). **Built (piece 16)** |
 | GET | /leases/:id/agreement | O | Signed URL for the agreement PDF |
 | GET | /leases/:id/credit | O | Credit balance and statement, newest first (`?limit&cursor`). **Built (piece 24)** |
-| POST | /leases/:id/credit/refunds | O | `{amountPaise, payeeTenantId, method, reference, occurredOn}` |
+| POST | /leases/:id/credit/refunds | O | `{requestId, amountPaise, method, paidOn, payeeTenantId, reference}` |
+| POST | /leases/:id/credit/refunds/:refundId/reverse | O | `{reason}` |
 | GET | /me/leases | T | Leases I'm on (current and past), with roommates' names. **Built (piece 17)** |
 | GET | /me/leases/:id | T | Lease detail (member only; anything else is 404). **Built (piece 17)** |
 | GET | /me/leases/:id/agreement | T | Signed URL for the agreement |
@@ -1328,9 +1354,9 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 |---|---|---|---|
 | GET | /deposits | O | List (`?status`) |
 | GET | /deposits/:id | O | Detail with ledger |
-| POST | /deposits/:id/deductions | O | `{amountPaise, reason}` (IN_SETTLEMENT) |
-| POST | /deposits/:id/rent-adjustments | O | `{invoiceId, amountPaise}` (IN_SETTLEMENT) |
-| POST | /deposits/:id/refunds | O | `{amountPaise, payeeTenantId, method, reference, occurredOn}` |
+| POST | /deposits/:id/deductions | O | `{requestId, invoiceId, amountPaise}` (IN_SETTLEMENT) |
+| POST | /deposits/:id/refunds | O | `{requestId, amountPaise, method, paidOn, payeeTenantId, reference}` (IN_SETTLEMENT) |
+| POST | /deposits/:id/refunds/:refundId/reverse | O | `{reason}` (IN_SETTLEMENT) |
 | POST | /deposits/:id/settle | O | IN_SETTLEMENT → SETTLED (balance must be 0) |
 | GET | /me/deposits | T | Deposits of my leases with ledger (itemised deductions) |
 
@@ -1468,7 +1494,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
     - The online reservation, the webhook and the reconciliation poll take the **Lease** `FOR UPDATE` first, never an invoice row on its own (§1 Lock order).
     - When a pending payment fails, its reservation is released: call `applyLeaseCredit`, so credit that had to wait is used then rather than at the next issue. **Moved to Phase 5:** nothing can create or fail a pending payment until then. The order: Lease lock → FAILED → `applyLeaseCredit`.
     - Paying a DEPOSIT invoice writes the deposit COLLECTION. Once that exists, credit may pay DEPOSIT invoices too. **Done in piece 25b.**
-17. **Changing a deposit that was billed wrongly.** A DEPOSIT invoice can't be credited or voided (409 `DEPOSIT_INVOICE`). Decide the way to change one with the deposit pieces.
+17. **Changing a deposit that was billed wrongly.** A DEPOSIT invoice can't be credited or voided (409 `DEPOSIT_INVOICE`). **Decided with piece 27's plan, built in piece 28:** `POST /leases/:id/deposit-amount { depositPaise, reason }`. Nothing paid yet: void the invoice and issue a new one. Raised after a payment: a top-up DEPOSIT invoice for the difference. Lowered below what was paid: the excess becomes credit. It waits because top-up deposit invoices are piece 28's work, and settlement doesn't depend on it: that uses what was collected, not what was asked for.
 18. **Credit at move-out (piece 26):** `end` sweeps the credit left on the lease into the deposit. *Done in piece 26b.* A credit note on an already ENDED lease leaves credit behind too: it's swept while the deposit is IN_SETTLEMENT. *Done in piece 26c.* Once SETTLED, or with no deposit, it stays on the lease to be refunded from the credit ledger (piece 27, §2.7).
 19. **Obligations from piece 25:**
     - *Phase 5 (online payments):* checkout inserts a payment with a payer, so it locks that Tenant `FOR SHARE`, then the Lease (§1). A capture calls `payInvoice`, never writes the invoice itself.
@@ -1479,8 +1505,9 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 20. **Obligations from piece 26b:**
     - *Phase 5 (online payments):* `end` closes a deposit invoice without looking for an online payment in progress on it, because none can exist yet. Phase 5 must decide: refuse to end while one is pending, or fail it first. A late capture on a CLOSED invoice has to become credit.
     - *Piece 27 (settlement):* sweep any credit still waiting, then settle only at balance 0; correct a wrong deposit payment; refund credit that appears after SETTLED, and check for such credit before archiving a tenant.
+    - *Phase 5 (online payments), from piece 27's plan:* piece 27c refuses new money on a lease with an archived member (409 `ARCHIVED`), so that an archived tenant is never owed anything. **An online payment that succeeds there can't be refused: the money has arrived.** The capture must accept it, never fail or retry forever, and leave the Owner a way out: unarchive the tenant and refund the credit, with a dashboard warning that says so.
     - *Piece 28 (renewal):* activating a renewal ends the old lease itself (`endReason = RENEWED`) and transfers the deposit. It doesn't call `end`, but can reuse `planMoveOut` for the days after the new `moveOutDate`. If it takes two Counter rows, the order is the same: credit notes first.
-21. **A tenant who backs out before moving in.** An ACTIVE lease whose `startDate` is still in the future can't be undone: cancel is for a DRAFT only, and notice and `end` both refuse a last day before the start. Until the start date the lease stays live, so the flat can't be let to anyone else and the tenant can't be archived. *Today's way round:* wait for the start date, end the lease that day, and credit the one day's rent by hand. *Candidate fix (piece 27 or 28):* let `end` accept such a lease with no day lived, crediting all the rent billed, and settle the deposit as usual. It needs a `moveOutDate` before `startDate`, which the CHECK `Lease_dates` refuses today, so the fix includes a migration or a separate end reason.
+21. **A tenant who backs out before moving in.** An ACTIVE lease whose `startDate` is still in the future can't be undone: cancel is for a DRAFT only, and notice and `end` both refuse a last day before the start. Until the start date the lease stays live, so the flat can't be let to anyone else and the tenant can't be archived. *Today's way round:* wait for the start date, end the lease that day, and credit the one day's rent by hand. *Candidate fix (piece 27 or 28):* let `end` accept such a lease with no day lived, crediting all the rent billed, and settle the deposit as usual. It needs a `moveOutDate` before `startDate`, which the CHECK `Lease_dates` refuses today, so the fix includes a migration or a separate end reason. **Decided with piece 27's plan, built in piece 28:** a separate end reason, `BACKED_OUT`, with `moveOutDate` the day before the start (no day lived, so all the rent is credited), as the one exception in `Lease_dates`. It waits because piece 28 is what makes a *renewal* ACTIVE before its start; there the old lease has ended and its deposit has moved, so one rule has to cover both.
 
 ---
 
