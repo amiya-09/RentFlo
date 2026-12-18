@@ -14,6 +14,8 @@ import {
 } from '../credit/credit.apply.js';
 import { getInvoice } from '../invoices/invoices.service.js';
 import type { InvoiceDetail } from '../invoices/invoices.views.js';
+import { undoDeduction, type DepositEntry } from '../deposits/deposits.ledger.js';
+import { assertInSettlement } from '../deposits/deposits.status.js';
 import { lockLeaseForUpdate } from '../leases/leases.locks.js';
 import { assertNoArchivedMember } from '../leases/leases.members.js';
 import { readReversal } from './payments.reads.js';
@@ -55,9 +57,7 @@ function assertReversible<
   if (!isReversibleMethod(payment.method)) {
     throw new AppError(
       409,
-      payment.method === 'RAZORPAY'
-        ? "An online payment can't be reversed: the money arrived, so it has to be refunded."
-        : "A deposit adjustment can't be reversed here: it's part of the deposit's settlement.",
+      "An online payment can't be reversed: the money arrived, so it has to be refunded.",
       'NOT_REVERSIBLE',
     );
   }
@@ -154,6 +154,18 @@ async function reverseInTransaction(
 
   const payment = await readReversal(tx, paymentId);
   assertReversible(payment);
+  // A deduction (piece 27b) puts its money back into the deposit, which must still be open.
+  const { deposit: leaseDeposit } = payment.invoice.lease;
+  if (payment.method === 'DEPOSIT_ADJUSTMENT') {
+    if (leaseDeposit === null) {
+      throw new AppError(
+        409,
+        'This lease has no deposit to undo a deduction from.',
+        'INVALID_STATUS',
+      );
+    }
+    assertInSettlement(leaseDeposit.status, "its deductions can't be undone");
+  }
   // The invoice is owed again, so "an archived tenant owes nothing" needs the same check as
   // a new charge.
   await assertNoArchivedMember(tx, leaseId, { action: 'reversing this payment' });
@@ -190,6 +202,18 @@ async function reverseInTransaction(
           { id: paymentId, appliedPaise: payment.appliedPaise, occurredOn: today, reason },
         );
 
+  // A deduction: the deposit gets the money back, so it can pay something else or be refunded.
+  let deduction: DepositEntry | null = null;
+  if (payment.method === 'DEPOSIT_ADJUSTMENT' && leaseDeposit !== null) {
+    deduction = await undoDeduction(tx, {
+      depositId: leaseDeposit.id,
+      paymentId,
+      amountPaise: payment.amountPaise,
+      reason,
+      occurredOn: today,
+    });
+  }
+
   if (creditRow !== null) {
     await tx.creditTransaction.create({
       data: { leaseId, ...creditRow, paymentId, reason, occurredOn: today },
@@ -205,8 +229,10 @@ async function reverseInTransaction(
   // reversal would have done nothing. It waits on the lease, so the Owner can reverse the
   // payment it came from; failing that, the next invoice issued uses it (§2.7).
   // On an ended lease it isn't swept into the deposit either, for the same reason.
+  // A deduction is left the same way: the Owner is correcting the settlement, and waiting credit
+  // paying the invoice again at once would undo the correction.
   const outcome: CreditOutcome =
-    payment.method === 'CREDIT'
+    payment.method === 'CREDIT' || payment.method === 'DEPOSIT_ADJUSTMENT'
       ? { applied: [], balancePaise, sweptPaise: 0, sweep: null }
       : await applyLeaseCredit(tx, leaseId, { today });
   const { sweep, ...credit } = outcome;
@@ -231,9 +257,10 @@ async function reverseInTransaction(
       method: payment.method,
       amountPaise: payment.amountPaise,
       appliedPaise: payment.appliedPaise,
-      // The ledger rows this caused (SPEC rule 8): the deposit REVERSAL, the credit REVERSAL
-      // or APPLIED_REVERSAL, the APPLIED rows and both rows of a sweep.
+      // The ledger rows this caused (SPEC rule 8): the deposit REVERSAL or DEDUCTION_REVERSAL,
+      // the credit REVERSAL or APPLIED_REVERSAL, the APPLIED rows and both rows of a sweep.
       deposit,
+      deduction,
       creditChangePaise: changePaise,
       creditApplied: credit.applied,
       creditSweep: sweep,

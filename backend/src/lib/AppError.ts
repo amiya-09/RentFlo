@@ -35,6 +35,7 @@ export type ErrorCode =
   | 'NOT_REVERSIBLE' // reverse on an online payment or a deposit adjustment, which are undone another way
   | 'CREDIT_SPENT' // reverse a payment whose excess has been used as credit (the message says what to reverse first)
   | 'DEPOSIT_INVOICE' // credit note or void on a DEPOSIT invoice, which follows the deposit's own rules
+  | 'DEPOSIT_NOT_EMPTY' // settle a deposit that still holds money (or would, once waiting credit is swept in) → deduct or refund it first
   | 'NO_PRIMARY_TENANT'; // activate a lease with no PRIMARY member (not reachable through the API)
 
 // Which request field an error is about, so a form can show the message next to it.

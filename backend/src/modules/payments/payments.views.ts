@@ -25,6 +25,11 @@ export const paymentSelect = {
   reversalReason: true,
   createdAt: true,
   paidBy: { select: { id: true, user: { select: { name: true } } } },
+  // A deduction's deposit, to know whether it can still be undone. Not shown.
+  depositTransactions: {
+    where: { type: 'DEDUCTION' },
+    select: { deposit: { select: { status: true } } },
+  },
 } satisfies Prisma.PaymentSelect;
 
 export const paymentListSelect = {
@@ -42,8 +47,9 @@ export const paymentListSelect = {
 type PaymentRow = Prisma.PaymentGetPayload<{ select: typeof paymentSelect }>;
 type PaymentListRow = Prisma.PaymentGetPayload<{ select: typeof paymentListSelect }>;
 
-// What the Owner can do to the payment, so the UI shows the right buttons. By method and status
-// only: spent credit or an archived member shows up as a 409 on the click.
+// What the Owner can do to the payment, so the UI shows the right buttons. By method and status,
+// plus, for a deduction, its deposit still being settled. Spent credit or an archived member
+// shows up as a 409 on the click.
 export type PaymentAction = 'REVERSE';
 
 export interface PaymentView {
@@ -71,6 +77,16 @@ export interface PaymentListItem extends PaymentView {
   building: { id: string; name: string };
 }
 
+function reversible(row: PaymentRow): boolean {
+  if (row.status !== 'SUCCEEDED' || !isReversibleMethod(row.method)) {
+    return false;
+  }
+  return (
+    row.method !== 'DEPOSIT_ADJUSTMENT' ||
+    row.depositTransactions[0]?.deposit.status === 'IN_SETTLEMENT'
+  );
+}
+
 export function toPaymentView(row: PaymentRow): PaymentView {
   const arrived = row.status !== 'PENDING' && row.status !== 'FAILED';
   return {
@@ -87,7 +103,7 @@ export function toPaymentView(row: PaymentRow): PaymentView {
     payer: row.paidBy === null ? null : { id: row.paidBy.id, name: row.paidBy.user.name },
     reversedAt: row.reversedAt,
     reversalReason: row.reversalReason,
-    allowedActions: row.status === 'SUCCEEDED' && isReversibleMethod(row.method) ? ['REVERSE'] : [],
+    allowedActions: reversible(row) ? ['REVERSE'] : [],
     createdAt: row.createdAt,
   };
 }

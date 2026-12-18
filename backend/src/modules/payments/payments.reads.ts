@@ -47,7 +47,9 @@ export async function readReversal(tx: Prisma.TransactionClient, paymentId: stri
           type: true,
           totalPaise: true,
           paidPaise: true,
-          lease: { select: { creditBalancePaise: true } },
+          lease: {
+            select: { creditBalancePaise: true, deposit: { select: { id: true, status: true } } },
+          },
         },
       },
     },

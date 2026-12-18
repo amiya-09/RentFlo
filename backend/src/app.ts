@@ -3,6 +3,7 @@ import express, { Router } from 'express';
 import { env } from './config/env.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { authRouter } from './modules/auth/auth.routes.js';
+import { depositsRouter } from './modules/deposits/deposits.routes.js';
 import { healthRouter } from './modules/health/health.routes.js';
 import { invoicesRouter } from './modules/invoices/invoices.routes.js';
 import { paymentsRouter } from './modules/payments/payments.routes.js';
@@ -38,6 +39,7 @@ apiV1.use('/leases', leasesRouter);
 apiV1.use('/settings', settingsRouter);
 apiV1.use('/invoices', invoicesRouter);
 apiV1.use('/payments', paymentsRouter);
+apiV1.use('/deposits', depositsRouter);
 apiV1.use('/me', meRouter); // the tenant portal
 app.use('/api/v1', apiV1);
 

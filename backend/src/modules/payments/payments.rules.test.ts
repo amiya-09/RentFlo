@@ -14,11 +14,12 @@ describe('depositStatusFor', () => {
 });
 
 describe('isReversibleMethod', () => {
-  it('is what the Owner enters by hand, and lease credit', () => {
+  it('is what the Owner enters by hand, lease credit and deductions from a deposit', () => {
     expect(Object.values(PaymentMethod).filter(isReversibleMethod).sort()).toEqual([
       'BANK_TRANSFER',
       'CASH',
       'CREDIT',
+      'DEPOSIT_ADJUSTMENT',
       'UPI_DIRECT',
     ]);
   });

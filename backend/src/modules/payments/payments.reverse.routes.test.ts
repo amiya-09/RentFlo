@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { LeaseStatus, PaymentMethod } from '../../../generated/prisma/enums.js';
+import type { LeaseStatus } from '../../../generated/prisma/enums.js';
 import { app } from '../../app.js';
 import { fromDateOnly } from '../../lib/dates.js';
 import { signAccessToken } from '../../lib/jwt.js';
@@ -129,6 +129,7 @@ describe('POST /payments/:id/reverse', () => {
       amountPaise: 1_000_000,
       appliedPaise: 1_000_000,
       deposit: null,
+      deduction: null,
       creditChangePaise: 0,
       creditApplied: [],
       creditSweep: null,
@@ -169,29 +170,35 @@ describe('POST /payments/:id/reverse', () => {
     expect(await prisma.auditLog.count({ where: { action: 'PAYMENT_REVERSED' } })).toBe(1);
   });
 
-  it('refuses online payments and deposit adjustments: they`re undone another way', async () => {
+  it('refuses an online payment: the money arrived, so it is refunded instead', async () => {
     const { owner, leaseId } = await setup();
     const invoiceId = await addInvoice(leaseId, 901, { status: 'PAID' });
     const { id } = await prisma.payment.findFirstOrThrow({ where: { invoiceId } });
-    const cases: [PaymentMethod, string][] = [
-      [
-        'RAZORPAY',
-        "An online payment can't be reversed: the money arrived, so it has to be refunded.",
-      ],
-      [
-        'DEPOSIT_ADJUSTMENT',
-        "A deposit adjustment can't be reversed here: it's part of the deposit's settlement.",
-      ],
-    ];
-    for (const [method, message] of cases) {
-      // No endpoint makes these yet, so the payment's method is written directly.
-      await prisma.payment.update({ where: { id }, data: { method } });
-      const res = await reverse(owner, id);
-      expect(res.status, method).toBe(409);
-      expect(res.body.error, method).toEqual({ code: 'NOT_REVERSIBLE', message });
-    }
+    // No endpoint makes one yet, so the payment's method is written directly.
+    await prisma.payment.update({ where: { id }, data: { method: 'RAZORPAY' } });
+    const res = await reverse(owner, id);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({
+      code: 'NOT_REVERSIBLE',
+      message: "An online payment can't be reversed: the money arrived, so it has to be refunded.",
+    });
     const page = (await api(owner).get(`/invoices/${invoiceId}`)).body.invoice;
     expect(page.payments[0].allowedActions).toEqual([]);
+    expect(await stateOf(invoiceId)).toEqual(['PAID', 1_000_000]);
+  });
+
+  it('refuses a deposit adjustment on a lease with no deposit being settled', async () => {
+    // Deductions themselves are in deposits.routes.test.ts; this one has no deposit at all.
+    const { owner, leaseId } = await setup();
+    const invoiceId = await addInvoice(leaseId, 901, { status: 'PAID' });
+    const { id } = await prisma.payment.findFirstOrThrow({ where: { invoiceId } });
+    await prisma.payment.update({ where: { id }, data: { method: 'DEPOSIT_ADJUSTMENT' } });
+    const res = await reverse(owner, id);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({
+      code: 'INVALID_STATUS',
+      message: 'This lease has no deposit to undo a deduction from.',
+    });
     expect(await stateOf(invoiceId)).toEqual(['PAID', 1_000_000]);
   });
 

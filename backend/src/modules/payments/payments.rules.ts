@@ -21,13 +21,15 @@ export const INTERNAL_METHODS = [
   'DEPOSIT_ADJUSTMENT',
 ] as const satisfies readonly PaymentMethod[];
 
-// What the Owner can undo with a reversal: entries made by hand, and lease credit paying an
-// invoice. Razorpay money really arrived, so it's refunded instead; deposit adjustments
-// belong to the move-out settlement (piece 27).
-export type ReversibleMethod = OfflineMethod | Extract<PaymentMethod, 'CREDIT'>;
+// What the Owner can undo with a reversal: entries made by hand, lease credit paying an
+// invoice, and a deduction from a deposit being settled (piece 27b; only while it is). Razorpay
+// money really arrived, so it's refunded instead.
+export type ReversibleMethod =
+  OfflineMethod | Extract<PaymentMethod, 'CREDIT' | 'DEPOSIT_ADJUSTMENT'>;
 export const REVERSIBLE_METHODS = [
   ...OFFLINE_METHODS,
   'CREDIT',
+  'DEPOSIT_ADJUSTMENT',
 ] as const satisfies readonly ReversibleMethod[];
 
 export function isReversibleMethod(method: PaymentMethod): method is ReversibleMethod {
@@ -38,6 +40,8 @@ export function isReversibleMethod(method: PaymentMethod): method is ReversibleM
 // The credit ledger row that undoes a payment, or null when it never touched credit.
 // - A CREDIT payment used credit, so its reversal gives all of it back (+).
 // - An offline payment may have created credit from its excess, which is taken back (−).
+// - A deduction never has an excess (amount = applied), so it gets null; its money goes back
+//   into the deposit instead (deposits.ledger.ts).
 export function creditReversalFor(payment: {
   method: ReversibleMethod;
   amountPaise: number;

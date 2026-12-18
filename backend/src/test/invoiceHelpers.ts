@@ -150,9 +150,11 @@ export async function expectLedgerConsistent(
       expect(lease.creditBalancePaise, `credit left beside unpaid ${invoice.number}`).toBe(0);
     }
   }
-  // The deposit's balance is its ledger, which holds exactly what DEPOSIT invoices were paid
-  // plus the credit swept in at move-out. While it's collected it's HELD only when all of it
-  // is in; once the lease has ended it's being settled, or settled with nothing left.
+  // The deposit's balance is its ledger, which holds exactly what DEPOSIT invoices were paid,
+  // plus the credit swept in at move-out, less what it paid on the lease's invoices (each
+  // DEDUCTION matching its DEPOSIT_ADJUSTMENT payment; undone ones cancel out). While it's
+  // collected it's HELD only when all of it is in; once the lease has ended it's being
+  // settled, or SETTLED with nothing left.
   if (lease.deposit !== null) {
     const { balancePaise, status, transactions } = lease.deposit;
     const collected = lease.invoices
@@ -164,16 +166,34 @@ export async function expectLedgerConsistent(
     const swept = -lease.creditTransactions
       .filter((row) => row.type === 'SETTLEMENT_TRANSFER')
       .reduce((sum, row) => sum + row.amountPaise, 0);
-    expect(balancePaise, 'deposit = paid on DEPOSIT invoices + swept credit').toBe(
-      collected + swept,
+    const adjustments = lease.invoices
+      .flatMap((invoice) => invoice.payments)
+      .filter((payment) => payment.method === 'DEPOSIT_ADJUSTMENT');
+    for (const payment of adjustments) {
+      const rows = transactions.filter((row) => row.paymentId === payment.id);
+      expect(
+        rows.map((row) => [row.type, row.amountPaise]),
+        'a deduction and its undoing',
+      ).toEqual(
+        payment.status === 'REVERSED'
+          ? [
+              ['DEDUCTION', -payment.amountPaise],
+              ['DEDUCTION_REVERSAL', payment.amountPaise],
+            ]
+          : [['DEDUCTION', -payment.amountPaise]],
+      );
+    }
+    const deducted = adjustments
+      .filter((payment) => payment.status === 'SUCCEEDED')
+      .reduce((sum, payment) => sum + payment.amountPaise, 0);
+    expect(balancePaise, 'deposit = paid on DEPOSIT invoices + swept credit − deducted').toBe(
+      collected + swept - deducted,
     );
-    expect(status, 'deposit status').toBe(
-      lease.status !== 'ENDED'
-        ? depositStatusFor(balancePaise, lease.depositPaise)
-        : balancePaise === 0
-          ? 'SETTLED'
-          : 'IN_SETTLEMENT',
-    );
+    if (lease.status !== 'ENDED') {
+      expect(status, 'deposit status').toBe(depositStatusFor(balancePaise, lease.depositPaise));
+    } else {
+      expect(['IN_SETTLEMENT', 'SETTLED'], 'deposit status once ended').toContain(status);
+    }
     // Credit joins a deposit being settled. Once SETTLED (or with no deposit) it stays.
     if (status === 'IN_SETTLEMENT' && !creditWaits) {
       expect(lease.creditBalancePaise, 'credit left beside a deposit being settled').toBe(0);

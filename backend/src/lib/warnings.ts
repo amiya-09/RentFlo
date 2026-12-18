@@ -9,7 +9,8 @@ export type WarningCode =
   | 'MONTH_BILLED_SHORT' // a month's rent was billed only to a notice that was withdrawn (withdraw-notice and end, piece 26)
   | 'UNBILLED_MONTHS' // ending a lease with months that never got a rent invoice (piece 26)
   | 'MOVE_OUT_DIFFERS_FROM_NOTICE' // ending on another day than the notice said (piece 26)
-  | 'BACKDATED_START'; // activation billed only the current month of a lease that began earlier (piece 22)
+  | 'BACKDATED_START' // activation billed only the current month of a lease that began earlier (piece 22)
+  | 'UNPAID_INVOICES'; // a deposit settled while the tenants still owe what it couldn't pay (piece 27b)
 
 export interface Warning {
   code: WarningCode;
