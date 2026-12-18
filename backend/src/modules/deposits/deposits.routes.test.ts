@@ -197,6 +197,7 @@ describe('GET /deposits/:id: the settlement screen', () => {
         creditPaise: 0,
         deductedPaise: 0,
         refundedPaise: 0,
+        releasedPaise: 0,
       },
       outcome: null,
       allowedActions: ['DEDUCT', 'REFUND'], // what's due back can be refunded already

@@ -231,8 +231,14 @@ ALTER TABLE "AppSettings" ADD CONSTRAINT "AppSettings_days" CHECK (
 -- Leases
 ALTER TABLE "Lease" ADD CONSTRAINT "Lease_money" CHECK (
   "monthlyRentPaise" > 0 AND "depositPaise" >= 0 AND "creditBalancePaise" >= 0);
+-- Lease_dates as it stands since 20261218120100_backed_out_and_release_checks (piece 28a),
+-- with Lease_backed_out added there:
 ALTER TABLE "Lease" ADD CONSTRAINT "Lease_dates" CHECK (
-  "endDate" >= "startDate" AND ("moveOutDate" IS NULL OR "moveOutDate" >= "startDate"));
+  "endDate" >= "startDate"
+  AND ("moveOutDate" IS NULL OR "moveOutDate" >= "startDate"
+    OR "endReason" IS NOT DISTINCT FROM 'BACKED_OUT'));
+ALTER TABLE "Lease" ADD CONSTRAINT "Lease_backed_out" CHECK (
+  "endReason" IS DISTINCT FROM 'BACKED_OUT' OR "moveOutDate" = "startDate" - 1);
 -- Added by migration 20261217214600_move_out_checks (piece 26a):
 ALTER TABLE "Lease" ADD CONSTRAINT "Lease_move_out" CHECK (
   ("status" IN ('NOTICE','ENDED')) = ("moveOutDate" IS NOT NULL));
@@ -266,24 +272,27 @@ ALTER TABLE "Deposit" ADD CONSTRAINT "Deposit_balance" CHECK ("balancePaise" >= 
 ALTER TABLE "Deposit" ADD CONSTRAINT "Deposit_settled" CHECK (
   ("status" = 'SETTLED') = ("settledAt" IS NOT NULL)
   AND ("status" <> 'SETTLED' OR "balancePaise" = 0));
--- The four ledger CHECKs, as they stand since 20261217231100_refund_numbers_and_links (piece
--- 27a). Earlier versions came with pieces 24a and 25a.
+-- The four ledger CHECKs, as they stand since 20261218120100_backed_out_and_release_checks
+-- (piece 28a). Earlier versions came with pieces 24a, 25a and 27a.
 ALTER TABLE "DepositTransaction" ADD CONSTRAINT "DepositTransaction_sign" CHECK (
   ("type" IN ('COLLECTION','TRANSFER_IN','CREDIT_TRANSFER','DEDUCTION_REVERSAL','REFUND_REVERSAL')
     AND "amountPaise" > 0) OR
   ("type" NOT IN ('COLLECTION','TRANSFER_IN','CREDIT_TRANSFER','DEDUCTION_REVERSAL','REFUND_REVERSAL')
     AND "amountPaise" < 0));
 ALTER TABLE "CreditTransaction" ADD CONSTRAINT "CreditTransaction_sign" CHECK (
-  ("type" IN ('OVERPAYMENT','CREDIT_NOTE','TRANSFER_IN','APPLIED_REVERSAL','REFUND_REVERSAL','SETTLEMENT_RETURN')
+  ("type" IN ('OVERPAYMENT','CREDIT_NOTE','TRANSFER_IN','APPLIED_REVERSAL','REFUND_REVERSAL',
+               'SETTLEMENT_RETURN','DEPOSIT_RELEASE')
     AND "amountPaise" > 0) OR
-  ("type" NOT IN ('OVERPAYMENT','CREDIT_NOTE','TRANSFER_IN','APPLIED_REVERSAL','REFUND_REVERSAL','SETTLEMENT_RETURN')
+  ("type" NOT IN ('OVERPAYMENT','CREDIT_NOTE','TRANSFER_IN','APPLIED_REVERSAL','REFUND_REVERSAL',
+                   'SETTLEMENT_RETURN','DEPOSIT_RELEASE')
     AND "amountPaise" < 0));
 ALTER TABLE "CreditTransaction" ADD CONSTRAINT "CreditTransaction_links" CHECK (
   ("type" <> 'CREDIT_NOTE' OR ("invoiceId" IS NOT NULL AND "reason" IS NOT NULL))
   AND ("type" IN ('CREDIT_NOTE','REFUND')) = ("number" IS NOT NULL)
   AND ("type" NOT IN ('OVERPAYMENT','APPLIED','REVERSAL','APPLIED_REVERSAL','SETTLEMENT_RETURN')
     OR "paymentId" IS NOT NULL)
-  AND ("type" NOT IN ('REVERSAL','APPLIED_REVERSAL','REFUND_REVERSAL','SETTLEMENT_RETURN')
+  AND ("type" NOT IN ('REVERSAL','APPLIED_REVERSAL','REFUND_REVERSAL','SETTLEMENT_RETURN',
+                       'DEPOSIT_RELEASE')
     OR "reason" IS NOT NULL)
   AND ("type" = 'REFUND') = ("requestId" IS NOT NULL)
   AND ("type" = 'REFUND') = ("payeeTenantId" IS NOT NULL)
@@ -292,7 +301,7 @@ ALTER TABLE "CreditTransaction" ADD CONSTRAINT "CreditTransaction_links" CHECK (
 ALTER TABLE "DepositTransaction" ADD CONSTRAINT "DepositTransaction_links" CHECK (
   ("type" NOT IN ('COLLECTION','REVERSAL','DEDUCTION','DEDUCTION_REVERSAL','CREDIT_RETURN')
     OR "paymentId" IS NOT NULL)
-  AND ("type" NOT IN ('REVERSAL','DEDUCTION_REVERSAL','REFUND_REVERSAL','CREDIT_RETURN')
+  AND ("type" NOT IN ('REVERSAL','DEDUCTION_REVERSAL','REFUND_REVERSAL','CREDIT_RETURN','RELEASE')
     OR "reason" IS NOT NULL)
   AND ("type" = 'REFUND') = ("number" IS NOT NULL)
   AND ("type" = 'REFUND') = ("requestId" IS NOT NULL)
@@ -342,6 +351,12 @@ A trigger could enforce these in the database, but it would hide business logic 
   - **A refund always has a number, a request id, a recipient and a method, and no other row has them** (a credit note has a number too). `requestId` makes a double click or a retry record one refund, as on Payment.
   - **`reversesId` names the refund being undone.** It's unique, so a refund is reversed once at most. The CHECK sees one row, so it can't tell that the row named is a refund of the same deposit or lease: the service does that.
   - **`RENT_ADJUSTMENT` is retired.** A `DEDUCTION` pays any invoice, and the invoice says whether it was rent or damage. Postgres can't simply drop an enum value, so it stays and a CHECK refuses it.
+- Migrations `20261218120000_backed_out_and_release_types` and `20261218120100_backed_out_and_release_checks` (piece 28a) are hand-written, in two files for the same enum reason. Tests: `leases.moveOut.constraints.test.ts`, `deposits.constraints.test.ts`, `credit.constraints.test.ts`.
+  - **`BACKED_OUT` is the one way a lease can end before it started.** `Lease_dates` lets only that reason have `moveOutDate < startDate`, and `Lease_backed_out` pins it to exactly the day before (no day lived). Together: "no day lived" ⇔ BACKED_OUT.
+  - **`IS NOT DISTINCT FROM`, not `=`.** A NOTICE lease has no end reason, and `NULL = 'BACKED_OUT'` is NULL, which a CHECK accepts, so `=` let a NOTICE lease have a last day before its start. The constraint test caught it. `IS [NOT] DISTINCT FROM` treats NULL as a value and always answers true or false. Postgres stores it as `NOT (… IS DISTINCT FROM …)`.
+  - **`RELEASE` (−, deposit) and `DEPOSIT_RELEASE` (+, credit)** are the two halves of lowering a deposit below what it holds (piece 28e). Both need the reason the Owner gave. They are their own types, not a negative `CREDIT_TRANSFER` or a `TRANSFER_OUT`, so a release is never mistaken for a renewal transfer or a sweep. The deposit view's `totals` gains `released`.
+  - **The sign tests cover every type.** `allowedSigns` (`src/test/constraintHelpers.ts`) evaluates the live sign CHECK for each enum value and both signs; the deposit test compares it with `DEPOSIT_SIGN`, and the credit test with a full table in the test (`TRANSFER_IN` +, `TRANSFER_OUT` −). A new type that isn't added to the table doesn't compile (`satisfies Record<…>`).
+  - **No pre-check was needed:** no row used the new values, the new `Lease_dates` only relaxes the old one, and the other changes only concern the new types.
 - **Use `migrate diff` for this check.** `migrate dev --create-only --name x` *always* writes a migration file, even an empty one, so an empty file is not a sign of drift.
 
 ### 2.6 Roommates (LeaseTenant)
@@ -447,6 +462,10 @@ The tenant sees a single statement, for example: "Deposit ₹60,000 + unused cre
   - *Cost:* the books keep saying ₹60,000 was received, so money received stays ₹10,000 too high and the charge counts as income. The charge's description is the explanation.
   - *Exact instead, if the tenants pay it back while the deposit is still IN_SETTLEMENT and no charge was raised:* record the true ₹50,000 and the ₹10,000 returned on a paid invoice of the lease. Both become credit and are swept, the deposit holds ₹60,000, and the wrong payment can be reversed.
 - **On renewal**, nothing is settled. Credit moves to the new lease with `TRANSFER_OUT`/`TRANSFER_IN`, as the deposit does.
+- **Reversing a deposit payment on a live lease after the deposit was changed (piece 28e)** never reaches a CHECK. Before anything is written:
+  - *Its invoice is VOID:* a VOID invoice never has money on it (`Invoice_void`), so a payment on it was already reversed: 409 "already reversed", as for any REVERSED payment.
+  - *Its invoice was CLOSED by the change* (part-paid when the amount changed): 409 `INVALID_STATUS`, "INV-… was closed when the deposit was changed to ₹70,000, so its payments can't be reversed. If RCPT-… never arrived, raise a charge for it." Reopening it would bill a deposit amount that no longer applies.
+  - *Part of its money was released to credit* (the amount was lowered): the deposit no longer holds what the payment put in. 409 `DEPOSIT_SPENT` naming the release: "₹10,000 of what RCPT-… put into the deposit was released to credit when the deposit was changed to ₹50,000. If it never arrived, raise a charge for it." This is the same `depositSpent` check as 27d (the deposit must still hold the applied amount), which now also names releases.
 
 *Why sweep into the deposit instead of settling two balances side by side?* One balance, one set of deduction and refund actions, one statement for the tenant, and one "settled" condition. **Cost:** a Deposit row may exist for a lease that never had a deposit, and the deposit ledger now holds money that wasn't originally a deposit. The `CREDIT_TRANSFER` type keeps that visible.
 
@@ -1376,7 +1395,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 **Built in piece 27b:** list, detail, deductions (and undoing one through `POST /payments/:id/reverse`), settle. **Piece 27c:** refunds and undoing one, below. `/me/deposits` comes in Phase 5.
 
 - **`GET /deposits`** `?status`, `limit`, `cursor`: keyset pages by id. Each item: `requiredPaise`, `balancePaise`, `waitingCreditPaise`, `status`, `settledAt`, `lease { id, status, moveOutDate, endedAt }`, flat, floor and building names, `primaryTenant`. No extra calls for a list row.
-- **`GET /deposits/:id`** → `{ deposit }`, read at REPEATABLE READ (one snapshot for the deposit, its statement and the unpaid invoices). Adds `tenants`, `depositInvoice`, `totals { collected, credit, deducted, refunded }` (all positive), `outcome` (FULLY_REFUNDED, PARTIALLY_REFUNDED, FORFEITED, TRANSFERRED, NOTHING_HELD; null until SETTLED), the statement oldest first with `balanceAfterPaise` and `allowedActions: ['REVERSE']` on a SUCCEEDED deduction while IN_SETTLEMENT, and `settlement` (null unless IN_SETTLEMENT).
+- **`GET /deposits/:id`** → `{ deposit }`, read at REPEATABLE READ (one snapshot for the deposit, its statement and the unpaid invoices). Adds `tenants`, `depositInvoice`, `totals { collected, credit, deducted, refunded, released }` (all positive; `released` since piece 28a), `outcome` (FULLY_REFUNDED, PARTIALLY_REFUNDED, FORFEITED, TRANSFERRED, NOTHING_HELD; null until SETTLED), the statement oldest first with `balanceAfterPaise` and `allowedActions: ['REVERSE']` on a SUCCEEDED deduction while IN_SETTLEMENT, and `settlement` (null unless IN_SETTLEMENT).
 - **`settlement`** comes from one pure function, `planSettlement` (`deposits.rules.ts`). Unpaid RENT and CHARGE invoices, oldest first (due date, then id, the order credit uses). Waiting credit covers them first, then the deposit, each up to the invoice's `availablePaise` (what's owed minus online orders in progress). Each row: `invoiceId`, `number`, `type`, `description`, `dueDate`, `duePaise`, `fromCreditPaise`, `proposedPaise`. Totals: `unpaidPaise`, `refundDuePaise` (deposit + credit − unpaid, at least 0), `shortfallPaise` (the opposite).
 - **`allowedActions`:** `DEDUCT` when something is proposed from the deposit; `SETTLE` when `planSettlement.canSettle`: the balance is ₹0 **and** the unpaid invoices would absorb all the waiting credit (no refund due). Example: ₹0 held, ₹5,000 credit, ₹8,000 unpaid shows SETTLE, and settling applies the ₹5,000 and sweeps nothing. With more credit than is unpaid, SETTLE is hidden (`REFUND` comes in 27c).
 - **`POST /deposits/:id/deductions`** `{ requestId, invoiceId, amountPaise }` (strict) → 201 `{ deposit, payment, created: true }`, or 200 `{ …, created: false }` with the first result for a repeated `requestId`.

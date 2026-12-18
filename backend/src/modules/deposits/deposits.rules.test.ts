@@ -117,6 +117,7 @@ describe('depositTotals and depositOutcome', () => {
       row('DEDUCTION', -400_000),
       row('DEDUCTION_REVERSAL', 400_000),
       row('REFUND', -4_800_000),
+      row('RELEASE', -300_000),
     ]);
     expect(totals).toEqual({
       collectedPaise: 6_000_000,
@@ -124,6 +125,7 @@ describe('depositTotals and depositOutcome', () => {
       creditPaise: 200_000,
       deductedPaise: 1_000_000,
       refundedPaise: 4_800_000,
+      releasedPaise: 300_000,
     });
   });
 
@@ -134,6 +136,7 @@ describe('depositTotals and depositOutcome', () => {
       creditPaise: 0,
       deductedPaise,
       refundedPaise,
+      releasedPaise: 0,
     });
     expect(depositOutcome('IN_SETTLEMENT', totals(0, 5))).toBeNull();
     expect(depositOutcome('SETTLED', totals(0, 5))).toBe('FULLY_REFUNDED');

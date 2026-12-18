@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Prisma } from '../../../generated/prisma/client.js';
-import { fromDateOnly } from '../../lib/dates.js';
+import { addDays, fromDateOnly } from '../../lib/dates.js';
 import { prisma } from '../../lib/prisma.js';
 import { addInvoice } from '../../test/invoiceHelpers.js';
 import { addLeaseWithRoster, flatsOnOneFloor } from '../../test/leaseHelpers.js';
@@ -98,5 +98,32 @@ describe('Deposit_settled', () => {
       'Deposit_settled',
     );
     await prisma.deposit.update({ where: { id }, data: { ...settled, balancePaise: 0 } });
+  });
+});
+
+// Backing out before the start (piece 28a, §6 item 21). Dates count from the lease's own start.
+describe('Lease_dates and Lease_backed_out', () => {
+  const backedOut = { status: 'ENDED', endedAt: new Date(), endReason: 'BACKED_OUT' } as const;
+  const startPlus = async (days: number) => {
+    const { startDate } = await prisma.lease.findUniqueOrThrow({ where: { id: leaseId } });
+    return addDays(startDate, days);
+  };
+
+  it('only a lease the tenants backed out of ends before it started', async () => {
+    const dayBefore = await startPlus(-1);
+    await expect(changeLease({ ...ended, moveOutDate: dayBefore })).rejects.toThrow('Lease_dates');
+    await expect(changeLease({ status: 'NOTICE', moveOutDate: dayBefore })).rejects.toThrow(
+      'Lease_dates',
+    );
+    await changeLease({ ...backedOut, moveOutDate: dayBefore });
+  });
+
+  it('backed out means exactly the day before the start', async () => {
+    for (const days of [-2, 0, 14]) {
+      await expect(
+        changeLease({ ...backedOut, moveOutDate: await startPlus(days) }),
+        `start ${days}`,
+      ).rejects.toThrow('Lease_backed_out');
+    }
   });
 });

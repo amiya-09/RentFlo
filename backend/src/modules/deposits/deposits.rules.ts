@@ -88,6 +88,7 @@ export const DEPOSIT_SIGN = {
   RENT_ADJUSTMENT: -1, // retired; a CHECK refuses it
   REFUND: -1,
   REFUND_REVERSAL: 1,
+  RELEASE: -1,
 } as const satisfies Record<DepositTransactionType, 1 | -1>;
 
 // ── The statement's totals ──
@@ -97,7 +98,8 @@ export type DepositTotal =
   | 'transferredPaise' // brought from or moved to a renewal (piece 28)
   | 'creditPaise' // unused lease credit swept in at move-out, less any returned
   | 'deductedPaise' // used to pay the lease's invoices, less what was undone
-  | 'refundedPaise'; // returned to the tenants, less what was undone
+  | 'refundedPaise' // returned to the tenants, less what was undone
+  | 'releasedPaise'; // held above a lowered required amount, moved to the lease's credit (28e)
 
 // Which total each ledger type counts towards. A Record over the enum, so a ledger type added
 // later doesn't compile until someone decides where it belongs.
@@ -113,13 +115,14 @@ export const DEPOSIT_TOTAL_OF = {
   RENT_ADJUSTMENT: 'deductedPaise', // retired; a CHECK refuses it
   REFUND: 'refundedPaise',
   REFUND_REVERSAL: 'refundedPaise',
+  RELEASE: 'releasedPaise',
 } as const satisfies Record<DepositTransactionType, DepositTotal>;
 
-// Every total as a positive amount: money in for the first three, money out for the last two.
+// Every total as a positive amount: money in for the first three, money out for the last three.
 export type DepositTotals = Record<DepositTotal, number>;
 
 // Money leaving the deposit is stored negative; the statement shows it as an amount deducted.
-const OUTGOING: readonly DepositTotal[] = ['deductedPaise', 'refundedPaise'];
+const OUTGOING: readonly DepositTotal[] = ['deductedPaise', 'refundedPaise', 'releasedPaise'];
 
 export function depositTotals(
   rows: readonly { type: DepositTransactionType; amountPaise: number }[],
@@ -130,6 +133,7 @@ export function depositTotals(
     creditPaise: 0,
     deductedPaise: 0,
     refundedPaise: 0,
+    releasedPaise: 0,
   };
   for (const row of rows) {
     const total = DEPOSIT_TOTAL_OF[row.type];

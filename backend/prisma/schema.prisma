@@ -50,6 +50,7 @@ enum LeaseStatus {
 enum LeaseEndReason {
   MOVED_OUT
   RENEWED
+  BACKED_OUT // ended before any day was lived: moveOutDate is the day before startDate (CHECK)
 }
 
 enum LeaseTenantRole {
@@ -125,6 +126,7 @@ enum DepositTransactionType {
   DEDUCTION_REVERSAL // + a DEDUCTION undone: the invoice is owed again
   REFUND_REVERSAL // + a REFUND entered wrongly, or that never arrived
   CREDIT_RETURN // − swept credit going back to the lease, because the payment it came from is being reversed
+  RELEASE // − held above a lowered required amount, moved to the lease's credit (piece 28e)
 }
 
 enum CreditTransactionType {
@@ -139,6 +141,7 @@ enum CreditTransactionType {
   APPLIED_REVERSAL // + credit given back because the CREDIT payment that used it was reversed
   REFUND_REVERSAL // + a REFUND entered wrongly, or that never arrived
   SETTLEMENT_RETURN // + swept credit back from the deposit, because the payment it came from is being reversed
+  DEPOSIT_RELEASE // + the other half of a deposit RELEASE
 }
 
 enum MaintenanceStatus {
@@ -418,7 +421,7 @@ model Lease {
   status             LeaseStatus     @default(DRAFT)
   startDate          DateTime        @db.Date // first billable day (move-in)
   endDate            DateTime        @db.Date // agreed term end (e.g. 11 months); the lease may run past it
-  moveOutDate        DateTime?       @db.Date // last billable day; set exactly on NOTICE and ENDED (CHECK)
+  moveOutDate        DateTime?       @db.Date // last billable day; set exactly on NOTICE and ENDED (CHECK); the day before startDate exactly when BACKED_OUT (CHECK)
   monthlyRentPaise   Int
   depositPaise       Int             @default(0) // agreed deposit; Deposit tracks what was actually collected
   creditBalancePaise Int             @default(0) // cached SUM(creditTransactions.amountPaise); CHECK >= 0
@@ -572,7 +575,7 @@ model DepositTransaction {
   depositId     String                 @db.Uuid
   type          DepositTransactionType
   amountPaise   Int // signed: + into the deposit, − out of it (CHECK sign matches type)
-  reason        String? // required on the three reversals and CREDIT_RETURN (CHECK)
+  reason        String? // required on the three reversals, CREDIT_RETURN and RELEASE (CHECK)
   paymentId     String?                @db.Uuid // COLLECTION/REVERSAL: the payment; DEDUCTION/DEDUCTION_REVERSAL: the DEPOSIT_ADJUSTMENT payment; CREDIT_RETURN: the payment being reversed (required on all five, CHECK)
   number        String?                @unique // REFUND only (CHECK): "RFD-2026-000001", one gapless series with credit refunds
   requestId     String?                @unique @db.Uuid // REFUND only (CHECK): made by the form, so a double click or a retry records one refund
@@ -603,7 +606,7 @@ model CreditTransaction {
   type          CreditTransactionType
   number        String?                @unique // CREDIT_NOTE and REFUND only (CHECK): "CN-2026-000001" or "RFD-2026-000001", each kind its own gapless series from Counter
   amountPaise   Int // signed: + into credit, − out of it (CHECK sign matches type)
-  reason        String? // required on CREDIT_NOTE, the three reversals and SETTLEMENT_RETURN (CHECK)
+  reason        String? // required on CREDIT_NOTE, the three reversals, SETTLEMENT_RETURN and DEPOSIT_RELEASE (CHECK)
   paymentId     String?                @db.Uuid // OVERPAYMENT/REVERSAL: the source payment; APPLIED/APPLIED_REVERSAL: the CREDIT payment; SETTLEMENT_RETURN: the payment being reversed (required on all five, CHECK)
   invoiceId     String?                @db.Uuid // CREDIT_NOTE: the invoice being reduced (required, CHECK)
   requestId     String?                @unique @db.Uuid // REFUND only (CHECK): as on DepositTransaction
