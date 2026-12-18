@@ -25,6 +25,7 @@ import {
   withdrawNotice,
 } from './leases.service.js';
 import { activateLease } from './leases.activate.js';
+import { previewActivation } from './leases.renew.activate.js';
 import { endLease, previewEnd } from './leases.end.js';
 import { getMyLease, listMyLeases } from './myLeases.service.js';
 
@@ -60,7 +61,14 @@ export async function replaceLeaseTenantsHandler(req: Request, res: Response): P
   res.status(200).json(await replaceLeaseTenants(leaseId, body, getAuth(req), clientIp(req)));
 }
 
-// 200 { lease, invites, warnings }. No body (like cancel).
+// 200 { previousLease, deposit, credit, rent, warnings }. Writes nothing (piece 28b).
+export async function activatePreviewHandler(req: Request, res: Response): Promise<void> {
+  const leaseId = parseIdParam(req.params, 'Lease');
+  res.status(200).json(await previewActivation(leaseId));
+}
+
+// 200 { lease, invites, warnings, previousLease, transfer } (the last two null unless it was a
+// renewal). No body (like cancel).
 export async function activateLeaseHandler(req: Request, res: Response): Promise<void> {
   const leaseId = parseIdParam(req.params, 'Lease');
   res.status(200).json(await activateLease(leaseId, getAuth(req), clientIp(req)));

@@ -124,9 +124,18 @@ describe('POST /leases/:id/renew', () => {
       terms: 'No pets.',
       flat: { id: flatId },
       previousLeaseId: sourceId,
-      previousLease: { id: sourceId, status: 'ACTIVE' },
+      previousLease: {
+        id: sourceId,
+        status: 'ACTIVE',
+        startDate: '2026-01-01',
+        moveOutDate: null,
+        endReason: null,
+      },
       renewedBy: null,
-      allowedActions: ['UPDATE', 'REPLACE_TENANTS', 'CANCEL'],
+      // Activatable from 1 Nov 2026, the month the source's last day (30 Nov) falls in
+      // (piece 28b). The tests run on the real clock, which is past that.
+      activatableFrom: '2026-11-01',
+      allowedActions: ['UPDATE', 'REPLACE_TENANTS', 'CANCEL', 'ACTIVATE'],
     });
     expect(renewal.id).not.toBe(sourceId);
     expect(rosterIds(renewal)).toEqual([
@@ -163,7 +172,8 @@ describe('POST /leases/:id/renew', () => {
     const source = (await api(owner).get(`/leases/${sourceId}`)).body.lease;
     expect(source).toMatchObject({
       status: 'ACTIVE',
-      renewedBy: { id: renewal.id, status: 'DRAFT' },
+      renewedBy: { id: renewal.id, status: 'DRAFT', startDate: '2026-12-01' },
+      activatableFrom: null,
       allowedActions: ['RECORD_NOTICE', 'END', 'RENEW', 'RAISE_CHARGE', 'GENERATE_RENT'],
     });
   });
@@ -230,7 +240,11 @@ describe('POST /leases/:id/renew', () => {
       { id: third.body.lease.id, status: 'DRAFT' },
     ]);
     const source = (await api(owner).get(`/leases/${sourceId}`)).body.lease;
-    expect(source.renewedBy).toEqual({ id: third.body.lease.id, status: 'DRAFT' });
+    expect(source.renewedBy).toEqual({
+      id: third.body.lease.id,
+      status: 'DRAFT',
+      startDate: '2026-12-01',
+    });
   });
 
   it('takes no body: none or {} is fine, any key is a 400', async () => {

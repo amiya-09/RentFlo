@@ -31,6 +31,7 @@ export type ErrorCode =
   | 'RENEWAL_DRAFT_EXISTS' // end a lease whose renewal draft is waiting → cancel the draft first
   | 'FLAT_OCCUPIED' // activate while the flat has another ACTIVE or NOTICE lease (the message names it)
   | 'TERM_ENDED' // activate a draft whose endDate is already past → change the end date or cancel
+  | 'RENEWAL_NOT_DUE' // activate a renewal before the month of the current lease's last day (the message says from when)
   | 'VOID_BLOCKED' // void on an invoice with money paid, a payment pending or a credit note → credit note instead
   | 'NOT_REVERSIBLE' // reverse on an online payment: the money arrived, so it's refunded instead
   | 'CREDIT_SPENT' // reverse a payment whose excess has been used as credit (the message says what to reverse first)

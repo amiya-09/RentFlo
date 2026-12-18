@@ -1,9 +1,9 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
-import type { DepositStatus, InvoiceType, LeaseStatus } from '../../../generated/prisma/enums.js';
+import type { DepositStatus, LeaseStatus } from '../../../generated/prisma/enums.js';
 import { AppError, notFound, validationFailed } from '../../lib/AppError.js';
 import { recordAudit } from '../../lib/audit.js';
 import { readBillingSettings } from '../../lib/billingSettings.js';
-import { toDateOnly, todayIn, toMonthString } from '../../lib/dates.js';
+import { toDateOnly, todayIn } from '../../lib/dates.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { isLiveStatus, LIVE_LEASE_STATUSES } from '../../lib/occupancy.js';
 import { prisma } from '../../lib/prisma.js';
@@ -11,12 +11,18 @@ import { ownerToday } from '../../lib/today.js';
 import type { Warning } from '../../lib/warnings.js';
 import { applyLeaseCredit } from '../credit/credit.apply.js';
 import { sweepCredit, type CreditSweep } from '../credit/credit.sweep.js';
-import { writeCreditNote } from '../invoices/invoices.creditNotes.write.js';
-import { issueInvoice, type Actor } from '../invoices/invoices.issue.js';
-import { ensureRentInvoice, type RentContext } from '../invoices/invoices.rent.js';
+import type { Actor } from '../invoices/invoices.issue.js';
 import { readMoveOut, readUnpaidDepositInvoice, type MoveOutRead } from './leases.end.reads.js';
 import { lockLeaseForUpdate } from './leases.locks.js';
-import { planMoveOut, type MoveOutPlan, type PlannedInvoice } from './leases.moveOut.js';
+import { planMoveOut, type MoveOutPlan } from './leases.moveOut.js';
+import {
+  closeDepositInvoice,
+  previewMoveOut,
+  writeMoveOut,
+  type ClosedInvoice,
+  type MoveOutDocuments,
+  type MoveOutPreview,
+} from './leases.moveOut.write.js';
 import type { EndLeaseBody } from './leases.schemas.js';
 import { getLease, type LeaseDetail } from './leases.service.js';
 
@@ -82,27 +88,11 @@ function planFor(lease: MoveOutRead, lastDay: Date): MoveOutPlan {
 
 // ── Preview ──
 
-export interface EndPreview {
-  creditNotes: {
-    invoiceId: string;
-    number: string; // of the invoice being credited
-    month: string; // YYYY-MM
-    amountPaise: number;
-    alreadyCreditedPaise: number;
-    reason: string;
-  }[];
-  newInvoices: { type: InvoiceType; month: string; description: string; amountPaise: number }[];
-  // The deposit invoice that stops being collected, unless credit pays it first.
-  depositInvoiceToClose: { id: string; number: string; unpaidPaise: number } | null;
+export interface EndPreview extends MoveOutPreview {
   deposit: { status: DepositStatus; balancePaise: number; requiredPaise: number } | null;
   creditBalancePaise: number; // before the credit notes above
   warnings: Warning[];
 }
-
-const INVOICE_TYPE = { RENT: 'RENT', EXTRA_DAYS: 'CHARGE' } as const satisfies Record<
-  PlannedInvoice['kind'],
-  InvoiceType
->;
 
 // GET /leases/:id/end-preview?moveOutDate=. Writes nothing. Ending can't be undone and issues
 // numbered documents, so the form shows this first.
@@ -113,26 +103,8 @@ export async function previewEnd(leaseId: string, lastDay: Date): Promise<EndPre
   }
   checkEnd(lease, lastDay, await ownerToday(prisma));
   const plan = planFor(lease, lastDay);
-  const unpaid = await readUnpaidDepositInvoice(prisma, leaseId);
   return {
-    creditNotes: plan.credits.map((credit) => ({
-      ...credit,
-      month: toMonthString(credit.month),
-    })),
-    newInvoices: plan.invoices.map((invoice) => ({
-      type: INVOICE_TYPE[invoice.kind],
-      month: toMonthString(invoice.month),
-      description: invoice.description,
-      amountPaise: invoice.amountPaise,
-    })),
-    depositInvoiceToClose:
-      unpaid === null
-        ? null
-        : {
-            id: unpaid.id,
-            number: unpaid.number,
-            unpaidPaise: unpaid.totalPaise - unpaid.paidPaise,
-          },
+    ...previewMoveOut(plan, await readUnpaidDepositInvoice(prisma, leaseId)),
     deposit:
       lease.deposit === null
         ? null
@@ -150,90 +122,20 @@ export async function previewEnd(leaseId: string, lastDay: Date): Promise<EndPre
 
 export interface EndResult {
   lease: LeaseDetail; // its deposit, invoices and invoiceSummary are the state after the end
-  moveOut: {
-    creditNotes: {
-      id: string;
-      number: string;
-      invoiceId: string;
-      amountPaise: number;
-      reason: string;
-    }[];
-    invoices: { id: string; type: InvoiceType; month: string; amountPaise: number }[];
+  moveOut: MoveOutDocuments & {
     closedInvoice: ClosedInvoice | null;
     sweptPaise: number; // leftover credit moved into the deposit
   };
   warnings: Warning[];
 }
 
-// Types, not interfaces, because both go in the audit row's JSON (credit.apply.ts).
-type ClosedInvoice = { id: string; number: string; unpaidPaise: number };
+// A type, not an interface, because it goes in the audit row's JSON (credit.apply.ts).
 type DepositOutcome = {
   depositId: string;
   status: DepositStatus;
   balancePaise: number;
   sweep: CreditSweep | null;
 };
-
-async function issuePlanned(
-  tx: Prisma.TransactionClient,
-  lease: MoveOutRead,
-  lastDay: Date,
-  planned: PlannedInvoice,
-  ctx: RentContext,
-): Promise<string> {
-  switch (planned.kind) {
-    case 'RENT': {
-      const result = await ensureRentInvoice(
-        tx,
-        { ...lease, moveOutDate: lastDay },
-        planned.month,
-        ctx,
-      );
-      if (result.outcome !== 'CREATED') {
-        // The plan was made under the Lease lock from the same rows, so this is a bug.
-        throw new Error(`Final rent was ${result.outcome}, not CREATED`);
-      }
-      return result.invoiceId;
-    }
-    case 'EXTRA_DAYS': {
-      const invoice = await issueInvoice(tx, {
-        type: 'CHARGE',
-        leaseId: lease.id,
-        lines: [
-          { kind: 'OTHER', description: planned.description, amountPaise: planned.amountPaise },
-        ],
-        ...ctx,
-      });
-      return invoice.id;
-    }
-    default: {
-      const unreachable: never = planned.kind;
-      throw new Error(`Unhandled invoice kind ${String(unreachable)}`);
-    }
-  }
-}
-
-// The deposit stops being collected. What was paid stays on the invoice (and in the deposit);
-// the rest isn't owed any more. Not VOID, which can't have money on it.
-async function closeDepositInvoice(
-  tx: Prisma.TransactionClient,
-  leaseId: string,
-  now: Date,
-): Promise<ClosedInvoice | null> {
-  const invoice = await readUnpaidDepositInvoice(tx, leaseId);
-  if (invoice === null) {
-    return null;
-  }
-  await tx.invoice.update({
-    where: { id: invoice.id },
-    data: { status: 'CLOSED', closedAt: now },
-  });
-  return {
-    id: invoice.id,
-    number: invoice.number,
-    unpaidPaise: invoice.totalPaise - invoice.paidPaise,
-  };
-}
 
 // PENDING or HELD → IN_SETTLEMENT, with the leftover credit moved in. With nothing at all in
 // it there's nothing to settle, so it goes straight to SETTLED. A lease with no deposit gets
@@ -310,29 +212,11 @@ export async function endLease(
       throw notEndable('ENDED');
     }
 
-    // Every credit note before any invoice: each kind has its own Counter row, held to the
-    // commit, and two rows are always taken in key order (CREDIT_NOTE, INVOICE; §1).
-    const creditNotes: EndResult['moveOut']['creditNotes'] = [];
-    for (const { invoiceId, amountPaise, reason } of plan.credits) {
-      const note = await writeCreditNote(tx, {
-        leaseId,
-        invoiceId,
-        amountPaise,
-        reason,
-        today,
-        actor,
-      });
-      creditNotes.push({ id: note.id, number: note.number, invoiceId, amountPaise, reason });
-    }
-    const invoices: EndResult['moveOut']['invoices'] = [];
-    for (const planned of plan.invoices) {
-      invoices.push({
-        id: await issuePlanned(tx, lease, lastDay, planned, { issueDate: today, settings, actor }),
-        type: INVOICE_TYPE[planned.kind],
-        month: toMonthString(planned.month),
-        amountPaise: planned.amountPaise,
-      });
-    }
+    const { creditNotes, invoices } = await writeMoveOut(tx, lease, lastDay, plan, {
+      issueDate: today,
+      settings,
+      actor,
+    });
 
     // Credit that was already waiting pays what's still owed before any of it is swept (SPEC
     // rule 10). The documents above did this too, but there may have been none.

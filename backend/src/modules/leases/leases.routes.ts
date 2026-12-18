@@ -7,6 +7,7 @@ import {
 } from '../credit/credit.controller.js';
 import {
   activateLeaseHandler,
+  activatePreviewHandler,
   cancelLeaseHandler,
   createLeaseHandler,
   endLeaseHandler,
@@ -34,6 +35,7 @@ leasesRouter.post('/:id/credit/refunds', refundCreditHandler); // piece 27c
 leasesRouter.post('/:id/credit/refunds/:refundId/reverse', reverseCreditRefundHandler);
 leasesRouter.patch('/:id', updateLeaseHandler);
 leasesRouter.put('/:id/tenants', replaceLeaseTenantsHandler);
+leasesRouter.get('/:id/activate-preview', activatePreviewHandler); // piece 28b
 leasesRouter.post('/:id/activate', activateLeaseHandler);
 leasesRouter.post('/:id/cancel', cancelLeaseHandler);
 leasesRouter.post('/:id/notice', recordNoticeHandler);

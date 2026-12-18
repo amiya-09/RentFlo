@@ -1,6 +1,7 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import type {
   DepositStatus,
+  LeaseEndReason,
   LeaseStatus,
   LeaseTenantRole,
 } from '../../../generated/prisma/enums.js';
@@ -21,7 +22,7 @@ import {
   toDateOnly,
 } from '../../lib/dates.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
-import { liveLeaseWhere } from '../../lib/occupancy.js';
+import { isLiveStatus, liveLeaseWhere } from '../../lib/occupancy.js';
 import { pageWhere, toPage, type Page } from '../../lib/pagination.js';
 import { prisma } from '../../lib/prisma.js';
 import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
@@ -36,6 +37,7 @@ import { accountStatus, tenantInclude, type AccountStatus } from '../tenants/ten
 import { readMoveOut } from './leases.end.reads.js';
 import { lockLeaseForUpdate } from './leases.locks.js';
 import { billedShortWarning, shortfallOf } from './leases.moveOut.js';
+import { activatableFrom } from './leases.renew.rules.js';
 import type {
   CreateLeaseBody,
   ListLeasesQuery,
@@ -65,12 +67,14 @@ import {
 const leaseDetailInclude = {
   flat: flatSelect,
   tenants: { select: { role: true, tenant: { include: tenantInclude } } },
-  previousLease: { select: { id: true, status: true } },
+  previousLease: {
+    select: { id: true, status: true, startDate: true, moveOutDate: true, endReason: true },
+  },
   // A lease may have several renewals, but at most one that isn't CANCELLED (the partial
   // unique index Lease_one_renewal_per_lease). That one is the detail's `renewedBy`.
   renewals: {
     where: { status: { not: 'CANCELLED' } },
-    select: { id: true, status: true },
+    select: { id: true, status: true, startDate: true },
     take: 1,
   },
   deposit: { select: { id: true, status: true, balancePaise: true, invoiceId: true } },
@@ -115,8 +119,18 @@ export interface LeaseDetail extends Omit<LeaseView, 'tenants'>, LeaseMoney {
   endedAt: Date | null;
   cancelledAt: Date | null;
   updatedAt: Date;
-  previousLease: { id: string; status: LeaseStatus } | null;
-  renewedBy: { id: string; status: LeaseStatus } | null; // the renewal that isn't CANCELLED
+  // Both links carry what the page shows beside them, so neither needs another call.
+  previousLease: {
+    id: string;
+    status: LeaseStatus;
+    startDate: string; // YYYY-MM-DD, as the lease's own dates
+    moveOutDate: string | null;
+    endReason: LeaseEndReason | null;
+  } | null;
+  renewedBy: { id: string; status: LeaseStatus; startDate: string } | null; // not CANCELLED
+  // A renewal draft only: the first day it can be activated (piece 28b), so the page can say
+  // when instead of offering a button that would be refused. null on any other lease.
+  activatableFrom: string | null;
   creditBalancePaise: number; // unspent lease credit; the statement is GET /leases/:id/credit
   deposit: LeaseDeposit | null; // null until activation, and for a lease with no deposit
   allowedActions: LeaseAction[];
@@ -124,7 +138,7 @@ export interface LeaseDetail extends Omit<LeaseView, 'tenants'>, LeaseMoney {
 
 // What the Owner can do to a lease, named after the endpoints, so the UI shows the right
 // buttons without copying the state machine (ARCHITECTURE §3.1). Derived from the status
-// (plus one exception until piece 28: a renewal draft can't be activated yet): it says "cancel is possible in this status", not "activate will succeed" (a
+// (plus one exception, a renewal draft's ACTIVATE, below): it says "cancel is possible in this status", not "activate will succeed" (a
 // conditional refusal still comes back as an error). Each piece adds its action as the
 // endpoint is built. Status only: a NOTICE lease past its
 // move-out date still lists WITHDRAW_NOTICE (the click gets MOVE_OUT_PASSED), and a lease
@@ -156,13 +170,24 @@ const ALLOWED_ACTIONS: Record<LeaseStatus, readonly LeaseAction[]> = {
   CANCELLED: [],
 };
 
-// The status's actions, minus ACTIVATE on a renewal draft: activating a renewal ends the
-// lease it renews and moves its deposit and credit across, which is piece 28. Until then
-// the click would only get a refusal, so the button isn't offered. (A new array each time,
-// so the shared table is never handed out.)
-function allowedActionsFor(status: LeaseStatus, previousLeaseId: string | null): LeaseAction[] {
-  const actions = ALLOWED_ACTIONS[status];
-  return previousLeaseId === null ? [...actions] : actions.filter((a) => a !== 'ACTIVATE');
+// The status's actions, except that a renewal draft lists ACTIVATE only when the two checks
+// that depend on more than its status would pass (piece 28b): the lease it renews is still
+// live, and today is in the activation window. Before the window the button would only be
+// refused (RENEWAL_NOT_DUE), so the page shows `activatableFrom` instead. (A new array each
+// time, so the shared table is never handed out.)
+function allowedActionsFor(row: LeaseDetailRow, today: Date): LeaseAction[] {
+  const actions = ALLOWED_ACTIONS[row.status];
+  const from = renewalActivatableFrom(row);
+  const canActivate =
+    row.previousLease === null ||
+    (isLiveStatus(row.previousLease.status) && from !== null && today >= from);
+  return canActivate ? [...actions] : actions.filter((a) => a !== 'ACTIVATE');
+}
+
+function renewalActivatableFrom(row: LeaseDetailRow): Date | null {
+  return row.status === 'DRAFT' && row.previousLease !== null
+    ? activatableFrom(row.startDate)
+    : null;
 }
 
 // Credit with nowhere to go: the lease has ended, and its deposit is settled or never existed
@@ -180,7 +205,32 @@ function canRefundCredit(row: {
   );
 }
 
-function toLeaseDetail(row: LeaseDetailRow, now: Date, money: LeaseMoney): LeaseDetail {
+function nullableDay(day: Date | null): string | null {
+  return day === null ? null : toDateOnly(day);
+}
+
+function previousLeaseOf(row: LeaseDetailRow): LeaseDetail['previousLease'] {
+  const previous = row.previousLease;
+  return previous === null
+    ? null
+    : {
+        ...previous,
+        startDate: toDateOnly(previous.startDate),
+        moveOutDate: nullableDay(previous.moveOutDate),
+      };
+}
+
+function renewedByOf(row: LeaseDetailRow): LeaseDetail['renewedBy'] {
+  const renewal = row.renewals[0];
+  return renewal === undefined ? null : { ...renewal, startDate: toDateOnly(renewal.startDate) };
+}
+
+function toLeaseDetail(
+  row: LeaseDetailRow,
+  now: Date,
+  today: Date,
+  money: LeaseMoney,
+): LeaseDetail {
   const tenants = row.tenants
     .map((m): LeaseDetailMember => ({
       id: m.tenant.id,
@@ -203,12 +253,13 @@ function toLeaseDetail(row: LeaseDetailRow, now: Date, money: LeaseMoney): Lease
     endedAt: row.endedAt,
     cancelledAt: row.cancelledAt,
     updatedAt: row.updatedAt,
-    previousLease: row.previousLease,
-    renewedBy: row.renewals[0] ?? null,
+    previousLease: previousLeaseOf(row),
+    renewedBy: renewedByOf(row),
+    activatableFrom: nullableDay(renewalActivatableFrom(row)),
     creditBalancePaise: row.creditBalancePaise,
     deposit: row.deposit === null ? null : { ...row.deposit, requiredPaise: row.depositPaise },
     allowedActions: [
-      ...allowedActionsFor(row.status, row.previousLeaseId),
+      ...allowedActionsFor(row, today),
       ...(canRefundCredit(row) ? (['REFUND_CREDIT'] as const) : []),
     ],
     ...money,
@@ -422,7 +473,7 @@ function checkDatesAgainstStored(
 // lease on the day before the renewal starts, and Lease_dates needs that day to be on or
 // after the old lease's start. The old lease is never a DRAFT, so its dates are frozen and
 // need no lock.
-async function checkRenewalStart(
+export async function checkRenewalStart(
   tx: Prisma.TransactionClient,
   startDate: Date,
   previousLeaseId: string,
@@ -1033,6 +1084,11 @@ export async function getLease(id: string): Promise<LeaseDetail> {
   if (!row) {
     throw notFound('Lease');
   }
-  const [invoices, payments] = await Promise.all([leaseInvoices(id), leasePayments(id)]);
-  return toLeaseDetail(row, new Date(), { ...invoices, payments });
+  const now = new Date();
+  const [invoices, payments, today] = await Promise.all([
+    leaseInvoices(id),
+    leasePayments(id),
+    ownerToday(prisma, now),
+  ]);
+  return toLeaseDetail(row, now, today, { ...invoices, payments });
 }

@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Prisma } from '../../../generated/prisma/client.js';
-import type { CreditTransactionType } from '../../../generated/prisma/enums.js';
 import { fromDateOnly } from '../../lib/dates.js';
 import { prisma } from '../../lib/prisma.js';
 import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
@@ -9,6 +8,7 @@ import { addInvoice } from '../../test/invoiceHelpers.js';
 import { addLeaseWithRoster, flatsOnOneFloor, newTenant } from '../../test/leaseHelpers.js';
 import { allowedSigns, signRows } from '../../test/constraintHelpers.js';
 import { ownerToken } from '../../test/propertyHelpers.js';
+import { CREDIT_SIGN } from './credit.transfer.js';
 
 // What the database itself refuses on the credit ledger (ARCHITECTURE §2.5), checked with
 // direct inserts so it holds even if a service check is ever missed.
@@ -223,28 +223,12 @@ describe('CreditTransaction_number_key', () => {
   });
 });
 
-// Every credit type's sign, as the database allows it (piece 28a). The credit ledger has no sign
-// table in code yet (piece 28b adds CREDIT_SIGN for its transfer writers), so the table lives
-// here. `satisfies Record<…>` means a new type doesn't compile until it's listed here too.
-const CREDIT_SIGNS = {
-  OVERPAYMENT: 1,
-  CREDIT_NOTE: 1,
-  TRANSFER_IN: 1, // carried over from the previous lease on renewal
-  APPLIED: -1,
-  REFUND: -1,
-  TRANSFER_OUT: -1, // carried over to the renewal
-  SETTLEMENT_TRANSFER: -1,
-  REVERSAL: -1,
-  APPLIED_REVERSAL: 1,
-  REFUND_REVERSAL: 1,
-  SETTLEMENT_RETURN: 1,
-  DEPOSIT_RELEASE: 1,
-} as const satisfies Record<CreditTransactionType, 1 | -1>;
-
+// Every credit type's sign, as the database allows it (piece 28a), against CREDIT_SIGN, the
+// table the credit transfer writers sign their rows from (piece 28b).
 describe('CreditTransaction_sign allows exactly these signs', () => {
   it('each type, transfers included, has one sign', async () => {
     expect(await allowedSigns('CreditTransaction_sign', 'CreditTransactionType')).toEqual(
-      signRows(CREDIT_SIGNS),
+      signRows(CREDIT_SIGN),
     );
   });
 });

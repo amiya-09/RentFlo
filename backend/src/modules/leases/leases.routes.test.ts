@@ -104,6 +104,7 @@ describe('POST /leases', () => {
       previousLeaseId: null,
       previousLease: null,
       renewedBy: null,
+      activatableFrom: null, // a renewal draft's only
       activatedAt: null,
     });
     expect(lease.tenants.map((m: { name: string; role: string }) => [m.name, m.role])).toEqual([

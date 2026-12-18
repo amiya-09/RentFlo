@@ -17,17 +17,35 @@ import {
   type InviteOutcome,
   type InviteSkipReason,
 } from '../tenants/tenantInvites.js';
-import { lockLeaseForUpdate } from './leases.locks.js';
+import { lockRenewalPair } from './leases.chain.js';
+import { readMoveOut } from './leases.end.reads.js';
+import { lockLeaseForUpdate, type LockedLease } from './leases.locks.js';
 import { assertNoArchivedMember } from './leases.members.js';
-import { assertDraft, auditRoster, getLease, type LeaseDetail } from './leases.service.js';
+import {
+  checkPreviousLive,
+  checkWindow,
+  endPrevious,
+  moveToRenewal,
+  renewalAuditRows,
+  type RenewalMove,
+} from './leases.renew.activate.js';
+import {
+  assertDraft,
+  auditRoster,
+  checkRenewalStart,
+  getLease,
+  type LeaseDetail,
+} from './leases.service.js';
 import { rosterOrder, type LeaseMember } from './leases.views.js';
 
 // POST /leases/:id/activate (piece 22, ARCHITECTURE §3.1 and §5 "Activate"). DRAFT → ACTIVE
 // in one transaction: the lease, its deposit and DEPOSIT invoice, the current month's rent,
-// and the audit row. Invites go out after the commit. Renewal drafts wait for piece 28.
+// and the audit row. Invites go out after the commit. A renewal draft (piece 28b) also ends
+// the lease it renews and moves its deposit and credit across (leases.renew.activate.ts).
 //
 // Locks, in the global order (§1): the Flat FOR UPDATE → the roster's Tenants FOR SHARE in id
-// order → the Lease FOR UPDATE → money rows → the Counter (inside issueInvoice). The Flat is
+// order → the Lease FOR UPDATE (for a renewal: the lease it renews, then the renewal, oldest
+// first) → money rows → the Counters (CREDIT_NOTE before INVOICE). The Flat is
 // FOR UPDATE, not rule 3's FOR SHARE: two activations on one flat then queue, and the second
 // sees the first's ACTIVE lease, so the service check is the real guard and the
 // Lease_one_live_per_flat index only the backstop.
@@ -46,10 +64,11 @@ export interface ActivateResult {
   lease: LeaseDetail;
   invites: MemberInvite[];
   warnings: Warning[];
+  // A renewal only (null otherwise): the lease it ended, and what moved across. Enough for
+  // the success screen without a refetch.
+  previousLease: RenewalMove['previousLease'] | null;
+  transfer: RenewalMove['transfer'] | null;
 }
-
-const RENEWAL_NOT_YET =
-  "This is a renewal draft. Renewals can't be activated yet: activating one ends the current lease and moves its deposit across.";
 
 function flatOccupiedError(message: string): AppError {
   return new AppError(409, message, 'FLAT_OCCUPIED');
@@ -162,13 +181,11 @@ export async function activateLease(
     throw notFound('Lease');
   }
   assertDraft(found.status, 'activated');
-  // previousLeaseId never changes, so this needs no lock.
-  if (found.previousLeaseId !== null) {
-    throw new AppError(409, RENEWAL_NOT_YET, 'INVALID_STATUS');
-  }
+  // previousLeaseId never changes, so it needs no lock.
+  const previousLeaseId = found.previousLeaseId;
   const flat = found.flat;
 
-  let activated: { members: LeaseMember[]; warnings: Warning[] };
+  let activated: { members: LeaseMember[]; warnings: Warning[]; move: RenewalMove | null };
   try {
     activated = await prisma.$transaction(async (tx) => {
       // 1. The Flat. Can't be archived today (a DRAFT blocks a flat archive); checked anyway,
@@ -186,12 +203,23 @@ export async function activateLease(
         tx,
         found.tenants.map((m) => m.tenantId),
       );
-      // 3. The Lease, then its status again under the lock.
-      const locked = await lockLeaseForUpdate(tx, leaseId);
+      // 3. The Lease, then its status again under the lock. A renewal also locks the lease it
+      //    renews, first: two leases are always locked oldest first (§1, leases.chain.ts).
+      let locked: LockedLease | null;
+      if (previousLeaseId === null) {
+        locked = await lockLeaseForUpdate(tx, leaseId);
+      } else {
+        [, locked] = await lockRenewalPair(tx, previousLeaseId, leaseId);
+      }
       if (!locked) {
         throw notFound('Lease');
       }
       assertDraft(locked.status, 'activated');
+      // The lease being renewed, read under its lock: what ending it settles.
+      const previous = previousLeaseId === null ? null : await readMoveOut(tx, previousLeaseId);
+      if (previous !== null) {
+        checkPreviousLive(previous);
+      }
 
       // Everything that decides is read under the Lease lock.
       const lease = await tx.lease.findUniqueOrThrow({
@@ -226,8 +254,13 @@ export async function activateLease(
         );
       }
       await assertNoArchivedMember(tx, leaseId, { action: 'activating this lease' });
+      // The lease being renewed doesn't count: activating ends it.
       const live = await tx.lease.findFirst({
-        where: { flatId: flat.id, ...liveLeaseWhere, id: { not: leaseId } },
+        where: {
+          flatId: flat.id,
+          ...liveLeaseWhere,
+          id: { notIn: previous === null ? [leaseId] : [leaseId, previous.id] },
+        },
         select: { status: true, startDate: true },
       });
       if (live) {
@@ -249,17 +282,39 @@ export async function activateLease(
           ['endDate'],
         );
       }
+      if (previous !== null) {
+        // The renewal's start is frozen and was checked when it was set, so this is the second
+        // layer (Lease_dates the third).
+        await checkRenewalStart(tx, lease.startDate, previous.id);
+        checkWindow(lease.startDate, today);
+      }
 
-      // Writes. The Lease is held, so the money rows follow §1's rule; each issueInvoice
+      // Writes. The Leases are held, so the money rows follow §1's rule; each issueInvoice
       // takes the Counter last.
+      const actor: Actor = { actorType: claims.role, actorUserId: claims.userId, ip };
+      const ctx = { issueDate: today, settings, actor };
+      // The lease being renewed ends first, so the flat never has two live leases
+      // (Lease_one_live_per_flat is checked on every statement).
+      const lastDay =
+        previous === null ? null : await endPrevious(tx, previous, lease.startDate, now);
       await tx.lease.update({
         where: { id: leaseId },
         data: { status: 'ACTIVE', activatedAt: now },
       });
-      const actor: Actor = { actorType: claims.role, actorUserId: claims.userId, ip };
 
       let depositInvoiceId: string | null = null;
-      if (lease.depositPaise > 0) {
+      let move: RenewalMove | null = null;
+      if (previous !== null && lastDay !== null) {
+        move = await moveToRenewal(tx, {
+          previous,
+          renewal: lease,
+          lastDay,
+          today,
+          now,
+          ctx,
+        });
+        depositInvoiceId = move.transfer.topUpInvoice?.id ?? null;
+      } else if (lease.depositPaise > 0) {
         const invoice = await issueInvoice(tx, {
           type: 'DEPOSIT',
           leaseId,
@@ -278,9 +333,10 @@ export async function activateLease(
       // D1: always the current month. A lease starting in a later month comes back
       // NOT_BILLABLE (BEFORE_START), so no separate "has it started?" test is needed.
       const currentMonth = firstDayOfMonth(today);
-      const rentInvoiceId = rentInvoiceIdOf(
-        await ensureRentInvoice(tx, lease, currentMonth, { issueDate: today, settings, actor }),
-      );
+      // Credit carried over from the previous lease is on the renewal before the top-up and this
+      // rent are issued, so each issue applies it (issueInvoice). A renewal that issues neither
+      // (it starts next month and needs no top-up) keeps it for the job's bill on the 1st.
+      const rentInvoiceId = rentInvoiceIdOf(await ensureRentInvoice(tx, lease, currentMonth, ctx));
 
       await recordAudit(tx, {
         ...actor,
@@ -299,9 +355,17 @@ export async function activateLease(
           ),
           depositInvoiceId,
           rentInvoiceId,
+          ...(move === null ? {} : { renewal: renewalAuditRows(move) }),
         },
       });
-      return { members, warnings: backdatedStartWarning(lease.startDate, currentMonth) };
+      return {
+        members,
+        warnings: [
+          ...(move?.warnings ?? []),
+          ...backdatedStartWarning(lease.startDate, currentMonth),
+        ],
+        move,
+      };
     });
   } catch (err) {
     // The backstop: reached only if two activations of one flat got past the service check,
@@ -325,5 +389,11 @@ export async function activateLease(
       result: await inviteMember(member.id, claims, ip),
     });
   }
-  return { lease: await getLease(leaseId), invites, warnings: activated.warnings };
+  return {
+    lease: await getLease(leaseId),
+    invites,
+    warnings: activated.warnings,
+    previousLease: activated.move?.previousLease ?? null,
+    transfer: activated.move?.transfer ?? null,
+  };
 }

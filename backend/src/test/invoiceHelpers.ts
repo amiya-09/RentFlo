@@ -212,10 +212,14 @@ export async function expectLedgerConsistent(
     const refunded = -transactions
       .filter((row) => row.type === 'REFUND' || row.type === 'REFUND_REVERSAL')
       .reduce((sum, row) => sum + row.amountPaise, 0);
+    // Brought from the lease this renews, less taken to its renewal (piece 28b).
+    const transferred = transactions
+      .filter((row) => row.type === 'TRANSFER_IN' || row.type === 'TRANSFER_OUT')
+      .reduce((sum, row) => sum + row.amountPaise, 0);
     expect(
       balancePaise,
-      'deposit = paid on DEPOSIT invoices + swept credit (net) − deducted − refunded',
-    ).toBe(collected + swept - deducted - refunded);
+      'deposit = paid on DEPOSIT invoices + transferred + swept credit (net) − deducted − refunded',
+    ).toBe(collected + transferred + swept - deducted - refunded);
     if (status === 'SETTLED') {
       expect(balancePaise, 'nothing left in a settled deposit').toBe(0);
     }
@@ -229,4 +233,26 @@ export async function expectLedgerConsistent(
       expect(lease.creditBalancePaise, 'credit left beside a deposit being settled').toBe(0);
     }
   }
+}
+
+// The two halves of a renewal's transfer (piece 28b): everything that left the old lease, its
+// deposit and its credit, arrived on the renewal, split between the renewal's deposit and its
+// credit. Both leases must also pass expectLedgerConsistent on their own.
+export async function expectTransferConsistent(
+  previousId: string,
+  renewalId: string,
+): Promise<void> {
+  const moved = async (leaseId: string, type: 'TRANSFER_OUT' | 'TRANSFER_IN') => {
+    const [deposit, credit] = await Promise.all([
+      prisma.depositTransaction.aggregate({
+        where: { type, deposit: { leaseId } },
+        _sum: { amountPaise: true },
+      }),
+      prisma.creditTransaction.aggregate({ where: { type, leaseId }, _sum: { amountPaise: true } }),
+    ]);
+    return (deposit._sum.amountPaise ?? 0) + (credit._sum.amountPaise ?? 0);
+  };
+  const arrived = await moved(renewalId, 'TRANSFER_IN');
+  const left = await moved(previousId, 'TRANSFER_OUT'); // stored negative
+  expect(arrived + left, 'what left the old lease arrived').toBe(0);
 }

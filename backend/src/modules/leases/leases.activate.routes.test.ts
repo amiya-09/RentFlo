@@ -406,8 +406,8 @@ describe('POST /leases/:id/activate', () => {
     await expectNothingWritten(leaseId);
   });
 
-  it('refuses a lease that is not a DRAFT, a renewal draft, and an unknown lease', async () => {
-    const { owner, flats, priya } = await setup(4);
+  it('refuses a lease that is not a DRAFT, and an unknown lease', async () => {
+    const { owner, flats, priya } = await setup(3);
     const member = [{ tenantId: priya, role: 'PRIMARY' as const }];
     for (const [i, status] of (['ACTIVE', 'ENDED', 'CANCELLED'] as LeaseStatus[]).entries()) {
       const leaseId = await addLeaseWithRoster(flats[i]!, status, member);
@@ -418,18 +418,7 @@ describe('POST /leases/:id/activate', () => {
         message: `This lease is ${status}. Only a DRAFT lease can be activated.`,
       });
     }
-
-    const source = await addLeaseWithRoster(flats[3]!, 'ACTIVE', member);
-    const renewal = await api(owner).post(`/leases/${source}/renew`, {});
-    expect(renewal.status).toBe(201);
-    expect(renewal.body.lease.allowedActions).not.toContain('ACTIVATE');
-    const res = await activate(owner, renewal.body.lease.id);
-    expect(res.status).toBe(409);
-    expect(res.body.error).toEqual({
-      code: 'INVALID_STATUS',
-      message:
-        "This is a renewal draft. Renewals can't be activated yet: activating one ends the current lease and moves its deposit across.",
-    });
+    // Renewal drafts are activated since piece 28b (leases.renew.activate.routes.test.ts).
 
     expect((await activate(owner, randomUUID())).status).toBe(404);
     expect(await counterRows()).toEqual([]);

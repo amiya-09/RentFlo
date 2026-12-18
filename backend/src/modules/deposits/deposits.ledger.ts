@@ -9,7 +9,8 @@ import { DEPOSIT_SIGN } from './deposits.rules.js';
 // (ARCHITECTURE §2.7). Each changes the cached balance by the row's amount, in the same
 // transaction. Callers pass positive amounts; the row's type decides the sign (DEPOSIT_SIGN).
 //
-// PRECONDITION: the caller holds the Lease FOR UPDATE and the deposit is IN_SETTLEMENT.
+// PRECONDITION: the caller holds the Lease FOR UPDATE and the deposit is IN_SETTLEMENT, except
+// for the two transfers at the end (renewal activation, piece 28b).
 
 // A `type`, not an `interface`, so it fits the audit row's JSON (credit.apply.ts says why).
 export type DepositEntry = {
@@ -124,4 +125,20 @@ export function writeCreditReturn(
 ): Promise<DepositEntry> {
   const { amountPaise, ...fields } = entry;
   return write(tx, 'CREDIT_RETURN', amountPaise, fields);
+}
+
+// The deposit moving to a renewal (piece 28b): TRANSFER_OUT empties the old lease's deposit,
+// which is then SETTLED; TRANSFER_IN puts what the renewal needs into its new one. No link
+// column: the renewal chain and the audit rows tie the two halves together.
+export function writeTransfer(
+  tx: Prisma.TransactionClient,
+  entry: {
+    depositId: string;
+    type: Extract<DepositTransactionType, 'TRANSFER_OUT' | 'TRANSFER_IN'>;
+    amountPaise: number;
+    occurredOn: Date;
+  },
+): Promise<DepositEntry> {
+  const { type, amountPaise, ...fields } = entry;
+  return write(tx, type, amountPaise, fields);
 }
