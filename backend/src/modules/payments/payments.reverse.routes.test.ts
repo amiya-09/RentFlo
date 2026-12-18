@@ -133,6 +133,7 @@ describe('POST /payments/:id/reverse', () => {
       creditChangePaise: 0,
       creditApplied: [],
       creditSweep: null,
+      creditReturn: null,
     });
 
     // The corrected entry gets the next number; the reversed one is never reused.
@@ -533,11 +534,12 @@ describe('deposit invoices', () => {
     await expectLedgerConsistent(leaseId, { creditWaits: true });
   });
 
-  it('refuses once the deposit is being settled, or settled, and changes nothing', async () => {
+  // Reversing one while the deposit is IN_SETTLEMENT is allowed (payments.corrections tests).
+  it('refuses once the deposit is settled, because the settlement is final', async () => {
     const { owner, priya, leaseId } = await setup('ACTIVE', { depositPaise: DEPOSIT });
     const invoiceId = await addInvoice(leaseId, 901, { type: 'DEPOSIT', totalPaise: DEPOSIT });
     const { payment } = await pay(owner, invoiceId, priya, DEPOSIT);
-    // Written directly: `end` starts a settlement, but nothing can finish one until piece 27b.
+    // Written directly, as if a settlement had refunded all of it.
     // Settled means nothing is left in it (Deposit_settled), so all of it has been refunded.
     const refunded = {
       balancePaise: 0,
@@ -554,18 +556,14 @@ describe('deposit invoices', () => {
         },
       },
     } as const;
-    for (const [status, data] of [
-      ['IN_SETTLEMENT', {}],
-      ['SETTLED', refunded],
-    ] as const) {
-      await prisma.deposit.update({ where: { leaseId }, data: { status, ...data } });
-      const res = await reverse(owner, payment.id);
-      expect(res.status).toBe(409);
-      expect(res.body.error).toEqual({
-        code: 'INVALID_STATUS',
-        message: `This lease's deposit is ${status}, so money collected for it can't be reversed.`,
-      });
-    }
+    await prisma.deposit.update({ where: { leaseId }, data: { status: 'SETTLED', ...refunded } });
+    const res = await reverse(owner, payment.id);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({
+      code: 'INVALID_STATUS',
+      message:
+        "This lease's deposit is SETTLED, so money collected for it can't be reversed: the settlement is final.",
+    });
     expect(await stateOf(invoiceId)).toEqual(['PAID', DEPOSIT]);
     expect(await prisma.payment.findUnique({ where: { id: payment.id } })).toMatchObject({
       status: 'SUCCEEDED',

@@ -109,3 +109,19 @@ export function undoRefund(
   const { amountPaise, ...fields } = entry;
   return write(tx, 'REFUND_REVERSAL', amountPaise, fields);
 }
+
+// Credit that was swept into this deposit goes back to the lease, because the payment it came
+// from is being reversed (piece 27d). The other half is SETTLEMENT_RETURN, in credit.sweep.ts.
+export function writeCreditReturn(
+  tx: Prisma.TransactionClient,
+  entry: {
+    depositId: string;
+    paymentId: string;
+    amountPaise: number;
+    reason: string;
+    occurredOn: Date;
+  },
+): Promise<DepositEntry> {
+  const { amountPaise, ...fields } = entry;
+  return write(tx, 'CREDIT_RETURN', amountPaise, fields);
+}

@@ -163,7 +163,7 @@ export async function expectLedgerConsistent(
     }
   }
   // The deposit's balance is its ledger, which holds exactly what DEPOSIT invoices were paid,
-  // plus the credit swept in at move-out, less what it paid on the lease's invoices (each
+  // plus the credit swept in at move-out (less any returned), less what it paid on the lease's invoices (each
   // DEDUCTION matching its DEPOSIT_ADJUSTMENT payment; undone ones cancel out). While it's
   // collected it's HELD only when all of it is in; once the lease has ended it's being
   // settled, or SETTLED with nothing left.
@@ -175,9 +175,19 @@ export async function expectLedgerConsistent(
     expect(balancePaise, 'deposit = Σ ledger').toBe(
       transactions.reduce((sum, row) => sum + row.amountPaise, 0),
     );
+    // Net of what went back because its payment was reversed (piece 27d): each CREDIT_RETURN
+    // out of the deposit is matched by a SETTLEMENT_RETURN onto the lease, for one payment.
     const swept = -lease.creditTransactions
-      .filter((row) => row.type === 'SETTLEMENT_TRANSFER')
+      .filter((row) => row.type === 'SETTLEMENT_TRANSFER' || row.type === 'SETTLEMENT_RETURN')
       .reduce((sum, row) => sum + row.amountPaise, 0);
+    const returns = (rows: { type: string; paymentId: string | null; amountPaise: number }[]) =>
+      rows
+        .filter((row) => row.type === 'CREDIT_RETURN' || row.type === 'SETTLEMENT_RETURN')
+        .map((row) => [row.paymentId, Math.abs(row.amountPaise)])
+        .sort();
+    expect(returns(transactions), 'swept credit returned in pairs').toEqual(
+      returns(lease.creditTransactions),
+    );
     const adjustments = lease.invoices
       .flatMap((invoice) => invoice.payments)
       .filter((payment) => payment.method === 'DEPOSIT_ADJUSTMENT');
@@ -204,7 +214,7 @@ export async function expectLedgerConsistent(
       .reduce((sum, row) => sum + row.amountPaise, 0);
     expect(
       balancePaise,
-      'deposit = paid on DEPOSIT invoices + swept credit − deducted − refunded',
+      'deposit = paid on DEPOSIT invoices + swept credit (net) − deducted − refunded',
     ).toBe(collected + swept - deducted - refunded);
     if (status === 'SETTLED') {
       expect(balancePaise, 'nothing left in a settled deposit').toBe(0);

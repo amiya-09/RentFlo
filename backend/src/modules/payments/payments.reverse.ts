@@ -1,5 +1,9 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
-import type { PaymentMethod, PaymentStatus } from '../../../generated/prisma/enums.js';
+import type {
+  DepositStatus,
+  PaymentMethod,
+  PaymentStatus,
+} from '../../../generated/prisma/enums.js';
 import { AppError, notFound } from '../../lib/AppError.js';
 import { recordAudit } from '../../lib/audit.js';
 import { readBillingSettings } from '../../lib/billingSettings.js';
@@ -14,6 +18,7 @@ import {
 } from '../credit/credit.apply.js';
 import { getInvoice } from '../invoices/invoices.service.js';
 import type { InvoiceDetail } from '../invoices/invoices.views.js';
+import { returnSweep, type SweepReturn } from '../credit/credit.sweep.js';
 import { undoDeduction, type DepositEntry } from '../deposits/deposits.ledger.js';
 import { assertInSettlement } from '../deposits/deposits.status.js';
 import { lockLeaseForUpdate } from '../leases/leases.locks.js';
@@ -66,29 +71,28 @@ function assertReversible<
   }
 }
 
-// The credit this payment created has been used, so taking it back would leave less than
-// nothing. No silent cascade: the message says where the credit went. Piece 28 adds
-// transfers here.
-// - It paid an invoice: reversing that CREDIT payment first makes this reversal possible.
-// - It was refunded (piece 27c): reversing that refund does too, but only if the refund was
-//   entered wrongly or bounced. Money that really left stays recorded; the tenants owe it
-//   back, which is a charge (ARCHITECTURE §2.7).
-//   Both newest first, until the gap is covered.
-// - It was swept into the deposit when or after the lease ended: that has no reversal, so the
-//   deposit's settlement is where the Owner corrects it (piece 27).
-async function creditSpent(
+const REFUND_NOTE =
+  ' Reverse a refund only if it was entered wrongly or bounced. If the money really went out, keep this payment and raise a charge for what the tenants owe back.';
+
+// Where the credit this payment created went, when taking it back would leave less than
+// nothing. Newest first, until the gap is covered (pieces 25c to 27d):
+// - CREDIT payments on invoices: reversing one first makes this reversal possible.
+// - Credit refunds (27c): reversing one does too, but only if it was entered wrongly or
+//   bounced. Money that really left stays recorded; the tenants owe it back, which is a charge.
+// - What neither accounts for was swept into the deposit when or after the lease ended. A
+//   sweep takes everything there is, so nothing used after the first one since this payment
+//   can have been its credit. Piece 28 adds transfers here.
+async function traceSpentCredit(
   tx: Prisma.TransactionClient,
   leaseId: string,
-  payment: { id: string; receiptNumber: string | null },
+  payment: { id: string },
   gapPaise: number,
-): Promise<AppError> {
+): Promise<{ named: string[]; namesRefund: boolean; sweptPaise: number }> {
   // Only an overpayment's credit can be missing: reversing a CREDIT payment gives some back.
   const source = await tx.creditTransaction.findUniqueOrThrow({
     where: { paymentId_type: { paymentId: payment.id, type: 'OVERPAYMENT' } },
     select: { id: true },
   });
-  // A sweep takes everything there is, so nothing used after the first one since this payment
-  // can have been its credit.
   const sweep = await tx.creditTransaction.findFirst({
     where: { leaseId, type: 'SETTLEMENT_TRANSFER', id: { gt: source.id } },
     select: { id: true },
@@ -136,33 +140,94 @@ async function creditSpent(
       refund: true,
     })),
   ].sort((a, b) => (a.id < b.id ? 1 : -1));
-  const onInvoices: string[] = [];
+  const named: string[] = [];
   let namesRefund = false;
   let missingPaise = gapPaise;
   for (const use of spent) {
     if (missingPaise <= 0) {
       break;
     }
-    onInvoices.push(use.label);
+    named.push(use.label);
     namesRefund ||= use.refund;
     missingPaise -= use.amountPaise;
   }
+  return { named, namesRefund, sweptPaise: Math.max(0, missingPaise) };
+}
 
+// The credit was used, and this reversal can't take back what was used for it. (What was
+// swept into a deposit still being settled it takes back itself, so that part only appears
+// here beside something to reverse first.)
+function creditSpent(
+  payment: { receiptNumber: string | null },
+  gapPaise: number,
+  { named, namesRefund, sweptPaise }: Awaited<ReturnType<typeof traceSpentCredit>>,
+  depositStatus: DepositStatus | null,
+): AppError {
   const gap = `${formatRupees(gapPaise)} of the credit from ${nameOf(payment)}`;
-  // What no invoice accounts for went into the deposit, perhaps in one sweep with other credit.
-  const settled =
-    "was moved into the deposit because the lease ended, so this payment can't be reversed. Correct it in the deposit settlement.";
-  const refundNote = namesRefund
-    ? ' Reverse a refund only if it was entered wrongly or bounced. If the money really went out, keep this payment and raise a charge for what the tenants owe back.'
-    : '';
-  let message = `${gap} has been used. First reverse: ${onInvoices.join(', ')}.${refundNote}`;
-  if (missingPaise > 0) {
-    message =
-      onInvoices.length === 0
-        ? `${gap} ${settled}`
-        : `${gap} has been used: ${onInvoices.join(', ')}, and ${formatRupees(missingPaise)} ${settled}`;
+  const swept = formatRupees(sweptPaise);
+  const settling = depositStatus === 'IN_SETTLEMENT';
+  const final =
+    "was moved into the deposit, which is SETTLED, so this payment can't be reversed: the settlement is final.";
+  const note = namesRefund ? REFUND_NOTE : '';
+  let message: string;
+  if (sweptPaise === 0) {
+    message = `${gap} has been used. First reverse: ${named.join(', ')}.${note}`;
+  } else if (named.length === 0) {
+    message = `${gap} ${final}`;
+  } else if (settling) {
+    message = `${gap} has been used: ${named.join(', ')}, and ${swept} was moved into the deposit. First reverse: ${named.join(', ')}. This reversal then takes the ${swept} back from the deposit.${note}`;
+  } else {
+    message = `${gap} has been used: ${named.join(', ')}, and ${swept} ${final}`;
   }
   return new AppError(409, message, 'CREDIT_SPENT');
+}
+
+// This reversal takes money out of a deposit being settled (a wrong deposit payment, or swept
+// credit going back), and the deposit no longer holds it: it paid invoices or was refunded.
+// Names what to undo first, newest first, until the gap is covered (piece 27d).
+async function depositSpent(
+  tx: Prisma.TransactionClient,
+  depositId: string,
+  payment: { receiptNumber: string | null },
+  gapPaise: number,
+): Promise<AppError> {
+  const rows = await tx.depositTransaction.findMany({
+    where: {
+      depositId,
+      OR: [
+        { type: 'DEDUCTION', payment: { status: 'SUCCEEDED' } },
+        { type: 'REFUND', reversedBy: { is: null } },
+      ],
+    },
+    select: {
+      type: true,
+      amountPaise: true,
+      number: true,
+      payment: { select: { invoice: { select: { number: true } } } },
+    },
+    orderBy: { id: 'desc' },
+  });
+  const named: string[] = [];
+  let namesRefund = false;
+  let missingPaise = gapPaise;
+  for (const row of rows) {
+    if (missingPaise <= 0) {
+      break;
+    }
+    const amount = formatRupees(-row.amountPaise); // stored negative
+    named.push(
+      row.type === 'REFUND'
+        ? `refund ${row.number!} (${amount})`
+        : `${amount} deducted for ${row.payment!.invoice.number}`,
+    );
+    namesRefund ||= row.type === 'REFUND';
+    missingPaise += row.amountPaise;
+  }
+  return new AppError(
+    409,
+    `${formatRupees(gapPaise)} of what ${nameOf(payment)} put into the deposit has left it. First reverse: ${named.join(', ')}.${namesRefund ? REFUND_NOTE : ''}`,
+    'DEPOSIT_SPENT',
+  );
 }
 
 async function reverseInTransaction(
@@ -205,9 +270,29 @@ async function reverseInTransaction(
   const { invoice } = payment;
   const creditRow = creditReversalFor(payment);
   const changePaise = creditRow?.amountPaise ?? 0;
-  const balancePaise = invoice.lease.creditBalancePaise + changePaise;
-  if (balancePaise < 0) {
-    throw await creditSpent(tx, leaseId, payment, -balancePaise);
+  const settling = leaseDeposit?.status === 'IN_SETTLEMENT';
+  // Swept credit this reversal takes back from a deposit being settled (piece 27d).
+  let returnPaise = 0;
+  if (invoice.lease.creditBalancePaise + changePaise < 0) {
+    const gapPaise = -(invoice.lease.creditBalancePaise + changePaise);
+    const trace = await traceSpentCredit(tx, leaseId, payment, gapPaise);
+    if (trace.named.length > 0 || !settling) {
+      throw creditSpent(payment, gapPaise, trace, leaseDeposit?.status ?? null);
+    }
+    returnPaise = trace.sweptPaise;
+  }
+  const balancePaise = invoice.lease.creditBalancePaise + returnPaise + changePaise;
+
+  // What leaves a deposit being settled: a wrong deposit payment, and swept credit going back.
+  // It must still be there; if it paid invoices or was refunded, those are undone first.
+  const fromDepositPaise = (invoice.type === 'DEPOSIT' ? payment.appliedPaise : 0) + returnPaise;
+  if (settling && fromDepositPaise > leaseDeposit.balancePaise) {
+    throw await depositSpent(
+      tx,
+      leaseDeposit.id,
+      payment,
+      fromDepositPaise - leaseDeposit.balancePaise,
+    );
   }
 
   const settings = await readBillingSettings(tx);
@@ -244,6 +329,19 @@ async function reverseInTransaction(
       amountPaise: payment.amountPaise,
       reason,
       occurredOn: today,
+    });
+  }
+
+  // Before the credit row below takes it off the lease: the deposit gives it back first.
+  let creditReturn: SweepReturn | null = null;
+  if (returnPaise > 0 && leaseDeposit !== null) {
+    creditReturn = await returnSweep(tx, {
+      leaseId,
+      depositId: leaseDeposit.id,
+      paymentId,
+      amountPaise: returnPaise,
+      reason,
+      today,
     });
   }
 
@@ -294,6 +392,7 @@ async function reverseInTransaction(
       // the credit REVERSAL or APPLIED_REVERSAL, the APPLIED rows and both rows of a sweep.
       deposit,
       deduction,
+      creditReturn, // CREDIT_RETURN and SETTLEMENT_RETURN, when swept credit went back
       creditChangePaise: changePaise,
       creditApplied: credit.applied,
       creditSweep: sweep,

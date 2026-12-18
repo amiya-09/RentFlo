@@ -65,19 +65,32 @@ export async function unpayInvoice(
   invoice: InvoiceToPay,
   payment: { id: string; appliedPaise: number; occurredOn: Date; reason: string },
 ): Promise<DepositReversal | null> {
-  // The deposit first, because it may refuse: ending the lease can have CLOSED this invoice,
-  // and taking money off a CLOSED one would fail as a database error (Invoice_closed).
+  // The deposit first, because it may refuse: a SETTLED deposit is final.
   const deposit =
     invoice.type === 'DEPOSIT' ? await uncollectDeposit(tx, invoice.leaseId, payment) : null;
+  const paidPaise = invoice.paidPaise - payment.appliedPaise;
+  if (deposit?.status === 'IN_SETTLEMENT') {
+    // The lease has ended, so nobody collects this invoice any more (piece 27d): it is CLOSED,
+    // as `end` leaves an unpaid one, not owed again. Already CLOSED: it keeps its day.
+    const { closedAt } = await tx.invoice.findUniqueOrThrow({
+      where: { id: invoice.id },
+      select: { closedAt: true },
+    });
+    await tx.invoice.update({
+      where: { id: invoice.id },
+      data: {
+        paidPaise: { decrement: payment.appliedPaise },
+        status: 'CLOSED',
+        closedAt: closedAt ?? new Date(),
+      },
+    });
+    return deposit;
+  }
   await tx.invoice.update({
     where: { id: invoice.id },
     data: {
       paidPaise: { decrement: payment.appliedPaise },
-      status: computeInvoiceStatus(
-        invoice.totalPaise,
-        invoice.paidPaise - payment.appliedPaise,
-        null,
-      ),
+      status: computeInvoiceStatus(invoice.totalPaise, paidPaise, null),
     },
   });
   return deposit;
@@ -140,14 +153,35 @@ async function collectDeposit(
 
 // HELD goes back to PENDING when the balance drops below what the lease requires. Dated the
 // day it's undone, like every correction: the COLLECTION row keeps the day the money came.
+// While the deposit is being settled (piece 27d) it stays IN_SETTLEMENT: a wrong deposit
+// payment found at move-out is taken out of the balance being settled. The caller has
+// checked that the deposit still holds it (DEPOSIT_SPENT). Once SETTLED it's final.
 async function uncollectDeposit(
   tx: Prisma.TransactionClient,
   leaseId: string,
   payment: { id: string; appliedPaise: number; occurredOn: Date; reason: string },
 ): Promise<DepositReversal> {
-  const deposit = await readOpenDeposit(tx, leaseId, "money collected for it can't be reversed");
+  const deposit = await tx.deposit.findUniqueOrThrow({
+    where: { leaseId },
+    select: {
+      id: true,
+      status: true,
+      balancePaise: true,
+      lease: { select: { depositPaise: true } },
+    },
+  });
+  if (deposit.status === 'SETTLED') {
+    throw new AppError(
+      409,
+      "This lease's deposit is SETTLED, so money collected for it can't be reversed: the settlement is final.",
+      'INVALID_STATUS',
+    );
+  }
   const balancePaise = deposit.balancePaise - payment.appliedPaise;
-  const status = depositStatusFor(balancePaise, deposit.lease.depositPaise);
+  const status =
+    deposit.status === 'IN_SETTLEMENT'
+      ? 'IN_SETTLEMENT'
+      : depositStatusFor(balancePaise, deposit.lease.depositPaise);
   await tx.depositTransaction.create({
     data: {
       depositId: deposit.id,

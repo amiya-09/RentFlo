@@ -25,10 +25,11 @@ export const paymentSelect = {
   reversalReason: true,
   createdAt: true,
   paidBy: { select: { id: true, user: { select: { name: true } } } },
-  // A deduction's deposit, to know whether it can still be undone. Not shown.
+  // The deposit a deduction or a collection touched, to know whether it can still be undone.
+  // Not shown.
   depositTransactions: {
-    where: { type: 'DEDUCTION' },
-    select: { deposit: { select: { status: true } } },
+    where: { type: { in: ['DEDUCTION', 'COLLECTION'] } },
+    select: { type: true, deposit: { select: { status: true } } },
   },
 } satisfies Prisma.PaymentSelect;
 
@@ -77,14 +78,17 @@ export interface PaymentListItem extends PaymentView {
   building: { id: string; name: string };
 }
 
+// A deduction only while its deposit is being settled; a deposit collection until the deposit
+// is SETTLED, which is final (piece 27d).
 function reversible(row: PaymentRow): boolean {
   if (row.status !== 'SUCCEEDED' || !isReversibleMethod(row.method)) {
     return false;
   }
-  return (
-    row.method !== 'DEPOSIT_ADJUSTMENT' ||
-    row.depositTransactions[0]?.deposit.status === 'IN_SETTLEMENT'
-  );
+  const touched = row.depositTransactions[0];
+  if (row.method === 'DEPOSIT_ADJUSTMENT') {
+    return touched?.deposit.status === 'IN_SETTLEMENT';
+  }
+  return touched?.type !== 'COLLECTION' || touched.deposit.status !== 'SETTLED';
 }
 
 export function toPaymentView(row: PaymentRow): PaymentView {

@@ -281,11 +281,20 @@ describe('credit after the end that isn`t swept', () => {
   });
 });
 
-describe('CREDIT_SPENT on an ended lease', () => {
-  const SETTLED =
-    "was moved into the deposit because the lease ended, so this payment can't be reversed. Correct it in the deposit settlement.";
+// Piece 27d: while the deposit is being settled, reversing a payment takes its swept credit
+// back out of the deposit. Only credit that paid an invoice must be undone first.
+describe('reversing a payment whose credit was swept into the deposit', () => {
+  // This payment's rows on both ledgers, oldest first.
+  async function rowsOf(paymentId: string) {
+    const where = { where: { paymentId }, orderBy: { id: 'asc' } } as const;
+    const pick = (row: { type: string; amountPaise: number }) => [row.type, row.amountPaise];
+    return {
+      deposit: (await prisma.depositTransaction.findMany(where)).map(pick),
+      credit: (await prisma.creditTransaction.findMany(where)).map(pick),
+    };
+  }
 
-  it('names the sweep, and only this payment`s part of it', async () => {
+  it('takes back only this payment`s part of the sweep; the invoice is owed again', async () => {
     // December billed in full and unpaid; leaving on the 17th credits ₹14,000.
     const s = await setup({
       depositPaid: DEPOSIT,
@@ -299,16 +308,40 @@ describe('CREDIT_SPENT on an ended lease', () => {
     expect(ended.moveOut.sweptPaise).toBe(1_800_000);
 
     const res = await s.reverse(payment.id);
-    expect(res.status).toBe(409);
-    expect(res.body.error).toEqual({
-      code: 'CREDIT_SPENT',
-      message: `₹4,000 of the credit from RCPT-2026-000001 ${SETTLED}`,
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    // The ₹14,000 for unused days stays: it came from the credit note, not this payment.
+    expect(await depositOf(s.leaseId)).toEqual(['IN_SETTLEMENT', DEPOSIT + 1_400_000]);
+    expect(await rowsOf(payment.id)).toEqual({
+      deposit: [['CREDIT_RETURN', -400_000]],
+      credit: [
+        ['OVERPAYMENT', 400_000],
+        ['SETTLEMENT_RETURN', 400_000],
+        ['REVERSAL', -400_000],
+      ],
     });
-    expect(await depositOf(s.leaseId)).toEqual(['IN_SETTLEMENT', DEPOSIT + 1_800_000]);
+    expect(await creditOn(s.leaseId)).toBe(0);
+    const december = await prisma.invoice.findUniqueOrThrow({ where: { id: s.december } });
+    expect(december.status).toBe('PARTIALLY_PAID');
+
+    // SPEC rule 8: the entry names both rows of the return.
+    const audit = await prisma.auditLog.findFirstOrThrow({
+      where: { action: 'PAYMENT_REVERSED' },
+    });
+    const [returned, settled] = await Promise.all([
+      prisma.depositTransaction.findFirstOrThrow({ where: { type: 'CREDIT_RETURN' } }),
+      prisma.creditTransaction.findFirstOrThrow({ where: { type: 'SETTLEMENT_RETURN' } }),
+    ]);
+    expect(audit.after).toMatchObject({
+      creditReturn: {
+        amountPaise: 400_000,
+        depositTransactionId: returned.id,
+        creditTransactionId: settled.id,
+      },
+    });
     await expectLedgerConsistent(s.leaseId);
   });
 
-  it('names both when part of the credit paid an invoice first', async () => {
+  it('names what used part of it first; once that is undone, takes the rest back', async () => {
     // The sweep holds ₹14,000 for unused days as well, which mustn't hide the ₹5,000.
     const s = await setup({
       depositPaid: DEPOSIT,
@@ -316,13 +349,36 @@ describe('CREDIT_SPENT on an ended lease', () => {
       decemberTo: '2026-12-31',
       decemberPaise: 3_100_000,
     });
-    await s.charge(500_000); // INV-2026-000001
+    const charge = await s.charge(500_000); // INV-2026-000001
     const { payment } = await s.pay(s.december, 4_000_000); // ₹9,000 too much: ₹5,000 used here
     expect((await s.end()).moveOut.sweptPaise).toBe(1_800_000);
-    const res = await s.reverse(payment.id);
-    expect(res.body.error.message).toBe(
-      `₹9,000 of the credit from RCPT-2026-000001 has been used: ₹5,000 credit on INV-2026-000001, and ₹4,000 ${SETTLED}`,
-    );
+    const refused = await s.reverse(payment.id);
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toEqual({
+      code: 'CREDIT_SPENT',
+      message:
+        '₹9,000 of the credit from RCPT-2026-000001 has been used: ₹5,000 credit on INV-2026-000001, and ₹4,000 was moved into the deposit. First reverse: ₹5,000 credit on INV-2026-000001. This reversal then takes the ₹4,000 back from the deposit.',
+    });
+    expect(await rowsOf(payment.id)).toEqual({ deposit: [], credit: [['OVERPAYMENT', 900_000]] });
+
+    // Its ₹5,000 waits on the lease (a CREDIT reversal doesn't re-apply it), so only the
+    // swept ₹4,000 comes out of the deposit.
+    const used = await prisma.payment.findFirstOrThrow({
+      where: { invoiceId: charge.invoice.id, method: 'CREDIT' },
+    });
+    expect((await s.reverse(used.id)).status).toBe(200);
+    expect((await s.reverse(payment.id)).status).toBe(200);
+    expect(await rowsOf(payment.id)).toEqual({
+      deposit: [['CREDIT_RETURN', -400_000]],
+      credit: [
+        ['OVERPAYMENT', 900_000],
+        ['SETTLEMENT_RETURN', 400_000],
+        ['REVERSAL', -900_000],
+      ],
+    });
+    expect(await depositOf(s.leaseId)).toEqual(['IN_SETTLEMENT', DEPOSIT + 1_400_000]);
+    expect(await creditOn(s.leaseId)).toBe(0);
+    await expectLedgerConsistent(s.leaseId);
   });
 
   it('doesn`t blame credit used after the sweep, which can`t be this payment`s', async () => {
@@ -333,7 +389,10 @@ describe('CREDIT_SPENT on an ended lease', () => {
     const { credit } = await s.creditNote(s.november, 500_000); // pays the charge...
     expect(credit.sweptPaise).toBe(200_000); // ...and makes a second sweep
     const res = await s.reverse(payment.id);
-    expect(res.body.error.message).toBe(`₹4,000 of the credit from RCPT-2026-000001 ${SETTLED}`);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(await rowsOf(payment.id)).toMatchObject({ deposit: [['CREDIT_RETURN', -400_000]] });
+    expect(await depositOf(s.leaseId)).toEqual(['IN_SETTLEMENT', DEPOSIT + 200_000]);
+    await expectLedgerConsistent(s.leaseId);
   });
 
   it('doesn`t blame a sweep from before this payment', async () => {

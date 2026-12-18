@@ -583,16 +583,22 @@ describe('a lease whose deposit is being settled', () => {
     expect(await stateOf(deposit)).toEqual(['CLOSED', 2_000_000]);
   });
 
-  it('refuses to take back money collected for the deposit', async () => {
+  it('takes back a wrong deposit payment; the closed deposit invoice stays closed', async () => {
     const { owner, deposit } = await ended();
+    const { closedAt } = await prisma.invoice.findUniqueOrThrow({ where: { id: deposit } });
     const payment = await prisma.payment.findFirstOrThrow({ where: { invoiceId: deposit } });
+    vi.setSystemTime(new Date(new Date(NOW).getTime() + 5 * 60 * 1000)); // later, within the token
     const res = await api(owner).post(`/payments/${payment.id}/reverse`, { reason: 'Typo' });
-    expect(res.status).toBe(409);
-    expect(res.body.error.code).toBe('INVALID_STATUS');
-    expect(res.body.error.message).toBe(
-      "This lease's deposit is IN_SETTLEMENT, so money collected for it can't be reversed.",
-    );
-    expect(await prisma.deposit.count({ where: { balancePaise: 2_000_000 } })).toBe(1);
+    expect(res.status).toBe(200);
+    // Not owed again: nobody collects a deposit once the lease has ended.
+    expect(await stateOf(deposit)).toEqual(['CLOSED', 0]);
+    expect(await prisma.invoice.findUniqueOrThrow({ where: { id: deposit } })).toMatchObject({
+      closedAt,
+    });
+    expect(await prisma.deposit.findFirstOrThrow()).toMatchObject({
+      status: 'IN_SETTLEMENT',
+      balancePaise: 0,
+    });
   });
 
   it('an unpaid deposit invoice left open is skipped by credit, not a refusal', async () => {
