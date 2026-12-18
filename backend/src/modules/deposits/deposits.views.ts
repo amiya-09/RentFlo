@@ -52,9 +52,20 @@ export const depositListSelect = {
   },
 } satisfies Prisma.DepositSelect;
 
+// The other end of a transfer (piece 28): the lease this one renews, and the renewal that took
+// over from it (at most one isn't CANCELLED, a partial unique index).
+const chainLinkSelect = { id: true, startDate: true } satisfies Prisma.LeaseSelect;
+
 export const depositDetailSelect = {
   ...depositListSelect,
-  lease: { select: { ...placeSelect, tenants: leaseListInclude.tenants } },
+  lease: {
+    select: {
+      ...placeSelect,
+      tenants: leaseListInclude.tenants,
+      previousLease: { select: chainLinkSelect },
+      renewals: { where: { status: { not: 'CANCELLED' } }, select: chainLinkSelect },
+    },
+  },
   invoice: { select: { id: true, number: true, status: true } },
   transactions: {
     // Ids are UUIDv7 made under the Lease lock, so id order is the order they were written.
@@ -110,6 +121,12 @@ export type DepositAction = 'DEDUCT' | 'REFUND' | 'SETTLE';
 // POST /deposits/:id/refunds/:refundId/reverse.
 export type DepositEntryAction = 'REVERSE';
 
+// A lease of the renewal chain, for a link: "from the lease of 1 Nov 2025".
+export interface ChainLeaseLink {
+  id: string;
+  startDate: string; // YYYY-MM-DD
+}
+
 export interface DepositEntryView {
   id: string;
   type: DepositTransactionType;
@@ -133,6 +150,10 @@ export interface DepositEntryView {
   payee: { id: string; name: string } | null;
   reversesId: string | null; // a REFUND_REVERSAL: the refund it undoes
   reversedById: string | null; // a REFUND: the row that undid it, if any
+  // Transfers (piece 28): a TRANSFER_IN came from the lease this one renews, a TRANSFER_OUT
+  // went to its renewal. Null on every other row.
+  fromLease: ChainLeaseLink | null;
+  toLease: ChainLeaseLink | null;
   allowedActions: DepositEntryAction[];
 }
 
@@ -141,6 +162,9 @@ export interface SettlementRow {
   number: string;
   type: InvoiceType;
   description: string | null; // its first line, e.g. "Repainting the bedroom"
+  // Its lease: this deposit's own (current), or one it renews (piece 28c), whose debts the
+  // final settlement covers too. Waiting credit only pays the current lease's.
+  lease: ChainLeaseLink & { current: boolean };
   dueDate: string; // YYYY-MM-DD
   duePaise: number;
   fromCreditPaise: number; // waiting credit will pay this much first
@@ -188,8 +212,14 @@ export function toDepositListItem(row: DepositListRow | DepositDetailRow): Depos
   };
 }
 
+function toLink(lease: { id: string; startDate: Date } | null | undefined): ChainLeaseLink | null {
+  return lease == null ? null : { id: lease.id, startDate: toDateOnly(lease.startDate) };
+}
+
 function toEntries(row: DepositDetailRow): DepositEntryView[] {
   const settling = row.status === 'IN_SETTLEMENT';
+  const previous = toLink(row.lease.previousLease);
+  const renewal = toLink(row.lease.renewals[0]);
   let balance = 0;
   return row.transactions.map((entry): DepositEntryView => {
     balance += entry.amountPaise;
@@ -222,12 +252,14 @@ function toEntries(row: DepositDetailRow): DepositEntryView[] {
       payee: entry.payee === null ? null : { id: entry.payee.id, name: entry.payee.user.name },
       reversesId: entry.reversesId,
       reversedById: entry.reversedBy?.id ?? null,
+      fromLease: entry.type === 'TRANSFER_IN' ? previous : null,
+      toLease: entry.type === 'TRANSFER_OUT' ? renewal : null,
       allowedActions: undoable ? ['REVERSE'] : [],
     };
   });
 }
 
-// `unpaid` is readUnpaid's result for this deposit's lease, read in the same snapshot.
+// `unpaid` is readUnpaid's result for this deposit's chain, read in the same snapshot.
 export function toDepositDetail(row: DepositDetailRow, unpaid: UnpaidRow[]): DepositDetail {
   const item = toDepositListItem(row);
   const totals = depositTotals(row.transactions);
@@ -247,6 +279,11 @@ export function toDepositDetail(row: DepositDetailRow, unpaid: UnpaidRow[]): Dep
           number: invoice.number,
           type: invoice.type,
           description: invoice.description,
+          lease: {
+            id: invoice.lease.id,
+            startDate: toDateOnly(invoice.lease.startDate),
+            current: invoice.lease.current,
+          },
           dueDate: toDateOnly(invoice.dueDate),
           duePaise: invoice.duePaise,
           fromCreditPaise: proposal.fromCreditPaise,

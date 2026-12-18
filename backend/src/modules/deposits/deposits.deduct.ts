@@ -14,7 +14,7 @@ import { formatRupees } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
 import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
 import { applyLeaseCredit } from '../credit/credit.apply.js';
-import { lockLeaseForUpdate } from '../leases/leases.locks.js';
+import { lockLeaseChain, readLeaseChain } from '../leases/leases.chain.js';
 import { readPayable } from '../payments/payments.reads.js';
 import { getPaymentItem } from '../payments/payments.service.js';
 import { payInvoice } from '../payments/payments.settle.js';
@@ -27,16 +27,17 @@ import { assertInSettlement } from './deposits.status.js';
 import type { DepositDetail } from './deposits.views.js';
 
 // POST /deposits/:id/deductions (piece 27b; ARCHITECTURE §2.7, §3.4): while the deposit is
-// being settled, it pays (part of) one unpaid invoice of the lease: rent, or damages the Owner
-// raised as a CHARGE. The settlement screen proposes the amounts, oldest invoice first; the
+// being settled, it pays (part of) one unpaid invoice of the lease, or of a lease it renews
+// (piece 28c: the deposit moved here from there): rent, or damages the Owner raised as a
+// CHARGE. The settlement screen proposes the amounts, oldest invoice first; the
 // Owner picks, because a tenant may dispute a charge.
 //
 // It's a payment like any other, so the invoice and its page stay right without knowing about
 // deposits: a DEPOSIT_ADJUSTMENT payment (no receipt, no payer: no money arrived) plus a
 // DEDUCTION row in the deposit's ledger. Undoing one is POST /payments/:id/reverse.
 //
-// Locks: the Lease FOR UPDATE, then money rows. No Tenant (nothing here points at one) and no
-// Counter (no receipt).
+// Locks: the chain's Leases FOR UPDATE, oldest first (§1 "Two or more leases"), then money
+// rows. No Tenant (nothing here points at one) and no Counter (no receipt).
 
 export interface DeductResult {
   deposit: DepositDetail;
@@ -59,7 +60,7 @@ function requestIdUsed(): AppError {
 // and deductions alike, so an offline payment's id counts as "something else" too.
 async function findReplay(
   tx: Prisma.TransactionClient,
-  leaseId: string,
+  chain: readonly string[],
   body: DeductBody,
 ): Promise<{ id: string } | null> {
   const stored = await tx.payment.findUnique({
@@ -77,7 +78,7 @@ async function findReplay(
   }
   const same =
     stored.method === 'DEPOSIT_ADJUSTMENT' &&
-    stored.invoice.leaseId === leaseId &&
+    chain.includes(stored.invoice.leaseId) &&
     stored.invoiceId === body.invoiceId &&
     stored.amountPaise === body.amountPaise;
   if (!same) {
@@ -86,8 +87,13 @@ async function findReplay(
   return { id: stored.id };
 }
 
-// The invoice must be one of this lease's rent or charges. Checked before anything is written.
-async function readTarget(tx: Prisma.TransactionClient, leaseId: string, invoiceId: string) {
+// The invoice must be rent or a charge of a lease in the chain. Checked before anything is
+// written.
+async function readTarget(
+  tx: Prisma.TransactionClient,
+  chain: readonly string[],
+  invoiceId: string,
+) {
   const invoice = await tx.invoice.findUnique({
     where: { id: invoiceId },
     select: { leaseId: true, number: true, type: true },
@@ -95,7 +101,7 @@ async function readTarget(tx: Prisma.TransactionClient, leaseId: string, invoice
   if (invoice === null) {
     throw atField(notFound('Invoice'), ['invoiceId']);
   }
-  if (invoice.leaseId !== leaseId) {
+  if (!chain.includes(invoice.leaseId)) {
     throw validationFailed([
       { path: ['invoiceId'], message: `${invoice.number} is an invoice of another lease.` },
     ]);
@@ -119,7 +125,8 @@ async function deductInTransaction(
   claims: AccessTokenClaims,
   ip: string,
 ): Promise<{ paymentId: string; created: boolean }> {
-  // Unlocked: only to learn which lease to lock. A deposit never moves to another lease.
+  // Unlocked: only to learn which leases to lock. A deposit never moves to another lease, and a
+  // lease's chain never changes.
   const target = await tx.deposit.findUnique({
     where: { id: depositId },
     select: { leaseId: true },
@@ -128,18 +135,19 @@ async function deductInTransaction(
     throw notFound('Deposit');
   }
   const { leaseId } = target;
-  await lockLeaseForUpdate(tx, leaseId);
+  const chain = (await readLeaseChain(tx, leaseId)).map((lease) => lease.id);
+  await lockLeaseChain(tx, chain);
 
   // Before every other check: a retry must get its deduction back even if it would be refused
   // by now (the deposit settled meanwhile, say).
-  const replay = await findReplay(tx, leaseId, body);
+  const replay = await findReplay(tx, chain, body);
   if (replay) {
     return { paymentId: replay.id, created: false };
   }
 
   const deposit = await readSettlement(tx, depositId);
   assertInSettlement(deposit.status, 'nothing more can be deducted from it');
-  await readTarget(tx, leaseId, body.invoiceId);
+  await readTarget(tx, chain, body.invoiceId);
   const settings = await readBillingSettings(tx);
   const now = new Date();
   const today = todayIn(settings.timezone, now); // after the lock (§1 "Today")

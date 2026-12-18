@@ -1,7 +1,9 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import type { DepositStatus, InvoiceType } from '../../../generated/prisma/enums.js';
 import { AppError } from '../../lib/AppError.js';
+import { toDateOnly } from '../../lib/dates.js';
 import { computeInvoiceStatus } from '../invoices/invoices.rules.js';
+import { renewalStartOf } from '../leases/leases.chain.js';
 import { depositStatusFor, OPEN_DEPOSIT_STATUSES } from './payments.rules.js';
 
 // payInvoice is what every successful payment does to its invoice, whoever made it: the
@@ -151,6 +153,27 @@ async function collectDeposit(
   return { depositId: deposit.id, collectedPaise: payment.appliedPaise, balancePaise, status };
 }
 
+// A SETTLED deposit is final. If it was settled by moving to the renewal (piece 28c), the money
+// is in the renewal's deposit now, and that's where a payment that never arrived is owed.
+async function settledRefusal(
+  tx: Prisma.TransactionClient,
+  leaseId: string,
+  depositId: string,
+): Promise<AppError> {
+  const moved = await tx.depositTransaction.findFirst({
+    where: { depositId, type: 'TRANSFER_OUT' },
+    select: { id: true },
+  });
+  const renewalStart = moved === null ? null : await renewalStartOf(tx, leaseId);
+  return new AppError(
+    409,
+    renewalStart === null
+      ? "This lease's deposit is SETTLED, so money collected for it can't be reversed: the settlement is final."
+      : `This lease's deposit moved to its renewal (from ${toDateOnly(renewalStart)}), so money collected for it can't be reversed here. If it never arrived, raise a charge on the renewal for it.`,
+    'INVALID_STATUS',
+  );
+}
+
 // HELD goes back to PENDING when the balance drops below what the lease requires. Dated the
 // day it's undone, like every correction: the COLLECTION row keeps the day the money came.
 // While the deposit is being settled (piece 27d) it stays IN_SETTLEMENT: a wrong deposit
@@ -171,11 +194,7 @@ async function uncollectDeposit(
     },
   });
   if (deposit.status === 'SETTLED') {
-    throw new AppError(
-      409,
-      "This lease's deposit is SETTLED, so money collected for it can't be reversed: the settlement is final.",
-      'INVALID_STATUS',
-    );
+    throw await settledRefusal(tx, leaseId, deposit.id);
   }
   const balancePaise = deposit.balancePaise - payment.appliedPaise;
   const status =

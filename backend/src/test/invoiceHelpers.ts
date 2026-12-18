@@ -163,8 +163,8 @@ export async function expectLedgerConsistent(
     }
   }
   // The deposit's balance is its ledger, which holds exactly what DEPOSIT invoices were paid,
-  // plus the credit swept in at move-out (less any returned), less what it paid on the lease's invoices (each
-  // DEDUCTION matching its DEPOSIT_ADJUSTMENT payment; undone ones cancel out). While it's
+  // plus the credit swept in at move-out (less any returned), less what it paid on the chain's
+  // invoices (each DEDUCTION matching its DEPOSIT_ADJUSTMENT payment; undone ones cancel out). While it's
   // collected it's HELD only when all of it is in; once the lease has ended it's being
   // settled, or SETTLED with nothing left.
   if (lease.deposit !== null) {
@@ -188,11 +188,22 @@ export async function expectLedgerConsistent(
     expect(returns(transactions), 'swept credit returned in pairs').toEqual(
       returns(lease.creditTransactions),
     );
-    const adjustments = lease.invoices
-      .flatMap((invoice) => invoice.payments)
-      .filter((payment) => payment.method === 'DEPOSIT_ADJUSTMENT');
+    // Each deduction is a DEPOSIT_ADJUSTMENT payment with its DEDUCTION row (and, if undone,
+    // its DEDUCTION_REVERSAL) in one deposit. Usually this lease's, but a renewal's deposit pays
+    // the invoices of the leases it renews too (piece 28c). So: this lease's invoices'
+    // deductions wherever they came from, and this deposit's wherever they went.
+    const adjustments = await prisma.payment.findMany({
+      where: {
+        method: 'DEPOSIT_ADJUSTMENT',
+        OR: [
+          { invoice: { leaseId } },
+          { depositTransactions: { some: { depositId: lease.deposit.id } } },
+        ],
+      },
+      include: { depositTransactions: { orderBy: { id: 'asc' } } },
+    });
     for (const payment of adjustments) {
-      const rows = transactions.filter((row) => row.paymentId === payment.id);
+      const rows = payment.depositTransactions;
       expect(
         rows.map((row) => [row.type, row.amountPaise]),
         'a deduction and its undoing',
@@ -204,9 +215,14 @@ export async function expectLedgerConsistent(
             ]
           : [['DEDUCTION', -payment.amountPaise]],
       );
+      expect(new Set(rows.map((row) => row.depositId)).size, 'one deposit per deduction').toBe(1);
     }
     const deducted = adjustments
-      .filter((payment) => payment.status === 'SUCCEEDED')
+      .filter(
+        (payment) =>
+          payment.status === 'SUCCEEDED' &&
+          payment.depositTransactions[0]?.depositId === lease.deposit?.id,
+      )
       .reduce((sum, payment) => sum + payment.amountPaise, 0);
     expectRefundsUndoneWhole(transactions);
     const refunded = -transactions

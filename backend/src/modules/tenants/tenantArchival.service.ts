@@ -6,6 +6,8 @@ import {
   notArchivedError,
 } from '../../lib/archivalErrors.js';
 import { recordAudit, recordAudits, type AuditEntry } from '../../lib/audit.js';
+import { readBillingSettings } from '../../lib/billingSettings.js';
+import { toDateOnly, todayIn } from '../../lib/dates.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { ARCHIVE_BLOCKING_LEASE_STATUSES } from '../../lib/occupancy.js';
 import { formatRupees } from '../../lib/money.js';
@@ -28,7 +30,7 @@ const BLOCKING_LIST_MAX = 10;
 // a lease as primary or co-tenant counts the same. Invoices belong to the lease, and every
 // member is liable for all of it (SPEC rule 9), so any unpaid invoice on any lease they're
 // on blocks them, ENDED leases included.
-async function readBlockers(tx: Prisma.TransactionClient, tenantId: string) {
+async function readBlockers(tx: Prisma.TransactionClient, tenantId: string, today: Date) {
   const onTheLease: Prisma.LeaseWhereInput = { tenants: { some: { tenantId } } };
   const leases = await tx.lease.findMany({
     where: { ...onTheLease, status: { in: [...ARCHIVE_BLOCKING_LEASE_STATUSES] } },
@@ -65,7 +67,16 @@ async function readBlockers(tx: Prisma.TransactionClient, tenantId: string) {
     select: { creditBalancePaise: true, flat: { select: { number: true } } },
     orderBy: { id: 'asc' },
   });
-  return { leases, invoices, deposits, credits };
+  // Still living there (piece 28c): a renewed lease ends when its renewal is activated, up to
+  // a month before its last day. A roommate leaving at the renewal is on it until that day.
+  // `end` only takes a last day up to today, so for any other ENDED lease this finds nothing.
+  // The last day itself doesn't block, as `end` can record that day as today.
+  const living = await tx.lease.findMany({
+    where: { ...onTheLease, status: 'ENDED', moveOutDate: { gt: today } },
+    select: { moveOutDate: true, flat: { select: { number: true } } },
+    orderBy: { id: 'asc' },
+  });
+  return { leases, invoices, deposits, credits, living };
 }
 
 // ReturnType<F> is the type a function returns; Awaited<P> unwraps a Promise. Together
@@ -81,9 +92,17 @@ function listed(items: string[]): string {
 }
 
 // One message naming every reason, or null when nothing blocks.
-function blockedMessage({ leases, invoices, deposits, credits }: Blockers): string | null {
+function blockedMessage({ leases, invoices, deposits, credits, living }: Blockers): string | null {
   const reasons: string[] = [];
   const fixes: string[] = [];
+  if (living.length > 0) {
+    // Set on every ENDED lease (CHECK Lease_move_out); the query filtered on it.
+    const names = living.map(
+      (lease) => `flat ${lease.flat.number} (until ${toDateOnly(lease.moveOutDate!)})`,
+    );
+    reasons.push(`a last day still to come: ${listed(names)}`);
+    fixes.push('wait until their last day has passed');
+  }
   if (leases.length > 0) {
     const names = leases.map(
       (lease) =>
@@ -141,7 +160,9 @@ export async function archiveTenant(
     // Then their leases (Tenant → Lease), so no invoice or deposit on them can change
     // under the guard.
     await lockLeasesOfTenantForShare(tx, tenantId);
-    const message = blockedMessage(await readBlockers(tx, tenantId));
+    const settings = await readBillingSettings(tx);
+    const today = todayIn(settings.timezone, new Date()); // after the locks (§1 "Today")
+    const message = blockedMessage(await readBlockers(tx, tenantId, today));
     if (message !== null) {
       throw archiveBlockedError(message);
     }

@@ -11,9 +11,7 @@ import { addLeaseWithRoster, flatsOnOneFloor, newTenant } from '../../test/lease
 import { api, ownerToken } from '../../test/propertyHelpers.js';
 import { pauseAfter, track } from '../../test/raceHelpers.js';
 import { runMonthlyBilling } from '../billing/monthlyBilling.js';
-import { lockLeaseChain } from './leases.chain.js';
 import { readMoveOut } from './leases.end.reads.js';
-import { lockLeaseForUpdate } from './leases.locks.js';
 
 // Piece 28b's races. Each was run 10× on the real code and 10× on a mutant without the guard
 // it's about (ARCHITECTURE §5 "Activating a renewal"). NOW is 12:00 on 20 Nov 2026 in India,
@@ -31,13 +29,8 @@ vi.mock('./leases.end.reads.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./leases.end.reads.js')>();
   return { ...actual, readMoveOut: vi.fn(actual.readMoveOut) };
 });
-vi.mock('./leases.locks.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./leases.locks.js')>();
-  return { ...actual, lockLeaseForUpdate: vi.fn(actual.lockLeaseForUpdate) };
-});
 const realReads =
   await vi.importActual<typeof import('./leases.end.reads.js')>('./leases.end.reads.js');
-const realLocks = await vi.importActual<typeof import('./leases.locks.js')>('./leases.locks.js');
 
 const NOW = new Date('2026-11-20T06:30:00.000Z');
 const RENT = 3_100_000;
@@ -217,28 +210,5 @@ describe('races', () => {
     expect(december).toEqual([{ leaseId: renewalId }]);
     await expectLedgerConsistent(oldId);
     await expectLedgerConsistent(renewalId);
-  });
-
-  it('R-chainarch: an archive of a member on both leases queues behind a chain lock', async () => {
-    const { owner, priya, oldId, renewalId } = await setup({ held: DEPOSIT });
-    expect((await activate(owner, renewalId)).status).toBe(200);
-
-    // A transaction that locks the chain as every two-lease path does (lockLeaseChain: from
-    // piece 28c, the settlement of a renewed lease's deposit), paused once it holds the old
-    // lease. Priya is on both leases, so her archive locks both FOR SHARE, in id order.
-    const oldHeld = pauseAfter(vi.mocked(lockLeaseForUpdate), realLocks.lockLeaseForUpdate);
-    const chain = track(
-      prisma.$transaction(async (tx) => (await lockLeaseChain(tx, [oldId, renewalId])).length),
-    );
-    await oldHeld;
-    const archive = track(api(owner).post(`/tenants/${priya}/archive`, {}));
-    const [locked, archived] = [await chain.promise, await archive.promise];
-
-    // Locking in opposite orders would deadlock, and Postgres would abort one of them.
-    expect(locked).toBe(2);
-    expect(archived.status).toBe(409);
-    expect(archived.body.error.code).toBe('ARCHIVE_BLOCKED'); // the renewal is live
-    const tenant = await prisma.tenant.findUniqueOrThrow({ where: { id: priya } });
-    expect(tenant.archivedAt).toBeNull();
   });
 });

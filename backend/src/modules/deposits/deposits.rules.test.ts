@@ -13,6 +13,12 @@ const unpaid = (id: string, duePaise: number, availablePaise = duePaise): Unpaid
   id,
   duePaise,
   availablePaise,
+  lease: { current: true },
+});
+// An invoice of the lease this one renews (piece 28c).
+const older = (id: string, duePaise: number): UnpaidInvoice => ({
+  ...unpaid(id, duePaise),
+  lease: { current: false },
 });
 const RENT = unpaid('rent', 1_000_000);
 const PAINTING = unpaid('painting', 400_000);
@@ -97,6 +103,31 @@ describe('planSettlement', () => {
       unpaid: [unpaid('a', 300_000)],
     });
     expect(plan).toMatchObject({ canSettle: false, refundDuePaise: 200_000 });
+  });
+
+  it('credit pays only its own lease: an older lease`s invoice is left to the deposit', () => {
+    // ₹10,000 held, ₹5,000 credit; the old lease owes ₹8,000, the renewal ₹3,000.
+    const plan = planSettlement({
+      balancePaise: 1_000_000,
+      waitingCreditPaise: 500_000,
+      unpaid: [older('old', 800_000), unpaid('new', 300_000)],
+    });
+    expect(plan.rows).toEqual([
+      { invoiceId: 'old', fromCreditPaise: 0, proposedPaise: 800_000 },
+      { invoiceId: 'new', fromCreditPaise: 300_000, proposedPaise: 0 },
+    ]);
+    expect(plan).toMatchObject({ unpaidPaise: 1_100_000, refundDuePaise: 400_000 });
+  });
+
+  it('credit its own lease doesn`t need joins the deposit, which pays the older invoice', () => {
+    // ₹0 held, ₹5,000 credit, nothing owed on the renewal; the old lease owes ₹3,000.
+    const plan = planSettlement({
+      balancePaise: 0,
+      waitingCreditPaise: 500_000,
+      unpaid: [older('old', 300_000)],
+    });
+    expect(plan.rows).toEqual([{ invoiceId: 'old', fromCreditPaise: 0, proposedPaise: 300_000 }]);
+    expect(plan).toMatchObject({ refundDuePaise: 200_000, shortfallPaise: 0, canSettle: false });
   });
 
   it('money held can never settle', () => {

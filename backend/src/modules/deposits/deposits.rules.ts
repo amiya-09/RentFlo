@@ -3,17 +3,18 @@ import type { DepositStatus, DepositTransactionType } from '../../../generated/p
 // The settlement rules as pure values and functions (no database), shared by the settlement
 // screen and the actions it offers, so the two can't disagree. ARCHITECTURE §2.7, §3.4.
 
-// An unpaid invoice of the lease, as the settlement sees it. Callers pass them oldest first
-// (due date, then id): the order lease credit pays in.
+// An unpaid invoice of the lease or of a lease it renews (piece 28c), as the settlement sees
+// it. Callers pass them oldest first (due date, then id): the order lease credit pays in.
 export interface UnpaidInvoice {
   id: string;
   duePaise: number; // total − paid: what the tenants still owe on it
   availablePaise: number; // what a payment can still put on it: due − online orders in progress
+  lease: { current: boolean }; // false: an invoice of a lease this one renews
 }
 
 export interface SettlementInput {
   balancePaise: number; // in the deposit now
-  waitingCreditPaise: number; // on the lease, not yet swept (left by a CREDIT reversal)
+  waitingCreditPaise: number; // on the deposit's lease, not yet swept (left by a CREDIT reversal)
   unpaid: readonly UnpaidInvoice[];
 }
 
@@ -31,8 +32,12 @@ export interface SettlementPlan {
   canSettle: boolean; // settle would succeed: nothing held, and nothing the credit leaves over
 }
 
-// What settling does first is apply the waiting credit (applyLeaseCredit), so the plan does
-// too: credit pays each invoice, oldest first, then the deposit pays what's left of it.
+// What every settlement action does first is apply the waiting credit (applyLeaseCredit), so
+// the plan does too, in the same two steps:
+//   1. Credit pays the deposit's own lease's invoices, oldest first. Credit never crosses
+//      leases, so it skips the older leases' invoices (piece 28c).
+//   2. What credit is left joins the deposit (the sweep), and the deposit pays what's left of
+//      every invoice, oldest first, the older leases' included.
 //
 //   held ₹60,000, owed ₹10,000 rent + ₹4,000 painting → deduct both, refund ₹46,000
 //   held ₹10,000, the same                            → deduct ₹10,000 rent, ₹4,000 still owed
@@ -42,10 +47,14 @@ export function planSettlement({
   unpaid,
 }: SettlementInput): SettlementPlan {
   let credit = waitingCreditPaise;
-  let deposit = balancePaise;
-  const rows = unpaid.map((invoice): ProposedDeduction => {
-    const fromCreditPaise = Math.min(credit, invoice.availablePaise);
-    credit -= fromCreditPaise;
+  const fromCredit = unpaid.map((invoice) => {
+    const paise = invoice.lease.current ? Math.min(credit, invoice.availablePaise) : 0;
+    credit -= paise;
+    return paise;
+  });
+  let deposit = balancePaise + credit; // the credit left over is swept in
+  const rows = unpaid.map((invoice, i): ProposedDeduction => {
+    const fromCreditPaise = fromCredit[i]!; // one entry per invoice, in the same order
     const proposedPaise = Math.min(deposit, invoice.availablePaise - fromCreditPaise);
     deposit -= proposedPaise;
     return { invoiceId: invoice.id, fromCreditPaise, proposedPaise };
@@ -60,7 +69,7 @@ export function planSettlement({
     refundDuePaise: Math.max(0, coverPaise - unpaidPaise),
     shortfallPaise: Math.max(0, unpaidPaise - coverPaise),
     // Settling applies the credit and then needs a balance of ₹0. Credit the invoices can't
-    // take would be swept into the deposit, so it has to be refunded first.
+    // take would be swept into the deposit, so it has to be deducted or refunded first.
     canSettle: balancePaise === 0 && credit === 0,
   };
 }

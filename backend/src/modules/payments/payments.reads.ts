@@ -5,7 +5,8 @@ import type { Prisma } from '../../../generated/prisma/client.js';
 // calls between modules).
 //
 // PRECONDITION for both: the caller holds the invoice's Lease FOR UPDATE, so nobody can pay,
-// credit, void or reverse anything on it between this read and the caller's writes.
+// credit, void or reverse anything on it between this read and the caller's writes. For a
+// deduction's reversal, also the Lease of the deposit it came from.
 
 export async function readPayable(tx: Prisma.TransactionClient, invoiceId: string) {
   const invoice = await tx.invoice.findUniqueOrThrow({
@@ -54,6 +55,12 @@ export async function readReversal(tx: Prisma.TransactionClient, paymentId: stri
             },
           },
         },
+      },
+      // A deduction: the deposit it came from. Usually the invoice's lease's own, but a
+      // renewal's deposit pays the leases it renews too (piece 28c).
+      depositTransactions: {
+        where: { type: 'DEDUCTION' },
+        select: { deposit: { select: { id: true, status: true, balancePaise: true } } },
       },
     },
   });

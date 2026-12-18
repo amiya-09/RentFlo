@@ -8,7 +8,7 @@ import { formatRupees } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
 import type { Warning } from '../../lib/warnings.js';
 import { applyLeaseCredit } from '../credit/credit.apply.js';
-import { lockLeaseForUpdate } from '../leases/leases.locks.js';
+import { lockLeaseChain, readLeaseChain } from '../leases/leases.chain.js';
 import { readSettlement, readUnpaid } from './deposits.reads.js';
 import { getDeposit } from './deposits.service.js';
 import { assertInSettlement } from './deposits.status.js';
@@ -22,7 +22,7 @@ import type { DepositDetail } from './deposits.views.js';
 // deposit), then the deposit must hold nothing. Invoices still owed don't block it: the deposit
 // is used up and the tenants owe the rest, which the response warns about.
 //
-// Locks: the Lease FOR UPDATE, then money rows.
+// Locks: the chain's Leases FOR UPDATE, oldest first (piece 28c), then money rows.
 
 export interface SettleResult {
   deposit: DepositDetail;
@@ -47,7 +47,8 @@ async function settleInTransaction(
   claims: AccessTokenClaims,
   ip: string,
 ): Promise<Warning[]> {
-  // Unlocked: only to learn which lease to lock.
+  // Unlocked: only to learn which leases to lock. The warning below names what the whole chain
+  // still owes, so no payment or charge on an older lease may change it meanwhile.
   const target = await tx.deposit.findUnique({
     where: { id: depositId },
     select: { leaseId: true },
@@ -56,7 +57,11 @@ async function settleInTransaction(
     throw notFound('Deposit');
   }
   const { leaseId } = target;
-  await lockLeaseForUpdate(tx, leaseId);
+  const chain = await readLeaseChain(tx, leaseId);
+  await lockLeaseChain(
+    tx,
+    chain.map((lease) => lease.id),
+  );
 
   const deposit = await readSettlement(tx, depositId);
   assertInSettlement(deposit.status, "it can't be settled again");
@@ -82,7 +87,7 @@ async function settleInTransaction(
     throw new AppError(409, 'This deposit changed meanwhile. Reload it.', 'INVALID_STATUS');
   }
 
-  const unpaid = await readUnpaid(tx, leaseId);
+  const unpaid = await readUnpaid(tx, chain);
   const owedPaise = unpaid.reduce((sum, invoice) => sum + invoice.duePaise, 0);
   const warnings: Warning[] = [];
   if (owedPaise > 0) {

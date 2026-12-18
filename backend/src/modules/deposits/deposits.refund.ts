@@ -9,6 +9,7 @@ import { formatRupees } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
 import { lockTenantsForShare } from '../../lib/tenantLocks.js';
 import { applyLeaseCredit } from '../credit/credit.apply.js';
+import { lockLeaseChain, readLeaseChain } from '../leases/leases.chain.js';
 import { lockLeaseForUpdate } from '../leases/leases.locks.js';
 import {
   alreadyReversed,
@@ -27,12 +28,14 @@ import type { DepositDetail } from './deposits.views.js';
 // POST /deposits/:id/refunds and POST /deposits/:id/refunds/:refundId/reverse (piece 27c;
 // ARCHITECTURE §2.7, §3.4). While the deposit is being settled, the Owner records the money
 // they paid back, one refund per recipient, each with its own RFD- number. At most what's
-// left once the lease's unpaid invoices are paid (planSettlement's refundDuePaise), so the
-// tenants are never paid back money they still owe: waiving a debt is a credit note.
+// left once the unpaid invoices of the lease and the leases it renews are paid
+// (planSettlement's refundDuePaise), so the tenants are never paid back money they still owe:
+// waiving a debt is a credit note.
 //
-// Locks: the recipient's Tenant FOR SHARE, then the Lease FOR UPDATE, then money rows, then
-// the REFUND Counter (last). The row's payee foreign key would otherwise reach for the Tenant
-// after the Lease, and deadlock with an archive of that tenant (as piece 25 found).
+// Locks: the recipient's Tenant FOR SHARE, then the chain's Leases FOR UPDATE, oldest first
+// (piece 28c), then money rows, then the REFUND Counter (last). The row's payee foreign key
+// would otherwise reach for the Tenant after the Lease, and deadlock with an archive of that
+// tenant (as piece 25 found).
 
 export interface RefundResult {
   deposit: DepositDetail;
@@ -55,7 +58,9 @@ async function refundInTransaction(
   claims: AccessTokenClaims,
   ip: string,
 ): Promise<{ refundId: string; created: boolean }> {
-  // Unlocked: only to learn which lease to lock. A deposit never moves to another lease.
+  // Unlocked: only to learn which leases to lock. A deposit never moves to another lease, and a
+  // lease's chain never changes. The whole chain, because what can be refunded depends on what
+  // the older leases still owe (piece 28c): a charge raised on one meanwhile would be refunded.
   const target = await tx.deposit.findUnique({
     where: { id: depositId },
     select: { leaseId: true },
@@ -64,8 +69,12 @@ async function refundInTransaction(
     throw notFound('Deposit');
   }
   const { leaseId } = target;
+  const chain = await readLeaseChain(tx, leaseId);
   await lockTenantsForShare(tx, [body.payeeTenantId]);
-  await lockLeaseForUpdate(tx, leaseId);
+  await lockLeaseChain(
+    tx,
+    chain.map((lease) => lease.id),
+  );
 
   // Before every other check: a retry must get its refund back even if it would be refused by
   // now (the deposit settled meanwhile, say).
@@ -93,7 +102,7 @@ async function refundInTransaction(
   const { sweep, ...credit } = await applyLeaseCredit(tx, leaseId, { today });
 
   const { balancePaise } = await readSettlement(tx, depositId); // credit may have joined it
-  const unpaid = await readUnpaid(tx, leaseId);
+  const unpaid = await readUnpaid(tx, chain);
   const plan = planSettlement({ balancePaise, waitingCreditPaise: credit.balancePaise, unpaid });
   if (body.amountPaise > plan.refundDuePaise) {
     const owed = invoiceList(unpaid.map((invoice) => invoice.number));
@@ -179,6 +188,8 @@ async function reverseInTransaction(
     throw notFound('Deposit');
   }
   const { leaseId } = target;
+  // The deposit's own lease only: undoing a refund puts money back and reads nothing an older
+  // lease could change.
   await lockLeaseForUpdate(tx, leaseId);
 
   const refund = await tx.depositTransaction.findFirst({

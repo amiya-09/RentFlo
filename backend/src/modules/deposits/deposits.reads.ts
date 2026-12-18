@@ -1,5 +1,6 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { UNPAID_INVOICE_STATUSES } from '../invoices/invoices.rules.js';
+import type { ChainLease } from '../leases/leases.chain.js';
 
 // The reads that decide what a deduction or a settle may do. In their own module so the race
 // tests can pause a request right after one (vi.mock only intercepts calls between modules).
@@ -13,14 +14,25 @@ export async function readSettlement(tx: Prisma.TransactionClient, depositId: st
   });
 }
 
-// The rent and charges the lease still owes, oldest first (the order credit pays in). Not
-// DEPOSIT invoices: once the lease has ended, an unpaid one is CLOSED, and the deposit can't
-// pay itself.
-export async function readUnpaid(db: Prisma.TransactionClient, leaseId: string) {
+// The rent and charges the tenants still owe on the deposit's lease and every lease it renews
+// (piece 28c: the final settlement covers the whole chain), oldest first: by due date, the
+// order lease credit pays in. `chain` is readLeaseChain's, ending with the deposit's lease.
+// Not DEPOSIT invoices: once a lease has ended (or been renewed), an unpaid one is CLOSED,
+// and the deposit can't pay itself.
+export async function readUnpaid(db: Prisma.TransactionClient, chain: readonly ChainLease[]) {
+  const current = chain.at(-1);
+  if (current === undefined) {
+    throw new Error("readUnpaid needs at least the deposit's own lease");
+  }
   const rows = await db.invoice.findMany({
-    where: { leaseId, status: { in: [...UNPAID_INVOICE_STATUSES] }, type: { not: 'DEPOSIT' } },
+    where: {
+      leaseId: { in: chain.map((lease) => lease.id) },
+      status: { in: [...UNPAID_INVOICE_STATUSES] },
+      type: { not: 'DEPOSIT' },
+    },
     select: {
       id: true,
+      leaseId: true,
       number: true,
       type: true,
       dueDate: true,
@@ -32,11 +44,14 @@ export async function readUnpaid(db: Prisma.TransactionClient, leaseId: string) 
     },
     orderBy: [{ dueDate: 'asc' }, { id: 'asc' }],
   });
-  return rows.map(({ lines, payments, ...row }) => {
+  return rows.map(({ lines, payments, leaseId, ...row }) => {
     const duePaise = row.totalPaise - row.paidPaise;
     const pendingPaise = payments.reduce((sum, payment) => sum + payment.amountPaise, 0);
+    // Always found: the query only returns invoices of the chain's leases.
+    const lease = chain.find((link) => link.id === leaseId)!;
     return {
       ...row,
+      lease: { id: lease.id, startDate: lease.startDate, current: lease.id === current.id },
       description: lines[0]?.description ?? null,
       duePaise,
       availablePaise: duePaise - pendingPaise,

@@ -7,7 +7,7 @@ import type {
 import { AppError, notFound } from '../../lib/AppError.js';
 import { recordAudit } from '../../lib/audit.js';
 import { readBillingSettings } from '../../lib/billingSettings.js';
-import { todayIn } from '../../lib/dates.js';
+import { toDateOnly, todayIn } from '../../lib/dates.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { formatRupees } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
@@ -21,7 +21,7 @@ import type { InvoiceDetail } from '../invoices/invoices.views.js';
 import { returnSweep, type SweepReturn } from '../credit/credit.sweep.js';
 import { undoDeduction, type DepositEntry } from '../deposits/deposits.ledger.js';
 import { assertInSettlement } from '../deposits/deposits.status.js';
-import { lockLeaseForUpdate } from '../leases/leases.locks.js';
+import { lockLeaseChain, renewalStartOf } from '../leases/leases.chain.js';
 import { assertNoArchivedMember } from '../leases/leases.members.js';
 import { readReversal } from './payments.reads.js';
 import { creditReversalFor, isReversibleMethod, type ReversibleMethod } from './payments.rules.js';
@@ -79,23 +79,35 @@ const REFUND_NOTE =
 // - CREDIT payments on invoices: reversing one first makes this reversal possible.
 // - Credit refunds (27c): reversing one does too, but only if it was entered wrongly or
 //   bounced. Money that really left stays recorded; the tenants owe it back, which is a charge.
-// - What neither accounts for was swept into the deposit when or after the lease ended. A
-//   sweep takes everything there is, so nothing used after the first one since this payment
-//   can have been its credit. Piece 28 adds transfers here.
+// - What neither accounts for was swept into the deposit when or after the lease ended, or
+//   moved to the renewal when it was activated (piece 28c). Both take everything there is, so
+//   nothing used after the first one since this payment can have been its credit. A lease has
+//   one or the other, never both: a renewed lease isn't ended by `end`.
+interface SpentCredit {
+  named: string[];
+  namesRefund: boolean;
+  sweptPaise: number; // what the uses don't account for: it went with the sweep or the transfer
+  renewalStart: Date | null; // set when that was a transfer to the renewal starting then
+}
+
 async function traceSpentCredit(
   tx: Prisma.TransactionClient,
   leaseId: string,
   payment: { id: string },
   gapPaise: number,
-): Promise<{ named: string[]; namesRefund: boolean; sweptPaise: number }> {
+): Promise<SpentCredit> {
   // Only an overpayment's credit can be missing: reversing a CREDIT payment gives some back.
   const source = await tx.creditTransaction.findUniqueOrThrow({
     where: { paymentId_type: { paymentId: payment.id, type: 'OVERPAYMENT' } },
     select: { id: true },
   });
   const sweep = await tx.creditTransaction.findFirst({
-    where: { leaseId, type: 'SETTLEMENT_TRANSFER', id: { gt: source.id } },
-    select: { id: true },
+    where: {
+      leaseId,
+      type: { in: ['SETTLEMENT_TRANSFER', 'TRANSFER_OUT'] },
+      id: { gt: source.id },
+    },
+    select: { id: true, type: true },
     orderBy: { id: 'asc' },
   });
   const uses = await tx.payment.findMany({
@@ -151,7 +163,8 @@ async function traceSpentCredit(
     namesRefund ||= use.refund;
     missingPaise -= use.amountPaise;
   }
-  return { named, namesRefund, sweptPaise: Math.max(0, missingPaise) };
+  const renewalStart = sweep?.type === 'TRANSFER_OUT' ? await renewalStartOf(tx, leaseId) : null;
+  return { named, namesRefund, sweptPaise: Math.max(0, missingPaise), renewalStart };
 }
 
 // The credit was used, and this reversal can't take back what was used for it. (What was
@@ -160,11 +173,21 @@ async function traceSpentCredit(
 function creditSpent(
   payment: { receiptNumber: string | null },
   gapPaise: number,
-  { named, namesRefund, sweptPaise }: Awaited<ReturnType<typeof traceSpentCredit>>,
+  { named, namesRefund, sweptPaise, renewalStart }: SpentCredit,
   depositStatus: DepositStatus | null,
 ): AppError {
   const gap = `${formatRupees(gapPaise)} of the credit from ${nameOf(payment)}`;
   const swept = formatRupees(sweptPaise);
+  // Moved to the renewal (piece 28c): that can't be undone here, so reversing what it paid
+  // first wouldn't help either. The renewal is where the tenants owe it now.
+  if (renewalStart !== null && sweptPaise > 0) {
+    const moved = `moved to the renewal (from ${toDateOnly(renewalStart)}) when it was activated, so this payment can't be reversed. If the money never arrived, raise a charge on the renewal for it.`;
+    const message =
+      named.length === 0
+        ? `${gap} ${moved}`
+        : `${gap} has been used: ${named.join(', ')}, and ${swept} ${moved}`;
+    return new AppError(409, message, 'CREDIT_SPENT');
+  }
   const settling = depositStatus === 'IN_SETTLEMENT';
   const final =
     "was moved into the deposit, which is SETTLED, so this payment can't be reversed: the settlement is final.";
@@ -237,32 +260,46 @@ async function reverseInTransaction(
   claims: AccessTokenClaims,
   ip: string,
 ): Promise<{ invoiceId: string; credit: ReversePaymentResult['credit'] }> {
-  // Unlocked: only to learn which lease to lock. A payment never moves to another invoice.
+  // Unlocked: only to learn which leases to lock. A payment never moves to another invoice,
+  // and a deduction never to another deposit.
   const target = await tx.payment.findUnique({
     where: { id: paymentId },
-    select: { invoice: { select: { leaseId: true } } },
+    select: {
+      invoice: { select: { leaseId: true } },
+      depositTransactions: {
+        where: { type: 'DEDUCTION' },
+        select: { deposit: { select: { leaseId: true } } },
+      },
+    },
   });
   if (!target) {
     throw notFound('Payment');
   }
   const { leaseId } = target.invoice;
+  // A deduction on an older lease's invoice (piece 28c) also writes the renewal's deposit, so
+  // both leases, oldest first (§1 "Two or more leases"). The invoice's lease is the older:
+  // a deposit only pays its own lease and the ones it renews. The leases between them, if
+  // any, are neither read nor written.
+  const depositLeaseId = target.depositTransactions[0]?.deposit.leaseId ?? leaseId;
   // No Tenant lock, unlike recording one: nothing here writes a tenant reference, so no
   // foreign key reaches for a Tenant row.
-  await lockLeaseForUpdate(tx, leaseId);
+  await lockLeaseChain(tx, depositLeaseId === leaseId ? [leaseId] : [leaseId, depositLeaseId]);
 
   const payment = await readReversal(tx, paymentId);
   assertReversible(payment);
-  // A deduction (piece 27b) puts its money back into the deposit, which must still be open.
+  // A deduction (piece 27b) puts its money back into the deposit it came from, which must
+  // still be open.
   const { deposit: leaseDeposit } = payment.invoice.lease;
+  const deductedFrom = payment.depositTransactions[0]?.deposit ?? null;
   if (payment.method === 'DEPOSIT_ADJUSTMENT') {
-    if (leaseDeposit === null) {
+    if (deductedFrom === null) {
       throw new AppError(
         409,
         'This lease has no deposit to undo a deduction from.',
         'INVALID_STATUS',
       );
     }
-    assertInSettlement(leaseDeposit.status, "its deductions can't be undone");
+    assertInSettlement(deductedFrom.status, "its deductions can't be undone");
   }
   // The invoice is owed again, so "an archived tenant owes nothing" needs the same check as
   // a new charge.
@@ -322,9 +359,9 @@ async function reverseInTransaction(
 
   // A deduction: the deposit gets the money back, so it can pay something else or be refunded.
   let deduction: DepositEntry | null = null;
-  if (payment.method === 'DEPOSIT_ADJUSTMENT' && leaseDeposit !== null) {
+  if (payment.method === 'DEPOSIT_ADJUSTMENT' && deductedFrom !== null) {
     deduction = await undoDeduction(tx, {
-      depositId: leaseDeposit.id,
+      depositId: deductedFrom.id,
       paymentId,
       amountPaise: payment.amountPaise,
       reason,

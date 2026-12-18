@@ -2,6 +2,7 @@ import { Prisma } from '../../../generated/prisma/client.js';
 import { notFound } from '../../lib/AppError.js';
 import { pageWhere, toPage, type Page } from '../../lib/pagination.js';
 import { prisma } from '../../lib/prisma.js';
+import { readLeaseChain } from '../leases/leases.chain.js';
 import { readUnpaid } from './deposits.reads.js';
 import type { ListDepositsQuery } from './deposits.schemas.js';
 import {
@@ -33,7 +34,7 @@ export async function listDeposits(query: ListDepositsQuery): Promise<Page<Depos
 }
 
 // GET /deposits/:id. REPEATABLE READ, like the credit statement: the deposit, its statement,
-// the lease's credit and its unpaid invoices are read from one snapshot. At READ COMMITTED a
+// the lease's credit and the chain's unpaid invoices are read from one snapshot. At READ COMMITTED a
 // deduction committing between two reads would leave the numbers on the screen not adding up.
 export async function getDeposit(depositId: string): Promise<DepositDetail> {
   return prisma.$transaction(
@@ -45,7 +46,8 @@ export async function getDeposit(depositId: string): Promise<DepositDetail> {
       if (row === null) {
         throw notFound('Deposit');
       }
-      return toDepositDetail(row, await readUnpaid(tx, row.lease.id));
+      const chain = await readLeaseChain(tx, row.lease.id);
+      return toDepositDetail(row, await readUnpaid(tx, chain));
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
   );

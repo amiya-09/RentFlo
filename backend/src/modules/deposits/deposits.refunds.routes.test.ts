@@ -68,6 +68,8 @@ describe('POST /deposits/:id/refunds', () => {
       payee: { id: s.priya, name: 'Priya Sharma' },
       reversesId: null,
       reversedById: null,
+      fromLease: null,
+      toLease: null,
       allowedActions: ['REVERSE'],
     });
 
