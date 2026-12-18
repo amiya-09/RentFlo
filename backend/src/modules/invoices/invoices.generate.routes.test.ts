@@ -18,7 +18,7 @@ import { api, ownerToken, wait, type LeaseFixture } from '../../test/propertyHel
 import { pauseAfter, track } from '../../test/raceHelpers.js';
 
 // Piece 21: POST /invoices/generate (one month's RENT invoice) and GET /invoices?month=,
-// against the real app, test Postgres and Redis db 1. The maths itself is unit-tested in
+// against the real app, test Postgres and test Redis. The maths itself is unit-tested in
 // invoices.rent.test.ts; these check the endpoint's rules, idempotency and the race.
 //
 // "Today" is a fake Date (only Date). NOW is 12:00 on 10 Dec 2026 in India.

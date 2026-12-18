@@ -13,7 +13,7 @@ import { invitedTenant, postAccept } from '../../test/tenantHelpers.js';
 import { sessionStore } from '../auth/session.store.js';
 
 // Piece 11: the tenant register (list, search, detail, edit) and login disable/enable,
-// against the real app, test Postgres and Redis db 1.
+// against the real app, test Postgres and test Redis.
 
 vi.mock('../../lib/mailer.js', async () => {
   const { fakeMailer: fake } = await import('../../test/fakeMailer.js');

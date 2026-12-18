@@ -56,6 +56,8 @@ Local dev: PostgreSQL and Redis run via docker-compose.
 - For its own runs, Claude creates a throwaway `*_test` database (e.g.
   `rentflo_scratch27_test`), applies the migrations with `prisma migrate deploy`, and
   points `TEST_DATABASE_URL` at it. It drops the database when it is done.
+- Redis too: setup.ts runs FLUSHDB before every test. My `npm test` uses db 1; Claude's
+  runs set `TEST_REDIS_URL` to db 2 (`redis://localhost:6379/2`). The guard refuses db 0.
 - The full `npm test` is mine to run.
 
 

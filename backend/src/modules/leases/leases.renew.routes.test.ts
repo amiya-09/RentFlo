@@ -19,7 +19,7 @@ import { pauseAfter, track } from '../../test/raceHelpers.js';
 import { lockLeaseForUpdate } from './leases.locks.js';
 
 // Piece 16: renewal drafts (POST /leases/:id/renew), against the real app, test Postgres
-// and Redis db 1. Source leases are inserted directly: there is no activate until Phase 4.
+// and test Redis. Source leases are inserted directly: there is no activate until Phase 4.
 // The fixture's default term is 2026-01-01 to 2026-11-30 (11 months).
 
 vi.mock('../../lib/mailer.js', async () => {

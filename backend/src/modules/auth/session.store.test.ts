@@ -11,7 +11,7 @@ import {
   type RotateResult,
 } from './session.store.js';
 
-// These run against the real Redis db 1 (src/test/setup.ts empties it before each test),
+// These run against the real test Redis (src/test/setup.ts empties it before each test),
 // because the point is to prove what Redis actually does: TTLs, atomicity, MULTI.
 
 // Asserts the result is OK and narrows it, so the caller can use .token without checks.
@@ -132,8 +132,9 @@ describe('rotateSession under a real race', () => {
   it('lets exactly one of two simultaneous rotations win', async () => {
     // Make sure both sockets are connected, so neither request waits on a handshake.
     await Promise.all([connectionA.ping(), connectionB.ping()]);
-    expect(connectionA.options.db).toBe(1);
-    expect(connectionB.options.db).toBe(1);
+    // The same test db as the shared connection, which setup.ts has checked isn't db 0.
+    expect(connectionA.options.db).toBe(redis.options.db);
+    expect(connectionB.options.db).toBe(redis.options.db);
 
     // Repeat to give a non-atomic implementation many chances to interleave.
     for (let i = 0; i < 25; i++) {

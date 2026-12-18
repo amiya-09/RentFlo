@@ -14,7 +14,7 @@ import { api, ownerToken, wait } from '../../test/propertyHelpers.js';
 import { invitedTenant, postAccept } from '../../test/tenantHelpers.js';
 import { sessionStore } from '../auth/session.store.js';
 
-// Piece 12: tenant archive and unarchive, against the real app, test Postgres and Redis db 1.
+// Piece 12: tenant archive and unarchive, against the real app, test Postgres and test Redis.
 // Leases, invoices and deposits are inserted directly (their endpoints come in Phase 3).
 
 vi.mock('../../lib/mailer.js', async () => {

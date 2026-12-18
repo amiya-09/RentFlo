@@ -20,7 +20,7 @@ import { pauseAfter, track } from '../../test/raceHelpers.js';
 import { lockLeaseForUpdate } from './leases.locks.js';
 
 // Piece 15: record and withdraw notice, and ?expiringWithinDays, against the real app,
-// test Postgres and Redis db 1.
+// test Postgres and test Redis.
 //
 // "Today" is controlled with a fake Date (only Date: setTimeout and the database driver
 // run normally). NOW is 01:30 on 10 Dec in India, while UTC is still on 9 Dec, so code that

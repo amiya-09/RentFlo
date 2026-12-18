@@ -6,7 +6,7 @@ import { addLeaseWithRoster, flatsOnOneFloor, newTenant } from '../../test/lease
 import { api, ownerToken } from '../../test/propertyHelpers.js';
 
 // Piece 17a: leases on the Owner's flat and tenant pages, and in their lists, against the
-// real app, test Postgres and Redis db 1. Leases are inserted directly (no activate until
+// real app, test Postgres and test Redis. Leases are inserted directly (no activate until
 // Phase 4); the fixture's default term is 2026-01-01 to 2026-11-30.
 
 vi.mock('../../lib/mailer.js', async () => {

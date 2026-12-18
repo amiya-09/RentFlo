@@ -28,7 +28,7 @@ import { assertNoArchivedMember } from '../leases/leases.members.js';
 import { turnOffAccess } from '../tenants/tenantLogin.service.js';
 
 // Piece 20: CHARGE invoices, gapless numbering through the API, the invoice reads and the
-// lease page's invoices, against the real app, test Postgres and Redis db 1.
+// lease page's invoices, against the real app, test Postgres and test Redis.
 //
 // "Today" is a fake Date (only Date: timers and the database driver run normally). NOW is
 // 12:00 on 10 Dec in India. Invoices in other statuses are inserted directly

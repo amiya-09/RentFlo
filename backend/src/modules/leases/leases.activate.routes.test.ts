@@ -23,7 +23,7 @@ import { lockFlatForUpdate } from '../property/property.locks.js';
 import { inviteTenant } from '../tenants/tenantInvites.js';
 import { lockLeaseForUpdate } from './leases.locks.js';
 
-// Piece 22: POST /leases/:id/activate, against the real app, test Postgres and Redis db 1.
+// Piece 22: POST /leases/:id/activate, against the real app, test Postgres and test Redis.
 // "Today" is a fake Date (only Date): NOW is 12:00 on 10 Dec 2026 in India. Default
 // settings: generation day 1, due day 5, so an off-cycle invoice is due 4 days after issue.
 

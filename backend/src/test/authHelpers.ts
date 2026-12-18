@@ -7,7 +7,7 @@ import { prisma } from '../lib/prisma.js';
 import { redis } from '../lib/redis.js';
 
 // Shared by the auth route test files. These run the real app against the test Postgres
-// and Redis db 1 (src/test/setup.ts empties both before each test).
+// and test Redis (src/test/setup.ts empties both before each test).
 
 export const ALLOWED_ORIGIN = 'http://localhost:5173'; // CORS_ORIGIN in vitest.config.ts
 export const PASSWORD = 'correct horse battery staple';

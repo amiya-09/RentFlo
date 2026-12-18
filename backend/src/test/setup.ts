@@ -39,12 +39,15 @@ async function emptyTestDatabase(): Promise<void> {
   await prisma.$executeRawUnsafe(`TRUNCATE TABLE ${list} RESTART IDENTITY`);
 }
 
-// Every test starts with an empty test database and an empty Redis db 1, so no test
+// Every test starts with an empty test database and an empty test Redis db, so no test
 // depends on another's leftovers.
 beforeEach(async () => {
   // ioredis reads the number from the URL path (redis://host:6379/1 -> db 1).
-  if (redis.options.db !== 1) {
-    throw new Error(`Refusing to FLUSHDB on Redis db ${redis.options.db}; tests must use db 1.`);
+  // Checked again on the live connection, as the database name is above: never db 0.
+  if (redis.options.db === undefined || redis.options.db < 1) {
+    throw new Error(
+      `Refusing to FLUSHDB on Redis db ${redis.options.db}; tests must not use db 0.`,
+    );
   }
   await Promise.all([redis.flushdb(), emptyTestDatabase()]);
 });

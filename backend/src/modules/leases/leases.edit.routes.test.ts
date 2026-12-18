@@ -21,7 +21,7 @@ import { pauseAfter, track } from '../../test/raceHelpers.js';
 import { lockLeaseForUpdate } from './leases.locks.js';
 
 // Piece 14: edit, re-roster and cancel draft leases, against the real app, test Postgres
-// and Redis db 1.
+// and test Redis.
 
 vi.mock('../../lib/mailer.js', async () => {
   const { fakeMailer: fake } = await import('../../test/fakeMailer.js');

@@ -15,7 +15,7 @@ import {
 import { REUSE_GRACE_MS, sessionStore } from './session.store.js';
 
 // Piece 5: refresh, logout, logout-all and re-login revoke, against the real app,
-// test Postgres and Redis db 1 (emptied before each test by src/test/setup.ts).
+// test Postgres and test Redis (emptied before each test by src/test/setup.ts).
 
 type AuthPath = '/refresh' | '/logout' | '/logout-all';
 

@@ -19,7 +19,7 @@ import { api, ownerToken, wait } from '../../test/propertyHelpers.js';
 import { pauseAfter, track } from '../../test/raceHelpers.js';
 import { lockFlatForShare } from '../property/property.locks.js';
 
-// Piece 13: create and read draft leases, against the real app, test Postgres and Redis db 1.
+// Piece 13: create and read draft leases, against the real app, test Postgres and test Redis.
 
 vi.mock('../../lib/mailer.js', async () => {
   const { fakeMailer: fake } = await import('../../test/fakeMailer.js');

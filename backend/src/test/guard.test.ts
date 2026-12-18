@@ -26,13 +26,28 @@ describe('assertTestDatabaseUrl', () => {
 });
 
 describe('assertTestRedisUrl', () => {
-  it('accepts database 1', () => {
-    expect(assertTestRedisUrl('redis://localhost:6379/1')).toBe('redis://localhost:6379/1');
+  it('accepts any database but 0: 1 for npm test, 2 for a second run beside it', () => {
+    for (const url of [
+      'redis://localhost:6379/1',
+      'redis://localhost:6379/2',
+      'redis://h:6379/15',
+    ]) {
+      expect(assertTestRedisUrl(url)).toBe(url);
+    }
   });
 
-  it('rejects database 0 and a URL with no database number', () => {
-    expect(() => assertTestRedisUrl('redis://localhost:6379/0')).toThrow(/database 1/);
-    expect(() => assertTestRedisUrl('redis://localhost:6379')).toThrow(/database 1/);
+  it('rejects database 0, a URL with no database number, and anything not a plain number', () => {
+    for (const url of [
+      'redis://localhost:6379/0',
+      'redis://localhost:6379',
+      'redis://localhost:6379/',
+      'redis://localhost:6379/00',
+      'redis://localhost:6379/01',
+      'redis://localhost:6379/1a',
+      'redis://localhost:6379/-1',
+    ]) {
+      expect(() => assertTestRedisUrl(url), url).toThrow(/other than 0/);
+    }
   });
 
   it('rejects a missing URL', () => {

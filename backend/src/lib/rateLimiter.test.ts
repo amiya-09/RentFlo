@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createFixedWindowLimiter } from './rateLimiter.js';
 import { redis } from './redis.js';
 
-// Real Redis db 1 (emptied before each test by src/test/setup.ts): the point is to
+// Real test Redis (emptied before each test by src/test/setup.ts): the point is to
 // prove what INCR / EXPIRE NX / TTL actually do.
 const limiter = createFixedWindowLimiter(redis, { prefix: 'test:rl', limit: 3, windowSeconds: 60 });
 

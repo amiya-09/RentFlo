@@ -26,7 +26,7 @@ vi.mock('../../lib/password.js', async (importOriginal) => {
 });
 const verifyPasswordSpy = vi.mocked(verifyPassword);
 
-// These run the real app against the test Postgres and Redis db 1
+// These run the real app against the test Postgres and test Redis
 // (src/test/setup.ts empties both before each test). Shared helpers: src/test/authHelpers.ts.
 
 // "scrypt$N$r$p$salt$hash" -> "scrypt$N$r$p"
