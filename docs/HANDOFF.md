@@ -11,30 +11,38 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 **Rules (from `CLAUDE.md`):**
 1. Plan before coding: approach and edge cases, then wait for my OK.
 2. One small piece at a time. Explain key decisions and list likely interview questions.
-3. The first time a TypeScript feature appears, explain it in 2–3 lines and why it's used here (see section 7 for what's already taught). Avoid `any`. On a type error, explain it before fixing.
+3. The first time a TypeScript feature appears, explain it in 2–3 lines and why it's used here (see section 8 for what's already taught). Avoid `any`. On a type error, explain it before fixing.
 4. No new libraries without asking me. Follow the existing folder structure.
 5. Never delete financial records (Invoice, Payment, Lease, Deposit); archive them.
 6. Money is integer paise. Payment webhooks are idempotent. Billing, proration and payment logic get tests.
 7. Never commit secrets; keep `.env.example` current.
 8. After each task, say what to commit and suggest a commit message. **No `Co-Authored-By` or any attribution trailer.** I commit under my own name.
-9. After each piece, update the seven Notion sections (section 9).
+9. After each piece, the seven Notion sections are updated (section 10). Claude Code lists what to log; claude.ai writes it.
 
 **Current workflow:**
-- **Claude Code** plans each piece and waits for my OK, then builds it. After every piece it runs, from `backend/`:
+- **Claude Code** plans each piece and waits for my OK, then builds it. **Every plan includes a "UI fit" section** (since Phase 3): for each endpoint, does the response give a screen what it needs without extra calls, and are errors specific enough to show next to the right field. After every piece it runs, from `backend/`:
   - `npm run typecheck`, `npm run lint` and **`npm run format:check`** (Prettier, `prettier --check .`).
-  - Vitest **with the reset step skipped**, because Prisma blocks `migrate reset` when an AI agent runs it. It uses a temporary `backend/vitest.noreset.config.ts`, deleted after use. **The file is in `.gitignore`**, so it can never be committed. Its content:
+  - Vitest on **its own throwaway database and Redis db**, never mine (CLAUDE.md "Testing"):
+    - it creates `rentflo_scratch<piece>_test` (`CREATE DATABASE` through `docker exec rentflo-postgres psql`), applies the migrations with `prisma migrate deploy`, and points `TEST_DATABASE_URL` at it; from `.env` it reads only the `TEST_*_URL` lines;
+    - it sets `TEST_REDIS_URL=redis://localhost:6379/2` (my `npm test` uses db 1; the guard refuses db 0);
+    - afterwards it drops the database, runs `FLUSHDB` on db 2 and deletes the temporary config.
+    - Two runs on one database empty each other's tables (`setup.ts` TRUNCATEs before every test), which is why `rentflo_test` and the dev database `rentflo` are off limits.
+  - The run skips the reset step, because Prisma blocks `migrate reset` when an AI agent runs it. It uses a temporary `backend/vitest.noreset.config.ts`, deleted after use. **The file is in `.gitignore`**, so it can never be committed. Its content:
     ```ts
-    // TEMPORARY: same config without globalSetup (Prisma blocks migrate reset for agents). Deleted after use.
-    import { defineConfig } from 'vitest/config';
+    import { defineConfig, mergeConfig } from 'vitest/config';
     import base from './vitest.config.js';
-    export default defineConfig({ ...base, test: { ...base.test, globalSetup: [] } });
+    const merged = mergeConfig(base, defineConfig({ test: {} }));
+    merged.test = { ...merged.test, globalSetup: [] };
+    export default merged;
     ```
     Run it with `npx vitest run -c vitest.noreset.config.ts`.
   - **Every Vitest run is in IST:** `vitest.config.ts` sets `TZ=Asia/Kolkata` for the whole suite (normal and no-reset runs alike), and `src/test/setup.ts` refuses to run if the offset isn't +05:30. A date built from local time (`new Date(y, m - 1, d)`, or a `YYYY-MM-DDT00:00:00` string without the `Z`) lands a day early in IST, so it fails the normal tests instead of only showing up on an Indian server (ARCHITECTURE §1 Calendar dates).
   - **"Today" in route tests:** fake only `Date` (`vi.useFakeTimers({ toFake: ['Date'] })` + `vi.setSystemTime`), so `setTimeout`, the database driver and the race pauses run normally. Move the clock **before** signing a token: an access token lives 15 minutes, so jumping the clock hours ahead afterwards expires it (401).
-  - **Mutation checks:** for each guard or race it changes one thing in the source, shows the test fails, then restores the file from a scratchpad backup and checks it is byte-identical (`cmp`). Race tests run 10 times on the real code (control) and 10 times on each mutant.
-- **I** run the full `npm test` from my own terminal and do **every commit and push** myself.
-- **claude.ai** reviews the plans and reports, explains them with the hotel analogy (below), and updates Notion. **Claude Code has no Notion connection.**
+  - **Mutation checks:** for each guard it changes one thing in the source (a scratchpad script applies a `perl` substitution, runs the test file, restores the file from a backup and checks it is byte-identical with `cmp`). Every mutant is reported: caught, or survived with the reason (a missing test, which then gets added, or an equivalent mutant that can't change any result).
+  - **Races:** each race pauses one request right after it reads its rows under its lock (`pauseAfter` on a function in another module, since `vi.mock` only intercepts calls between modules), then starts the competing request. It runs **10 times on the real code and 10 times on a mutant without the lock** it's about; the mutant must fail 10/10, usually with the CHECK it would otherwise break (a 500), and the real code must pass 10/10.
+  - **CHECK mutants** (migration pieces): the CHECK is swapped for a looser one on the scratch database, the constraint test must fail, then the CHECK is restored.
+- **I** apply migrations to the dev database (`npx --no-install prisma migrate dev`, then `migrate diff` for drift), run the full `npm test` from my own terminal, and do **every commit and push** myself. Claude Code stops each piece with the git commands; commit messages have **no trailer**.
+- **claude.ai** reviews the plans and reports, explains them with the hotel analogy (below), and updates Notion. **Claude Code doesn't write to Notion**; it lists what to log.
 - **Refactors go in their own commit before the feature** that needs them. Claude Code stops after the refactor with the git commands, and builds the feature after I commit.
 - Each report covers: what was built, differences from the plan, mutation results (with control runs), the expected test total, the files to commit and the commit message.
 
@@ -58,7 +66,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 ## 3. Status
 
-**Phase 1 (Auth), Phase 2 (Property and tenants) and Phase 3 (Leases without money) are complete, backend only. Tests: 305.**
+**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Tests: 769 (75 files).**
 
 **Phase 1:**
 
@@ -117,9 +125,44 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 17a | Leases on the flat and tenant pages (detail and list) | `0becf9d` | 298 |
 | 17b | Tenant portal: the `/me` router, `/me/leases` and `/me/leases/:id` | `57fce2f` | 305 |
 
+**Phase 4:**
+
+| Piece | What | Commit | Tests after |
+|---|---|---|---|
+| (docs) | Handoff brought up to date after Phase 3 | `1bc5e4f` | 305 |
+| 18 | `getTenantId` fails closed without `requireActiveTenant` (test only) | `acb5091` | 306 |
+| 19 | Settings: read and update, with a validated time zone | `616d8a4` | 316 |
+| Refactor | One reader for the billing settings | `d730132` | 318 |
+| 20 | Gapless numbering, CHARGE invoices and invoice reads | `1e308b5` | 345 |
+| 21 | Rent invoices with proration | `6f6e57f` | 369 |
+| Refactor | One invite path for resend and activation | `7b12ba1` | 371 |
+| 22 | Activate a lease: deposit, first rent, invites | `74d126a` | 397 |
+| 23 | Monthly rent job with a BullMQ worker | `fabfa2d` | 411 |
+| 24a (db) | Credit note numbers and credit ledger links | `8b27869` | 416 |
+| 24 | Credit notes, void and the lease credit ledger | `d4ace6e` | 467 |
+| 25a (db) | Credit reversal type and payment dates | `2b4ea65` | 477 |
+| 25b | Offline payments, receipts and deposit collection | `26a7e9d` | 511 |
+| 25c | Reversing offline and credit payments | `ec99a02` | 537 |
+| 26a (db) | Move-out, closed invoice and settled deposit checks | `8188cef` | 546 |
+| 26b | End a lease and settle the final month | `6b160e2` | 591 |
+| 26c | Sweep late credit into the deposit settlement | `0157bf7` | 604 |
+| 27a (db) | Refund numbers, ledger reversals and settlement checks | `e77e2a9` | 620 |
+| 27b | Deduct unpaid invoices and settle a deposit | `3844c22` | 656 |
+| 27c | Refund deposits and leftover credit | `698e7b7` | 686 |
+| (docs) | Claude's tests run on a throwaway database | `cae2468` | 686 |
+| 27d | Correct payments while a deposit is settled | `92b98c9` | 692 |
+| (test) | Claude's test runs get their own Redis db | `d33fc8f` | 692 |
+| 28a (db) | Backed-out leases and deposit releases | `919f580` | 697 |
+| 28b | Activate a renewal | `06a70f0` | 732 |
+| 28c | Settle a renewed lease's deposit across the chain | `67976f9` | 743 |
+| 28d | End a lease the tenants backed out of | `af720c8` | 757 |
+| 28e | Change a live lease's deposit | the commit before this handoff | 769 |
+
+**Phase 4 complete.** The agreement PDF moved to Phase 8 (piece 29 was dropped).
+
 **Next:**
-- **Owner UI track (decided 2026-12-09): the backend goes through Phase 5 (leases, billing, payments) first, then the Owner UI for the MVP demo in one pass.**
-- **Phase 4** builds the money side of leases on top of invoice issuance: settings, activate (deposit, first invoices, agreement PDF, invites), end (move-out) and renewal activation. Every obligation already known is listed in section 8, "Phase 4 obligations". Plan it piece by piece, as with Phase 3.
+- **Phase 5 (online payments):** Razorpay checkout, the webhook and the poll, idempotent captures through `payInvoice`, and every obligation in section 9 "Phase 5 obligations". Plan it piece by piece, as before.
+- **Then the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
 - Tenant email change is a later piece.
 
 ## 4. Auth design, pieces 1–7 (short)
@@ -158,7 +201,11 @@ Details and reasons are in ARCHITECTURE §5 (Auth, Tenants) and §6.
 Details and reasons are in ARCHITECTURE §1 (conventions, lock order), §5 (Buildings/floors/flats, Tenants) and §6.
 
 ### Lock order and the lease rules (read this first)
-**One global order for row locks: Building → Floor → Flat → Tenant → Lease**, then rows that belong to those (User, AuthToken).
+**One global order for row locks: Building → Floor → Flat → Tenant → Lease → money rows → Counters** (ARCHITECTURE §1 "Lock order"), then rows that belong to those (User, AuthToken).
+- **Added in Phase 4:**
+  - **A payer or refund recipient:** their Tenant `FOR SHARE` before the Lease, because the row written refers to them (recording a payment, a deposit or credit refund).
+  - **Two or more leases** (renewal activation, settlement across a renewal chain, reversing a deduction from a renewal's deposit, tenant archive): **oldest first**, following `previousLeaseId` (`lockLeaseChain`, `lockRenewalPair`; ids are UUIDv7, so oldest first is also id order).
+  - **Counters last**, and in key order **CREDIT_NOTE < INVOICE < RECEIPT < REFUND**. After a Counter only rows of a lease already held are touched, so nothing ever waits while holding one (race R-ctr).
 - **How locks are taken:**
   - Rows of one level are locked in id order (`ORDER BY id FOR …`).
   - All locks are taken at the start of the transaction, and the clock is read after them.
@@ -289,7 +336,7 @@ Details and reasons are in ARCHITECTURE §1 (lock order, "today", warnings, erro
   | NOTICE | `WITHDRAW_NOTICE`, `RENEW` |
   | ENDED, CANCELLED | none |
 
-  It's a hint for buttons. Every endpoint still checks under its lock.
+  It's a hint for buttons. Every endpoint still checks under its lock. (Phase 3's table; Phase 4 added END, BACK_OUT, CHANGE_DEPOSIT, RAISE_CHARGE, GENERATE_RENT, ACTIVATE and REFUND_CREDIT, some by date: section 7.)
 - **Renewal** (`POST /leases/:id/renew`, no body):
   - It copies the roster and terms into a DRAFT with `previousLeaseId`.
   - **Start:** the day after the source's last day (`moveOutDate` for a NOTICE lease, else `endDate`).
@@ -326,12 +373,32 @@ Details and reasons are in ARCHITECTURE §1 (lock order, "today", warnings, erro
   - No ids, `allowedActions`, `endNote`, `cancelledAt` or renewal links.
 
 ### Testing
-- **Claude never runs tests on `rentflo_test`** (the user's `npm test`) or the dev database: two runs on one database empty each other's tables. It uses a throwaway `*_test` database with `prisma migrate deploy`, and drops it afterwards (CLAUDE.md "Testing").
-- **Fixtures** insert ACTIVE, NOTICE and ENDED leases directly, since activate doesn't exist yet. They already follow the move-out CHECK that Phase 4 adds.
+- **Claude never runs tests on `rentflo_test`** (the user's `npm test`) or the dev database: two runs on one database empty each other's tables. It uses a throwaway `*_test` database with `prisma migrate deploy` and Redis db 2, and drops the database afterwards (section 1, CLAUDE.md "Testing").
+- **Fixtures** insert ACTIVE, NOTICE and ENDED leases directly (written before activate existed). They follow the move-out CHECKs. Phase 4 route tests create and activate leases through the API instead, so the deposit invoice and first rent are the real ones.
 - **Race tests** use `src/test/raceHelpers.ts` (`track`, `pauseAfter`) and run 10 times on the real code and 10 times on each mutant. They include the R10/R11 renewal races (two renews of one lease; a renew vs a tenant archive).
 - **Cross-tenant tests** prove each portal 404 and the 401 after disable or archive.
 
-## 7. TypeScript already taught (don't re-teach)
+## 7. Phase 4 design, pieces 18–28 (short)
+
+Details and reasons are in ARCHITECTURE §1 (locks, "today", money), §2.4–2.7 (types, CHECKs, credit and deposit ledgers), §3 (lease, invoice, payment and deposit states), §4 (rent calculation, the monthly job) and §5 (each endpoint).
+
+- **Money in general:** integer paise everywhere. Every money write locks the Lease `FOR UPDATE` first and reads its rows under that lock. Balances (`paidPaise`, `creditBalancePaise`, the deposit's `balancePaise`) are cached sums of append-only ledgers, changed with relative increments, and CHECKs (`Invoice_money`, `Lease_money`, `Deposit_balance`, the sign and link CHECKs) turn any missed lock into a 500 instead of wrong money. Nothing financial is deleted: corrections are new rows (REVERSAL, …_REVERSAL), and invoices are VOID or CLOSED, never removed.
+- **Settings (19, 20a):** `GET`/`PATCH /settings` with the Owner's IANA time zone (validated), generation day and due day. `readBillingSettings` is the one reader; "today" is always the Owner's calendar day, read after the locks.
+- **Invoices (20, 21):** gapless numbers per kind and year from a Counter row taken last (`INV-2026-000001`). RENT, DEPOSIT and CHARGE types; `ensureRentInvoice` is the one idempotent way to bill a month (proration by days in the month, §4.1). CHARGE through `POST /invoices`, earlier months through `POST /invoices/generate`.
+- **Activate (22):** DRAFT → ACTIVE under Flat → Tenants → Lease locks: the Deposit (PENDING) and its DEPOSIT invoice, the current month's rent, invites after the commit. Refusals: `FLAT_OCCUPIED`, `TERM_ENDED`, `ARCHIVED`.
+- **Monthly job (23):** a BullMQ worker (`npm run worker`) runs hourly at :30 IST and bills the current month once the generation day has come, one transaction per lease. A missed month only shows in the log (open item 15).
+- **Credit notes, void and lease credit (24):** a credit note lowers an invoice and creates credit (`CN-` numbers); void is for an untouched invoice only. Credit is per lease, kept in a ledger, and `applyLeaseCredit` pays the oldest unpaid invoice automatically after every issue and offline payment.
+- **Offline payments (25b):** cash, UPI and bank transfers with receipts (`RCPT-`), idempotent by `requestId`. An excess becomes credit. A DEPOSIT invoice's payments are also COLLECTION rows in the deposit ledger (PENDING until all of it is in, then HELD).
+- **Reversals (25c):** `POST /payments/:id/reverse` with a reason marks a payment REVERSED and writes the opposite rows. Refused when the credit it created was spent (`CREDIT_SPENT`, naming what to reverse first) or, for online payments, at all (`NOT_REVERSIBLE`: those are refunded).
+- **End (26b, 26c):** `end` with the last day (and its preview): days billed after it are credited, an unbilled last month is billed, the unpaid deposit invoice becomes CLOSED, waiting credit is swept into the deposit, which goes IN_SETTLEMENT (or SETTLED with nothing in it). Credit appearing later is swept too.
+- **Settlement (27b, 27c):** deductions pay any unpaid invoice from the deposit (a DEPOSIT_ADJUSTMENT payment plus a DEDUCTION row); refunds (`RFD-` numbers, payee, method, UTR) go to a member; settle needs a balance of 0. Credit left after SETTLED is refunded from the credit ledger. The tenant archive guard blocks on unpaid invoices, unsettled deposits, waiting credit and a last day still to come.
+- **Corrections during settlement (27d):** a wrong deposit payment can be reversed while IN_SETTLEMENT (its invoice becomes CLOSED), and swept credit goes back with `CREDIT_RETURN`/`SETTLEMENT_RETURN`. `DEPOSIT_SPENT` names the deductions and refunds to undo first. Once SETTLED, it's final.
+- **Renewal (28b, 28c):** activating a renewal draft (from the 1st of the old lease's last month, else `RENEWAL_NOT_DUE`) ends the old lease (RENEWED) on the day before the renewal starts, settled to that day exactly as `end` would, and moves its deposit and credit across (`TRANSFER_OUT`/`TRANSFER_IN`). A higher deposit is topped up by "required − held"; a lower one turns the excess into credit. The renewal's final settlement covers the whole chain's unpaid invoices; credit never crosses leases. Money that moved can't be reversed on the old lease: the message points at a charge on the renewal.
+- **Back-out (28d):** `POST /leases/:id/back-out` up to the start day: the lease ends BACKED_OUT with the day before the start as its last day (no day lived), so all rent is credited and the deposit settles. A renewal ACTIVE before its start backs out the same way; the old lease stays RENEWED, and that renewal's refunds keep the move-out day.
+- **Deposit change (28e):** `POST /leases/:id/deposit-amount {depositPaise, reason}` on a live lease. The open deposit invoice is voided (nothing paid) or CLOSED; a higher amount bills "new − held"; a lower one RELEASEs the excess to credit. A payment on an invoice the change closed, or whose money was released, can't be reversed: a charge corrects it.
+- **`allowedActions`** now depends on dates too: ACTIVATE only inside a renewal's window, BACK_OUT up to the start day, END from the start day, REFUND_CREDIT on an ENDED lease with credit and a SETTLED deposit (or none). Payments list REVERSE only when the click could succeed by method, status and deposit state.
+
+## 8. TypeScript already taught (don't re-teach)
 
 **Phase 1:**
 - String-literal unions (`ErrorCode`)
@@ -393,49 +460,32 @@ Details and reasons are in ARCHITECTURE §1 (lock order, "today", warnings, erro
 - Template literal types: `` `${CounterKind}:${number}` `` accepts `INVOICE:2026` but not a mistyped kind or a missing year (`counter.ts`, piece 24)
 - `type` vs `interface`: a type alias fits Prisma's JSON type ("any string key"), an interface doesn't (`CreditApplication` in `credit.apply.ts`, piece 24)
 - Assertion functions: `asserts payment is T & { method: ReversibleMethod }`. The check throws, and after it TypeScript knows the narrower type (`assertReversible` in `payments.reverse.ts`, piece 25c)
+- Numeric literal types with `as const satisfies Record<…>`: `1 | -1` is a type, so `DEPOSIT_SIGN` and `CREDIT_SIGN` must list every ledger type with exactly 1 or −1, and a new type doesn't compile until its sign is decided (`deposits.rules.ts`, piece 27; `credit.transfer.ts`, 28b)
+- Labelled tuple elements: `Promise<[previous: LockedLease, renewal: LockedLease]>` names each position at no runtime cost (`lockRenewalPair` in `leases.chain.ts`, piece 28b)
 
-## 8. Open items and known risks
+## 9. Open items and known risks
 
 From ARCHITECTURE §6 (read it for the full list).
 
-### Phase 4 obligations (all in one place)
-Sources: ARCHITECTURE §3.1 (the lease table) and §6 open items 7–13. Each is a promise made by an earlier piece.
+### Phase 4 obligations: all done
+Every promise listed here at the end of Phase 3 was kept in pieces 19–28: the settings time zone check (19), activate (22), the monthly job (23), credit (24), payments and reversals (25), `end` and the CLOSED deposit invoice (26), settlement, refunds and corrections (27), renewal activation, chain settlement, back-out and deposit change (28). ARCHITECTURE §6 items 7, 10–14, 17, 18 and 21 say where each was resolved.
 
-- **Settings:**
-  - the settings PATCH must validate `timezone` as a real IANA zone; an invalid one would make `Intl` throw, a 500, wherever "today" is read (§6 item 12).
-- **Activate (DRAFT → ACTIVE): done in piece 22** (renewal drafts refused until piece 28):
-  - locks: Flat `FOR UPDATE` (approved change from rule 3's `FOR SHARE`) → Tenants in id order → Lease;
-  - exactly one PRIMARY; no other live lease on the flat (service check, index backstop); no archived member or flat;
-  - side effects: Deposit (PENDING) + DEPOSIT invoice; the current month's RENT (D1); invites after the commit; audit `LEASE_ACTIVATED`;
-  - `endDate` already past → refused, 409 `TERM_ENDED` (§6 item 7);
-  - **moved:** the agreement PDF goes to Phase 8 (piece 29 was dropped).
-- **Monthly billing job: done in piece 23** (ARCHITECTURE §4.5): BullMQ worker, hourly at :30 IST, current month only, one transaction per lease. Missed whole months show as `previousMonthUnbilled` in the log; the dashboard item is ARCHITECTURE §6 item 15. Credit waiting on a lease pays the new invoice (piece 24).
-- **Credit notes, void and the lease credit ledger: done in piece 24** (ARCHITECTURE §5 "Credit notes, void and lease credit").
-- **Offline payments, receipts and deposit collection: done in piece 25b** (ARCHITECTURE §5 "Offline payments"). Credit now pays DEPOSIT invoices too.
-- **Reversals of offline and credit payments: done in piece 25c** (ARCHITECTURE §5 "Reversals").
-- **Phase 5 obligations from pieces 24 and 25** (ARCHITECTURE §6 items 16 and 19): checkout, webhook and poll lock the payer's Tenant (when they insert a payment), then the Lease; a capture pays its invoice through `payInvoice`; a failed pending payment is followed by `applyLeaseCredit`.
-- **Piece 26 obligation from piece 25:** apply credit before the deposit leaves PENDING or HELD, and decide what an unpaid DEPOSIT invoice means after that; `payInvoice` refuses to collect on it (ARCHITECTURE §6 item 19). **Decided in piece 26:** `end` closes it with the new status CLOSED; **done in piece 26b.**
-- **Pieces 26 and 27 obligation from piece 25c (deposit reversals):** reversing a deposit collection is refused with a 409 unless the deposit is PENDING or HELD. The settlement pieces must give the Owner a way to undo a wrong deposit payment found after that, or say in the message what to do (ARCHITECTURE §6 item 19).
-- **Pieces 26 to 28 obligation from piece 25c (`CREDIT_SPENT`):** name the sweep, refund or transfer that used the credit, not only CREDIT payments (**the sweep: done in piece 26c**; credit refunds: done in piece 27c; transfers in 28); piece 27 decides how a DEPOSIT_ADJUSTMENT payment is undone (**done in piece 27b**).
-- **Piece 28 obligation from piece 25:** create the renewal's Deposit row before issuing its top-up invoice.
-- **Piece 26 obligation from piece 24:** sweep or refund credit left on an ended lease (ARCHITECTURE §6 item 18). **Done:** `end` sweeps (26b), and so does credit that appears after the end (26c). Refunding credit left after SETTLED: **done in piece 27c.**
-- **Piece 26 obligation from piece 22:** the `FLAT_OCCUPIED` message on activate should point at ending the live lease once `end` exists (ARCHITECTURE §6 item 14). **Done in piece 26b.**
-- **First money code path:** lock the Lease `FOR UPDATE` first (section 5 rule 4), and add **a pause test against tenant archive** for it. **Done in piece 20.**
-- **End (move-out), ACTIVE/NOTICE → ENDED: done in piece 26b** (ARCHITECTURE §5 "Ending a lease"), with its preview, `?needsEnding` and the new `MOVE_OUT_PASSED` wording.
-- **Obligations from piece 26b** (ARCHITECTURE §6 item 20): Phase 5 decides what an online payment in progress means when `end` closes its deposit invoice; piece 27 settles and corrects the deposit; piece 28 may reuse `planMoveOut` and keeps the counter order (credit notes, then invoices).
-- **Settlement (piece 27), in four commits:** 27a the ledger types, columns and CHECKs (ARCHITECTURE §2.5); 27b deductions and settle (**done in piece 27b**: ARCHITECTURE §5 "Deposits"; a DEPOSIT_ADJUSTMENT is undone by `reverse` while IN_SETTLEMENT); 27c refunds (**done in piece 27c**: deposit and credit refunds, `RFD-` numbers, undoing a refund, the archive guard on credit, and `ARCHIVED` on payments and credit notes; `CREDIT_SPENT` names credit refunds) and the archive guard; 27d corrections to payments found during settlement (**done in piece 27d**: ARCHITECTURE §2.7 and §5 "Payments"; a wrong deposit payment is reversed while IN_SETTLEMENT and its invoice CLOSED; a reversal takes swept credit back with `CREDIT_RETURN`/`SETTLEMENT_RETURN`; `DEPOSIT_SPENT`; both final once SETTLED). `RENT_ADJUSTMENT` is retired: a `DEDUCTION` pays any invoice.
-- **Phase 5 obligation from piece 27's plan:** an online payment that succeeds on a lease with an archived member can't be refused. Accept it and leave a way out: unarchive and refund the credit, with a dashboard warning (ARCHITECTURE §6 item 20).
-- **Piece 28, decided with piece 27's plan:** a tenant who backs out before an ACTIVE lease starts (§6 item 21), and changing a deposit billed wrongly (§6 item 17).
-- **Renewal activation** (§6 item 13):
-  - under the source's lock, refuse unless the source is still ACTIVE or NOTICE;
-  - re-check that the renewal starts after the source's start;
-  - set the source's `moveOutDate` to the day before the renewal starts, replacing a notice date;
-  - the source → ENDED (RENEWED);
-  - transfer the deposit and credit (TRANSFER_OUT → TRANSFER_IN), and bill any deposit increase as a top-up DEPOSIT invoice;
-  - for a renewal that starts before today: a credit note for the source's billed days after its new `moveOutDate`, and a prorated first month for the renewal.
-- **Smaller UX items to consider:**
-  - an optional reason when cancelling a draft, once owners cancel competing drafts (§6 item 8);
-  - changing the move-out date in one call instead of withdraw + notice (§6 item 9).
+### Phase 5 obligations (all in one place)
+Sources: ARCHITECTURE §6 items 16, 19 and 20.
+- **Checkout, webhook and poll** insert a payment with a payer, so they lock that Tenant `FOR SHARE`, then the Lease (section 5). A capture pays its invoice through `payInvoice`, never by writing the invoice itself, and must be idempotent.
+- **A pending payment that fails** releases its reservation: call `applyLeaseCredit` then, so credit that had to wait is used.
+- **An online payment in progress** must be refused, or failed first, before an action stops its invoice: `end` and back-out (close the deposit invoice), renewal activation (closes the old lease's), a deposit change (voids or closes the open one; this one already refuses with 409 while an order is pending).
+- **A late capture on a CLOSED invoice** has to become credit, not be refused: the money arrived.
+- **A capture on a lease with an archived member** can't be refused either. Accept it and leave a way out: unarchive the tenant and refund the credit, with a dashboard warning.
+
+### Dashboard items (Phase 6)
+- Missed whole months: the job logs `previousMonthUnbilled` (ARCHITECTURE §6 item 15).
+- Renewals due for activation: drafts whose `activatableFrom` has come.
+- Leases past their notice date that still need ending (`GET /leases?needsEnding=true` exists).
+
+### Smaller UX items to consider
+- An optional reason when cancelling a draft (§6 item 8).
+- Changing the move-out date in one call instead of withdraw + notice (§6 item 9).
 
 ### Other open items
 - **Owner UI track (decided 2026-12-09): the backend goes through Phase 5 (leases, billing, payments) first, then the Owner UI for the MVP demo in one pass.**
@@ -451,7 +501,9 @@ Sources: ARCHITECTURE §3.1 (the lease table) and §6 open items 7–13. Each is
   - after a Redis failure on invite accept, tell the tenant to log in rather than retry the link;
   - show `warnings`, and show `error.details` next to their fields;
   - offer "unarchive" on `EMAIL_TAKEN` for an archived tenant;
-  - drive lease buttons from `allowedActions`;
+  - drive lease and payment buttons from `allowedActions`;
+  - show a renewal draft's `activatableFrom` instead of an ACTIVATE button before its window;
+  - show the previews (`end-preview`, `back-out-preview`, `activate-preview`) before the write: each issues numbered documents;
   - on the tenant page, keep `leases` from the GET; writes return only `tenant`;
   - in the portal, a 401 on `/me` means "log in again"; the first ACTIVE or NOTICE item of `/me/leases` is "my home".
 - **Smaller accepted risks:**
@@ -467,9 +519,9 @@ Sources: ARCHITECTURE §3.1 (the lease table) and §6 open items 7–13. Each is
   - a flat's `leaseHistory` is not paginated (bounded in practice; the paged list is `GET /leases?flatId=`);
   - `requireActiveTenant` costs one indexed lookup per `/me` request;
   - no test mounts a `/me` route without `requireActiveTenant`; `getTenantId` failing closed (401) is known from the code.
-- **Open product questions** (ARCHITECTURE §6 "Open"): Excel onboarding, GST, a departing roommate's deposit share, per-person rent split, utility billing.
+- **Open product questions** (ARCHITECTURE §6 "Open"): Excel onboarding, GST, **a departing roommate's deposit share** (open item 3: on renewal the whole deposit moves; a partial refund to the person leaving would need a REFUND while HELD), per-person rent split, utility billing.
 
-## 9. Notion
+## 10. Notion
 
 Workspace **"Amiya Singh's Space"**, page **RentFlo**: https://app.notion.com/p/3ca9946c2b1b808ab1f2d0ca99500990. Before any write, confirm the connector is that workspace.
 
@@ -483,4 +535,4 @@ Workspace **"Amiya Singh's Space"**, page **RentFlo**: https://app.notion.com/p/
 | Design & Strategy Patterns (page) | Each pattern the first time it appears |
 | Interview Prep (page) | Questions each piece raises, with short hints |
 
-Notion is up to date through piece 17b (57fce2f), written from claude.ai on 2026-12-10; the 17c docs row is added after this commit. Search before adding.
+Notion is up to date through piece 28d (`af720c8`), written from claude.ai. The 28e row and this handoff's row are added after these commits. Search before adding, and confirm the workspace first.
