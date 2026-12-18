@@ -56,6 +56,9 @@ describe('GET /leases/:id/credit', () => {
       id: expect.any(String),
       occurredOn: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
       createdAt: expect.any(String),
+      refund: null, // refunds: piece 27c's tests
+      reversedById: null,
+      allowedActions: [],
     };
     const creditPayment = { id: expect.any(String), method: 'CREDIT' };
     expect(res.body).toEqual({

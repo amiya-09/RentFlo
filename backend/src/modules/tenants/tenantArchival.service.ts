@@ -8,6 +8,7 @@ import {
 import { recordAudit, recordAudits, type AuditEntry } from '../../lib/audit.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { ARCHIVE_BLOCKING_LEASE_STATUSES } from '../../lib/occupancy.js';
+import { formatRupees } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
 import { lockLeasesOfTenantForShare, lockTenantById } from '../../lib/tenantLocks.js';
 import { UNPAID_INVOICE_STATUSES } from '../invoices/invoices.rules.js';
@@ -15,8 +16,9 @@ import { revokeSessionsAfterCommit, turnOffAccess } from './tenantLogin.service.
 import { getTenant, type TenantDetail } from './tenants.service.js';
 
 // Moving a guest's card to the "former guests" drawer (SPEC rule 6, ARCHITECTURE §5
-// "Tenant archival"). Not while they still owe the hotel anything: an open lease, an
-// unpaid invoice or an unsettled deposit on any lease they're on. Archiving also ends
+// "Tenant archival"). Not while they still owe the hotel anything, or are owed anything: an
+// open lease, an unpaid invoice, an unsettled deposit or credit not refunded on any lease
+// they're on. Archiving also ends
 // their access (login off, invites expired, sessions revoked). Unarchiving puts the card
 // back but leaves login off: enabling it is a separate, deliberate step.
 
@@ -51,7 +53,19 @@ async function readBlockers(tx: Prisma.TransactionClient, tenantId: string) {
     select: { status: true, lease: { select: { flat: { select: { number: true } } } } },
     orderBy: { id: 'asc' },
   });
-  return { leases, invoices, deposits };
+  // Credit with nowhere to go (piece 27c): on an ended lease whose deposit is settled or never
+  // existed. While a deposit is being settled the credit joins it, and the deposit blocks.
+  const credits = await tx.lease.findMany({
+    where: {
+      ...onTheLease,
+      status: 'ENDED',
+      creditBalancePaise: { gt: 0 },
+      OR: [{ deposit: { is: null } }, { deposit: { is: { status: 'SETTLED' } } }],
+    },
+    select: { creditBalancePaise: true, flat: { select: { number: true } } },
+    orderBy: { id: 'asc' },
+  });
+  return { leases, invoices, deposits, credits };
 }
 
 // ReturnType<F> is the type a function returns; Awaited<P> unwraps a Promise. Together
@@ -67,7 +81,7 @@ function listed(items: string[]): string {
 }
 
 // One message naming every reason, or null when nothing blocks.
-function blockedMessage({ leases, invoices, deposits }: Blockers): string | null {
+function blockedMessage({ leases, invoices, deposits, credits }: Blockers): string | null {
   const reasons: string[] = [];
   const fixes: string[] = [];
   if (leases.length > 0) {
@@ -88,6 +102,13 @@ function blockedMessage({ leases, invoices, deposits }: Blockers): string | null
     );
     reasons.push(`unsettled deposits: ${listed(names)}`);
     fixes.push('settle the deposits');
+  }
+  if (credits.length > 0) {
+    const names = credits.map(
+      (lease) => `flat ${lease.flat.number} (${formatRupees(lease.creditBalancePaise)})`,
+    );
+    reasons.push(`credit not refunded: ${listed(names)}`);
+    fixes.push('refund the credit');
   }
   if (reasons.length === 0) {
     return null;

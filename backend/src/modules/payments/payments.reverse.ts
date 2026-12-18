@@ -67,10 +67,13 @@ function assertReversible<
 }
 
 // The credit this payment created has been used, so taking it back would leave less than
-// nothing. No silent cascade: the message says where the credit went. Pieces 27 and 28 add
-// refunds and transfers here.
+// nothing. No silent cascade: the message says where the credit went. Piece 28 adds
+// transfers here.
 // - It paid an invoice: reversing that CREDIT payment first makes this reversal possible.
-//   Newest first, until the gap is covered.
+// - It was refunded (piece 27c): reversing that refund does too, but only if the refund was
+//   entered wrongly or bounced. Money that really left stays recorded; the tenants owe it
+//   back, which is a charge (ARCHITECTURE §2.7).
+//   Both newest first, until the gap is covered.
 // - It was swept into the deposit when or after the lease ended: that has no reversal, so the
 //   deposit's settlement is where the Owner corrects it (piece 27).
 async function creditSpent(
@@ -105,16 +108,43 @@ async function creditSpent(
             },
           }),
     },
-    select: { amountPaise: true, invoice: { select: { number: true } } },
+    select: { id: true, amountPaise: true, invoice: { select: { number: true } } },
     orderBy: { id: 'desc' },
   });
+  // A credit refund needs a SETTLED deposit or none, so it never comes before a sweep: with a
+  // sweep, none can have paid out this payment's credit.
+  const refunds =
+    sweep !== null
+      ? []
+      : await tx.creditTransaction.findMany({
+          where: { leaseId, type: 'REFUND', id: { gt: source.id }, reversedBy: { is: null } },
+          select: { id: true, amountPaise: true, number: true },
+        });
+  // One list, newest first. Payment and ledger ids are both UUIDv7, so their order is the
+  // order they were written in.
+  const spent = [
+    ...uses.map((use) => ({
+      id: use.id,
+      amountPaise: use.amountPaise,
+      label: `${formatRupees(use.amountPaise)} credit on ${use.invoice.number}`,
+      refund: false,
+    })),
+    ...refunds.map((refund) => ({
+      id: refund.id,
+      amountPaise: -refund.amountPaise, // stored negative
+      label: `refund ${refund.number!} (${formatRupees(-refund.amountPaise)})`,
+      refund: true,
+    })),
+  ].sort((a, b) => (a.id < b.id ? 1 : -1));
   const onInvoices: string[] = [];
+  let namesRefund = false;
   let missingPaise = gapPaise;
-  for (const use of uses) {
+  for (const use of spent) {
     if (missingPaise <= 0) {
       break;
     }
-    onInvoices.push(`${formatRupees(use.amountPaise)} credit on ${use.invoice.number}`);
+    onInvoices.push(use.label);
+    namesRefund ||= use.refund;
     missingPaise -= use.amountPaise;
   }
 
@@ -122,7 +152,10 @@ async function creditSpent(
   // What no invoice accounts for went into the deposit, perhaps in one sweep with other credit.
   const settled =
     "was moved into the deposit because the lease ended, so this payment can't be reversed. Correct it in the deposit settlement.";
-  let message = `${gap} has been used. First reverse: ${onInvoices.join(', ')}.`;
+  const refundNote = namesRefund
+    ? ' Reverse a refund only if it was entered wrongly or bounced. If the money really went out, keep this payment and raise a charge for what the tenants owe back.'
+    : '';
+  let message = `${gap} has been used. First reverse: ${onInvoices.join(', ')}.${refundNote}`;
   if (missingPaise > 0) {
     message =
       onInvoices.length === 0

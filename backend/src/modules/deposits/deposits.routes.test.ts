@@ -199,7 +199,7 @@ describe('GET /deposits/:id: the settlement screen', () => {
         refundedPaise: 0,
       },
       outcome: null,
-      allowedActions: ['DEDUCT'],
+      allowedActions: ['DEDUCT', 'REFUND'], // what's due back can be refunded already
     });
     expect(screen.statement).toEqual([
       expect.objectContaining({
@@ -306,7 +306,7 @@ describe('POST /deposits/:id/deductions', () => {
       balancePaise: DEPOSIT - DECEMBER,
       settlement: { unpaid: [], refundDuePaise: DEPOSIT - DECEMBER },
       totals: { deductedPaise: DECEMBER },
-      allowedActions: [],
+      allowedActions: ['REFUND'],
     });
     expect(res.body.deposit.statement[1]).toMatchObject({
       type: 'DEDUCTION',
@@ -759,7 +759,7 @@ describe('POST /deposits/:id/settle', () => {
       balancePaise: 0,
       waitingCreditPaise: 500_000,
       settlement: { unpaidPaise: 0, refundDuePaise: 500_000 },
-      allowedActions: [], // piece 27c offers REFUND here
+      allowedActions: ['REFUND'], // the way out
     });
     const res = await s.settle();
     expect(res.status).toBe(409);

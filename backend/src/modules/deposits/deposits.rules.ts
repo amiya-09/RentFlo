@@ -65,6 +65,31 @@ export function planSettlement({
   };
 }
 
+// ── Signs ──
+
+// Which way each ledger type moves the deposit: +1 into it, −1 out of it. The writers in
+// deposits.ledger.ts take a positive amount and sign it from here, so a row can't be stored
+// with the wrong sign by a caller's mistake. A test compares this table with the database's
+// sign CHECK, so the two can't drift apart.
+//
+// `1 | -1` is a union of numeric literal types: a number can be a type, as a string can
+// ('PENDING' | 'HELD'). With `satisfies Record<…>`, every ledger type must be listed with
+// exactly 1 or -1: a new type doesn't compile until someone decides its sign, and a 2 or a
+// 0 is refused too.
+export const DEPOSIT_SIGN = {
+  COLLECTION: 1,
+  REVERSAL: -1,
+  TRANSFER_IN: 1,
+  TRANSFER_OUT: -1,
+  CREDIT_TRANSFER: 1,
+  CREDIT_RETURN: -1,
+  DEDUCTION: -1,
+  DEDUCTION_REVERSAL: 1,
+  RENT_ADJUSTMENT: -1, // retired; a CHECK refuses it
+  REFUND: -1,
+  REFUND_REVERSAL: 1,
+} as const satisfies Record<DepositTransactionType, 1 | -1>;
+
 // ── The statement's totals ──
 
 export type DepositTotal =

@@ -289,14 +289,18 @@ describe('POST /invoices/:id/credit-notes', () => {
     expect(await prisma.creditTransaction.count()).toBe(0);
   });
 
-  it('works on an ENDED lease with an archived member: it only lowers what`s owed', async () => {
+  it('refuses an ENDED lease with an archived member: the credit would be owed to them', async () => {
     const { owner, priya, leaseId } = await setup('ENDED');
     const invoiceId = await addInvoice(leaseId, 901, { status: 'PAID' });
     expect((await api(owner).post(`/tenants/${priya}/archive`, {})).status).toBe(200);
 
     const res = await credit(owner, invoiceId, 100_000);
-    expect(res.status).toBe(201);
-    expect(res.body.credit.balancePaise).toBe(100_000);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({
+      code: 'ARCHIVED',
+      message: 'Priya Sharma is archived. Unarchive them before issuing this credit note.',
+    });
+    expect(await prisma.creditTransaction.count()).toBe(0);
     await expectLedgerConsistent(leaseId);
   });
 });

@@ -6,6 +6,7 @@ import { formatRupees } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
 import type { AppliedCredit } from '../credit/credit.apply.js';
 import { lockLeaseForUpdate } from '../leases/leases.locks.js';
+import { assertNoArchivedMember } from '../leases/leases.members.js';
 import { creditedSoFar } from './invoices.corrections.js';
 import { writeCreditNote } from './invoices.creditNotes.write.js';
 import type { CreateCreditNoteBody } from './invoices.schemas.js';
@@ -29,8 +30,9 @@ export interface CreditNoteResult {
   credit: AppliedCredit; // where the credit went, and what's left on the lease
 }
 
-// No archived-member check, unlike a charge: a credit note only lowers what the lease owes,
-// so "an archived tenant owes nothing" (leases.members.ts) can't be broken by one.
+// An archived member is refused (piece 27c), like a charge. A lease with an archived member
+// owes nothing, so the credit note would leave credit owed to an archived tenant, which SPEC
+// rule 6 forbids. The Owner unarchives them first.
 export async function issueCreditNote(
   invoiceId: string,
   body: CreateCreditNoteBody,
@@ -48,6 +50,7 @@ export async function issueCreditNote(
     }
     const { leaseId } = target;
     await lockLeaseForUpdate(tx, leaseId);
+    await assertNoArchivedMember(tx, leaseId, { action: 'issuing this credit note' });
 
     // Read again under the lock: another credit note or a void may have just committed.
     const invoice = await tx.invoice.findUniqueOrThrow({

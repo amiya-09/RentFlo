@@ -4,6 +4,8 @@ import {
   deductHandler,
   getDepositHandler,
   listDepositsHandler,
+  refundHandler,
+  reverseRefundHandler,
   settleHandler,
 } from './deposits.controller.js';
 
@@ -17,4 +19,6 @@ depositsRouter.use(requireAuth, requireRole('OWNER'));
 depositsRouter.get('/', listDepositsHandler);
 depositsRouter.get('/:id', getDepositHandler);
 depositsRouter.post('/:id/deductions', deductHandler);
+depositsRouter.post('/:id/refunds', refundHandler); // piece 27c
+depositsRouter.post('/:id/refunds/:refundId/reverse', reverseRefundHandler);
 depositsRouter.post('/:id/settle', settleHandler);

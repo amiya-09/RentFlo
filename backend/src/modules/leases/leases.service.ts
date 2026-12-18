@@ -141,7 +141,8 @@ export type LeaseAction =
   | 'RENEW'
   | 'RAISE_CHARGE' // POST /invoices (piece 20)
   | 'GENERATE_RENT' // POST /invoices/generate (piece 21)
-  | 'ACTIVATE'; // POST /leases/:id/activate (piece 22)
+  | 'ACTIVATE' // POST /leases/:id/activate (piece 22)
+  | 'REFUND_CREDIT'; // POST /leases/:id/credit/refunds (piece 27c); not from the status alone
 
 // readonly T[]: an array that can't be changed (no push, no index assignment). This table
 // is shared by every response, so code that edited one list in place would change it for
@@ -162,6 +163,21 @@ const ALLOWED_ACTIONS: Record<LeaseStatus, readonly LeaseAction[]> = {
 function allowedActionsFor(status: LeaseStatus, previousLeaseId: string | null): LeaseAction[] {
   const actions = ALLOWED_ACTIONS[status];
   return previousLeaseId === null ? [...actions] : actions.filter((a) => a !== 'ACTIVATE');
+}
+
+// Credit with nowhere to go: the lease has ended, and its deposit is settled or never existed
+// (while it's being settled, credit joins the deposit and is refunded from there). Unlike the
+// status table above, this one is exact: the refund endpoint checks the same three things.
+function canRefundCredit(row: {
+  status: LeaseStatus;
+  creditBalancePaise: number;
+  deposit: { status: DepositStatus } | null;
+}): boolean {
+  return (
+    row.status === 'ENDED' &&
+    row.creditBalancePaise > 0 &&
+    (row.deposit === null || row.deposit.status === 'SETTLED')
+  );
 }
 
 function toLeaseDetail(row: LeaseDetailRow, now: Date, money: LeaseMoney): LeaseDetail {
@@ -191,7 +207,10 @@ function toLeaseDetail(row: LeaseDetailRow, now: Date, money: LeaseMoney): Lease
     renewedBy: row.renewals[0] ?? null,
     creditBalancePaise: row.creditBalancePaise,
     deposit: row.deposit === null ? null : { ...row.deposit, requiredPaise: row.depositPaise },
-    allowedActions: allowedActionsFor(row.status, row.previousLeaseId),
+    allowedActions: [
+      ...allowedActionsFor(row.status, row.previousLeaseId),
+      ...(canRefundCredit(row) ? (['REFUND_CREDIT'] as const) : []),
+    ],
     ...money,
   };
 }

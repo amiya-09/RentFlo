@@ -2,9 +2,11 @@ import type { Prisma } from '../../../generated/prisma/client.js';
 import { AppError, atField, type ErrorDetail } from '../../lib/AppError.js';
 import { rosterOrder, type LeaseMember } from './leases.views.js';
 
-// "An archived tenant owes nothing" (SPEC rule 6) must stay true after the archive, not
-// only at the moment of archiving. So money may not be added to a lease while any member is
-// archived: a CHARGE invoice (piece 20), activation (22), a payment reversal in piece 25.
+// "An archived tenant owes nothing and is owed nothing" (SPEC rule 6) must stay true after
+// the archive, not only at the moment of archiving. So money may not be added to a lease, on
+// either side, while any member is archived: a CHARGE invoice (piece 20), activation (22), a
+// payment reversal (25), and since piece 27c a payment, a credit note and undoing a credit
+// refund, which would each leave credit on the lease.
 // The Owner unarchives the tenant first (Phase 4 Q5: the existing ARCHIVED code, naming them).
 //
 // In practice only an ENDED lease can have an archived member (archive refuses open and

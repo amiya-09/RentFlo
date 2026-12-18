@@ -1,7 +1,13 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
+import type {
+  DepositTransactionType,
+  OutgoingPaymentMethod,
+} from '../../../generated/prisma/enums.js';
+import { DEPOSIT_SIGN } from './deposits.rules.js';
 
-// The deposit ledger rows a deduction writes, and the ones that undo it (ARCHITECTURE §2.7).
-// Each changes the cached balance by the row's amount, in the same transaction.
+// The deposit ledger rows that deductions and refunds write, and the ones that undo them
+// (ARCHITECTURE §2.7). Each changes the cached balance by the row's amount, in the same
+// transaction. Callers pass positive amounts; the row's type decides the sign (DEPOSIT_SIGN).
 //
 // PRECONDITION: the caller holds the Lease FOR UPDATE and the deposit is IN_SETTLEMENT.
 
@@ -13,22 +19,32 @@ export type DepositEntry = {
   balancePaise: number; // the deposit's balance afterwards
 };
 
+// Omit<T, K> is T without the fields named in K: the row's other columns, which each writer
+// below fills in, minus the two this function decides itself.
+type RowFields = Omit<Prisma.DepositTransactionUncheckedCreateInput, 'type' | 'amountPaise'>;
+
 async function write(
   tx: Prisma.TransactionClient,
-  data: Prisma.DepositTransactionUncheckedCreateInput,
+  type: DepositTransactionType,
+  magnitudePaise: number, // positive
+  fields: RowFields,
 ): Promise<DepositEntry> {
-  const row = await tx.depositTransaction.create({ data, select: { id: true } });
+  const amountPaise = DEPOSIT_SIGN[type] * magnitudePaise;
+  const row = await tx.depositTransaction.create({
+    data: { ...fields, type, amountPaise },
+    select: { id: true },
+  });
   // Relative, as everywhere: if a caller ever forgot the lock, Deposit_balance (>= 0) would
   // refuse a second deduction of the same money instead of one update losing the other.
   const deposit = await tx.deposit.update({
-    where: { id: data.depositId },
-    data: { balancePaise: { increment: data.amountPaise } },
+    where: { id: fields.depositId },
+    data: { balancePaise: { increment: amountPaise } },
     select: { balancePaise: true },
   });
   return {
-    depositId: data.depositId,
+    depositId: fields.depositId,
     depositTransactionId: row.id,
-    amountPaise: data.amountPaise,
+    amountPaise,
     balancePaise: deposit.balancePaise,
   };
 }
@@ -39,7 +55,8 @@ export function writeDeduction(
   tx: Prisma.TransactionClient,
   entry: { depositId: string; paymentId: string; amountPaise: number; occurredOn: Date },
 ): Promise<DepositEntry> {
-  return write(tx, { ...entry, type: 'DEDUCTION', amountPaise: -entry.amountPaise });
+  const { amountPaise, ...fields } = entry;
+  return write(tx, 'DEDUCTION', amountPaise, fields);
 }
 
 // The money goes back into the deposit, because that payment is being reversed. Dated the day
@@ -54,5 +71,41 @@ export function undoDeduction(
     occurredOn: Date;
   },
 ): Promise<DepositEntry> {
-  return write(tx, { ...entry, type: 'DEDUCTION_REVERSAL' });
+  const { amountPaise, ...fields } = entry;
+  return write(tx, 'DEDUCTION_REVERSAL', amountPaise, fields);
+}
+
+// Money paid back to one of the lease's tenants (piece 27c). `occurredOn` is the day it was
+// paid; `number` comes from the REFUND counter.
+export function writeRefund(
+  tx: Prisma.TransactionClient,
+  entry: {
+    depositId: string;
+    amountPaise: number;
+    number: string;
+    requestId: string;
+    payeeTenantId: string;
+    refundMethod: OutgoingPaymentMethod;
+    reference: string | null;
+    occurredOn: Date;
+  },
+): Promise<DepositEntry> {
+  const { amountPaise, ...fields } = entry;
+  return write(tx, 'REFUND', amountPaise, fields);
+}
+
+// A refund entered wrongly, or a transfer that bounced: the money is back in the deposit.
+// `reversesId` is unique, so the database refuses a second reversal of the same refund.
+export function undoRefund(
+  tx: Prisma.TransactionClient,
+  entry: {
+    depositId: string;
+    reversesId: string;
+    amountPaise: number;
+    reason: string;
+    occurredOn: Date;
+  },
+): Promise<DepositEntry> {
+  const { amountPaise, ...fields } = entry;
+  return write(tx, 'REFUND_REVERSAL', amountPaise, fields);
 }

@@ -319,7 +319,7 @@ describe('POST /invoices/:id/payments', () => {
     expect(await counterRows()).toEqual([{ key: 'RECEIPT:2027', value: 1 }]);
   });
 
-  it('works on an ENDED lease, even when a member is archived', async () => {
+  it('refuses a lease with an archived member: the money would be owed to them', async () => {
     const { owner, flats, priya } = await setup();
     const rahul = await newTenant(owner, 'Rahul Verma', 'rahul@example.com');
     const leaseId = await addLeaseWithRoster(flats[1]!, 'ENDED', [
@@ -329,11 +329,17 @@ describe('POST /invoices/:id/payments', () => {
     const invoiceId = await addInvoice(leaseId, 901);
     // Archive refuses while the lease owes money, so this state needs a direct write.
     await prisma.tenant.update({ where: { id: rahul }, data: { archivedAt: new Date() } });
-    // The archived member themselves may be the payer: old rent finally handed over.
-    const res = await pay(owner, invoiceId, bodyFor(rahul));
-    expect(res.status).toBe(201);
-    expect(res.body.payment.payer).toEqual({ id: rahul, name: 'Rahul Verma' });
-    expect(res.body.invoice.status).toBe('PAID');
+    // Even old rent finally handed over: the Owner unarchives first (piece 27c), so a payment
+    // can never leave credit owed to an archived tenant.
+    const res = await pay(owner, invoiceId, bodyFor(priya));
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({
+      code: 'ARCHIVED',
+      message: 'Rahul Verma is archived. Unarchive them before recording this payment.',
+    });
+    expect(await prisma.payment.count()).toBe(0);
+    await prisma.tenant.update({ where: { id: rahul }, data: { archivedAt: null } });
+    expect((await pay(owner, invoiceId, bodyFor(rahul))).status).toBe(201);
   });
 
   it('refuses bad bodies, unknown invoices, tenants and anonymous calls', async () => {

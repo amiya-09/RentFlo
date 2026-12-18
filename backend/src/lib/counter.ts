@@ -8,13 +8,16 @@ import type { Prisma } from '../../generated/prisma/client.js';
 // leave a hole in the numbering, which an auditor reads as a missing (deleted?) invoice.
 //
 // Each kind counts on its own row, so credit notes and invoices don't queue behind each
-// other. RECEIPT numbers money received (piece 25); credit and deposit entries get none.
-export type CounterKind = 'INVOICE' | 'CREDIT_NOTE' | 'RECEIPT';
+// other. RECEIPT numbers money received (piece 25), REFUND money paid back to the tenants
+// (piece 27c: one series for deposit and credit refunds; a cash refund has no UTR, so this is
+// its only reference). Other credit and deposit entries get none.
+export type CounterKind = 'INVOICE' | 'CREDIT_NOTE' | 'RECEIPT' | 'REFUND';
 
 const PREFIX = {
   INVOICE: 'INV',
   CREDIT_NOTE: 'CN',
   RECEIPT: 'RCPT',
+  REFUND: 'RFD',
 } as const satisfies Record<CounterKind, string>;
 
 // A template literal type: the string pattern "<a CounterKind>:<a number>". 'INVOICE:2026'
@@ -41,11 +44,11 @@ export function formatNumber(kind: CounterKind, year: number, value: number): st
 // holding it must never wait for any other lock but a later Counter row: after it, only rows
 // of the lease the caller already holds FOR UPDATE are written (the new invoice, credit note
 // or payment, and the credit applied to that lease's invoices). Its callers are issueInvoice,
-// writeCreditNote and recordPayment.
+// writeCreditNote, recordPayment and the two refunds (refundFromDeposit, refundCredit).
 //
-// Two kinds in one transaction are taken in key order (CREDIT_NOTE, INVOICE, RECEIPT), so two
-// transactions can't each hold what the other wants. endLease is the one that takes two: all
-// its credit notes, then its invoices (race R-2ctr).
+// Two kinds in one transaction are taken in key order (CREDIT_NOTE, INVOICE, RECEIPT, REFUND),
+// so two transactions can't each hold what the other wants. endLease is the one that takes
+// two: all its credit notes, then its invoices (race R-2ctr). A refund takes only REFUND.
 export async function allocateNumber(
   tx: Prisma.TransactionClient,
   kind: CounterKind,

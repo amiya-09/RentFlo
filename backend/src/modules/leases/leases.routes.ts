@@ -1,6 +1,10 @@
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../../middleware/requireAuth.js';
-import { getLeaseCreditHandler } from '../credit/credit.controller.js';
+import {
+  getLeaseCreditHandler,
+  refundCreditHandler,
+  reverseCreditRefundHandler,
+} from '../credit/credit.controller.js';
 import {
   activateLeaseHandler,
   cancelLeaseHandler,
@@ -26,6 +30,8 @@ leasesRouter.get('/', listLeasesHandler);
 leasesRouter.post('/', createLeaseHandler);
 leasesRouter.get('/:id', getLeaseHandler);
 leasesRouter.get('/:id/credit', getLeaseCreditHandler); // balance and statement (piece 24)
+leasesRouter.post('/:id/credit/refunds', refundCreditHandler); // piece 27c
+leasesRouter.post('/:id/credit/refunds/:refundId/reverse', reverseCreditRefundHandler);
 leasesRouter.patch('/:id', updateLeaseHandler);
 leasesRouter.put('/:id/tenants', replaceLeaseTenantsHandler);
 leasesRouter.post('/:id/activate', activateLeaseHandler);

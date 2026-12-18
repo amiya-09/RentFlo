@@ -16,6 +16,7 @@ import {
 import { getInvoice } from '../invoices/invoices.service.js';
 import type { InvoiceDetail } from '../invoices/invoices.views.js';
 import { lockLeaseForUpdate } from '../leases/leases.locks.js';
+import { assertNoArchivedMember } from '../leases/leases.members.js';
 import { readPayable } from './payments.reads.js';
 import type { RecordPaymentBody } from './payments.schemas.js';
 import { getPaymentItem } from './payments.service.js';
@@ -69,8 +70,9 @@ async function findReplay(
   return { id: stored.id };
 }
 
-// No archived-member check, unlike a charge: a payment only lowers what the lease owes, so
-// "an archived tenant owes nothing" (leases.members.ts) can't be broken by one.
+// An archived member is refused (piece 27c), like a charge. A lease with an archived member
+// owes nothing, so all of the money would become credit: owed to an archived tenant, which
+// SPEC rule 6 forbids. The Owner unarchives them first.
 async function recordInTransaction(
   tx: Prisma.TransactionClient,
   invoiceId: string,
@@ -102,6 +104,7 @@ async function recordInTransaction(
     return { paymentId: replay.id, credit: null };
   }
 
+  await assertNoArchivedMember(tx, leaseId, { action: 'recording this payment' });
   const { invoice, availablePaise } = await readPayable(tx, invoiceId);
   if (invoice.status === 'VOID') {
     throw new AppError(

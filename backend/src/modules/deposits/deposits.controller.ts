@@ -2,7 +2,9 @@ import type { Request, Response } from 'express';
 import { clientIp } from '../../lib/clientIp.js';
 import { parseIdParam } from '../../lib/validation.js';
 import { getAuth } from '../../middleware/requireAuth.js';
+import { refundBodySchema, reverseRefundBodySchema } from '../refunds/refunds.schemas.js';
 import { deductFromDeposit } from './deposits.deduct.js';
+import { refundFromDeposit, reverseDepositRefund } from './deposits.refund.js';
 import { deductBodySchema, listDepositsQuerySchema } from './deposits.schemas.js';
 import { getDeposit, listDeposits } from './deposits.service.js';
 import { settleDeposit } from './deposits.settle.js';
@@ -34,4 +36,23 @@ export async function deductHandler(req: Request, res: Response): Promise<void> 
 export async function settleHandler(req: Request, res: Response): Promise<void> {
   const depositId = parseIdParam(req.params, 'Deposit');
   res.status(200).json(await settleDeposit(depositId, getAuth(req), clientIp(req)));
+}
+
+// POST /deposits/:id/refunds. 201 { deposit, refundId, created: true } when it's made now;
+// 200 { …, created: false } when this requestId already made it.
+export async function refundHandler(req: Request, res: Response): Promise<void> {
+  const depositId = parseIdParam(req.params, 'Deposit');
+  const body = refundBodySchema.parse(req.body);
+  const result = await refundFromDeposit(depositId, body, getAuth(req), clientIp(req));
+  res.status(result.created ? 201 : 200).json(result);
+}
+
+// POST /deposits/:id/refunds/:refundId/reverse. 200 { deposit }.
+export async function reverseRefundHandler(req: Request, res: Response): Promise<void> {
+  const depositId = parseIdParam(req.params, 'Deposit');
+  const refundId = parseIdParam({ id: req.params.refundId }, 'Refund');
+  const body = reverseRefundBodySchema.parse(req.body);
+  res
+    .status(200)
+    .json(await reverseDepositRefund(depositId, refundId, body, getAuth(req), clientIp(req)));
 }

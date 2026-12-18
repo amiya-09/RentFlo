@@ -68,6 +68,7 @@ export const depositDetailSelect = {
       refundMethod: true,
       reference: true,
       reversesId: true,
+      reversedBy: { select: { id: true } },
       occurredOn: true,
       createdAt: true,
       payee: { select: { id: true, user: { select: { name: true } } } },
@@ -103,9 +104,11 @@ export interface DepositListItem {
 }
 
 // What the Owner can do, named after the endpoints. Worked out from the same plan the actions
-// check against, so a button shown is a button that works (piece 27c adds REFUND).
-export type DepositAction = 'DEDUCT' | 'SETTLE';
-export type DepositEntryAction = 'REVERSE'; // a deduction: POST /payments/:paymentId/reverse
+// check against, so a button shown is a button that works.
+export type DepositAction = 'DEDUCT' | 'REFUND' | 'SETTLE';
+// A DEDUCTION: POST /payments/:paymentId/reverse. A REFUND (piece 27c):
+// POST /deposits/:id/refunds/:refundId/reverse.
+export type DepositEntryAction = 'REVERSE';
 
 export interface DepositEntryView {
   id: string;
@@ -128,7 +131,8 @@ export interface DepositEntryView {
   refundMethod: OutgoingPaymentMethod | null;
   reference: string | null;
   payee: { id: string; name: string } | null;
-  reversesId: string | null;
+  reversesId: string | null; // a REFUND_REVERSAL: the refund it undoes
+  reversedById: string | null; // a REFUND: the row that undid it, if any
   allowedActions: DepositEntryAction[];
 }
 
@@ -191,7 +195,9 @@ function toEntries(row: DepositDetailRow): DepositEntryView[] {
     balance += entry.amountPaise;
     const { payment } = entry;
     const undoable =
-      settling && entry.type === 'DEDUCTION' && payment !== null && payment.status === 'SUCCEEDED';
+      settling &&
+      ((entry.type === 'DEDUCTION' && payment !== null && payment.status === 'SUCCEEDED') ||
+        (entry.type === 'REFUND' && entry.reversedBy === null));
     return {
       id: entry.id,
       type: entry.type,
@@ -215,6 +221,7 @@ function toEntries(row: DepositDetailRow): DepositEntryView[] {
       reference: entry.reference,
       payee: entry.payee === null ? null : { id: entry.payee.id, name: entry.payee.user.name },
       reversesId: entry.reversesId,
+      reversedById: entry.reversedBy?.id ?? null,
       allowedActions: undoable ? ['REVERSE'] : [],
     };
   });
@@ -252,6 +259,9 @@ export function toDepositDetail(row: DepositDetailRow, unpaid: UnpaidRow[]): Dep
     };
     if (plan.rows.some((proposal) => proposal.proposedPaise > 0)) {
       allowedActions.push('DEDUCT');
+    }
+    if (plan.refundDuePaise > 0) {
+      allowedActions.push('REFUND');
     }
     if (plan.canSettle) {
       allowedActions.push('SETTLE');

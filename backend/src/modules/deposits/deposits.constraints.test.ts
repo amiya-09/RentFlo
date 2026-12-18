@@ -7,6 +7,7 @@ import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
 import { addInvoice } from '../../test/invoiceHelpers.js';
 import { addLeaseWithRoster, flatsOnOneFloor, newTenant } from '../../test/leaseHelpers.js';
 import { ownerToken } from '../../test/propertyHelpers.js';
+import { DEPOSIT_SIGN } from './deposits.rules.js';
 
 // What the database itself refuses in a deposit's settlement (piece 27a, ARCHITECTURE §2.5),
 // checked with direct inserts so it holds even if a service check is ever missed. COLLECTION
@@ -160,5 +161,32 @@ describe('DepositTransaction_sign', () => {
     await expect(refund({ amountPaise: 500, number: 'RFD-2026-000002' })).rejects.toThrow(
       'DepositTransaction_sign',
     );
+  });
+});
+
+// DEPOSIT_SIGN (piece 27c) decides the sign every writer stores. It must say what the
+// database's sign CHECK says, for every ledger type. The CHECK's own text is read from the
+// catalog and evaluated over every (type, ±1) pair, so a migration that changes it, or a new
+// type added to one side only, fails here.
+describe('DepositTransaction_sign and DEPOSIT_SIGN agree', () => {
+  it('each type is allowed exactly the sign the table gives it', async () => {
+    const [constraint] = await prisma.$queryRaw<{ definition: string }[]>`
+      SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint
+      WHERE conname = 'DepositTransaction_sign'`;
+    const condition = constraint!.definition.replace(/^CHECK /, '');
+    // The condition comes from the database itself, not from a request, so building the
+    // query from it is safe here.
+    const allowed = await prisma.$queryRawUnsafe<{ type: string; sign: number }[]>(`
+      SELECT type::text AS type, "amountPaise" AS sign FROM (
+        SELECT t AS type, s AS "amountPaise"
+        FROM unnest(enum_range(NULL::"DepositTransactionType")) AS t
+        CROSS JOIN (VALUES (1), (-1)) AS v(s)
+      ) AS probe
+      WHERE ${condition}
+      ORDER BY 1`);
+    const expected = Object.entries(DEPOSIT_SIGN)
+      .map(([type, sign]) => ({ type, sign }))
+      .sort((a, b) => a.type.localeCompare(b.type));
+    expect(allowed).toEqual(expected);
   });
 });

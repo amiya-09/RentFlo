@@ -32,7 +32,7 @@ export type ErrorCode =
   | 'FLAT_OCCUPIED' // activate while the flat has another ACTIVE or NOTICE lease (the message names it)
   | 'TERM_ENDED' // activate a draft whose endDate is already past → change the end date or cancel
   | 'VOID_BLOCKED' // void on an invoice with money paid, a payment pending or a credit note → credit note instead
-  | 'NOT_REVERSIBLE' // reverse on an online payment or a deposit adjustment, which are undone another way
+  | 'NOT_REVERSIBLE' // reverse on an online payment: the money arrived, so it's refunded instead
   | 'CREDIT_SPENT' // reverse a payment whose excess has been used as credit (the message says what to reverse first)
   | 'DEPOSIT_INVOICE' // credit note or void on a DEPOSIT invoice, which follows the deposit's own rules
   | 'DEPOSIT_NOT_EMPTY' // settle a deposit that still holds money (or would, once waiting credit is swept in) → deduct or refund it first

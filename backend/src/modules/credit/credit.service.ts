@@ -1,5 +1,9 @@
 import { Prisma } from '../../../generated/prisma/client.js';
-import type { CreditTransactionType, PaymentMethod } from '../../../generated/prisma/enums.js';
+import type {
+  CreditTransactionType,
+  OutgoingPaymentMethod,
+  PaymentMethod,
+} from '../../../generated/prisma/enums.js';
 import { notFound } from '../../lib/AppError.js';
 import { toDateOnly } from '../../lib/dates.js';
 import { pageWhere, toPage, type Page, type PageQuery } from '../../lib/pagination.js';
@@ -21,14 +25,54 @@ export interface CreditEntry {
   // The invoice it's about: the one a credit note lowered, or the one the payment was on.
   invoice: { id: string; number: string } | null;
   payment: { id: string; method: PaymentMethod } | null;
+  // A REFUND (piece 27c): who got the money and how. On a REFUND_REVERSAL, the refund it undid.
+  refund: CreditRefundView | null;
+  reversedById: string | null; // a REFUND: the row that undid it, if any
+  // REVERSE on a refund not yet undone: POST /leases/:id/credit/refunds/:refundId/reverse
+  allowedActions: 'REVERSE'[];
+}
+
+export interface CreditRefundView {
+  id: string;
+  number: string;
+  method: OutgoingPaymentMethod;
+  reference: string | null;
+  payee: { id: string; name: string };
 }
 
 export interface LeaseCredit extends Page<CreditEntry> {
   balancePaise: number;
 }
 
+const refundSelect = {
+  id: true,
+  number: true,
+  refundMethod: true,
+  reference: true,
+  payee: { select: { id: true, user: { select: { name: true } } } },
+} satisfies Prisma.CreditTransactionSelect;
+
+type RefundRow = Prisma.CreditTransactionGetPayload<{ select: typeof refundSelect }>;
+
+// null unless it's a REFUND, whose number, method and payee are always set (CHECK).
+function toRefundView(row: RefundRow & { type: CreditTransactionType }): CreditRefundView | null {
+  if (row.type !== 'REFUND' || row.payee === null) {
+    return null;
+  }
+  return {
+    id: row.id,
+    number: row.number!,
+    method: row.refundMethod!,
+    reference: row.reference,
+    payee: { id: row.payee.id, name: row.payee.user.name },
+  };
+}
+
 const entryInclude = {
   invoice: { select: { id: true, number: true } },
+  payee: refundSelect.payee,
+  reverses: { select: { ...refundSelect, type: true } },
+  reversedBy: { select: { id: true } },
   payment: {
     select: { id: true, method: true, invoice: { select: { id: true, number: true } } },
   },
@@ -74,9 +118,12 @@ export async function getLeaseCredit(leaseId: string, query: PageQuery): Promise
           reason: row.reason,
           occurredOn: toDateOnly(row.occurredOn),
           createdAt: row.createdAt,
-          creditNoteNumber: row.number,
+          creditNoteNumber: row.type === 'CREDIT_NOTE' ? row.number : null,
           invoice: row.invoice ?? row.payment?.invoice ?? null,
           payment: row.payment === null ? null : { id: row.payment.id, method: row.payment.method },
+          refund: row.reverses === null ? toRefundView(row) : toRefundView(row.reverses),
+          reversedById: row.reversedBy?.id ?? null,
+          allowedActions: row.type === 'REFUND' && row.reversedBy === null ? ['REVERSE'] : [],
         };
         balanceAfter -= row.amountPaise;
         return entry;

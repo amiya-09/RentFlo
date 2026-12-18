@@ -124,6 +124,17 @@ export async function addCredit(leaseId: string, amountPaise: number): Promise<v
 // The sums the database can't check (ARCHITECTURE §2.5), plus the rule that credit is never
 // left beside an invoice it could pay. `creditWaits` skips that last rule, for its one
 // exception: reversing a CREDIT payment puts the credit back on the lease without using it.
+// Each refund reversal undoes exactly the refund it names, all of it, and on the same ledger.
+function expectRefundsUndoneWhole(
+  rows: { id: string; type: string; amountPaise: number; reversesId: string | null }[],
+): void {
+  for (const row of rows.filter((r) => r.type === 'REFUND_REVERSAL')) {
+    const refund = rows.find((r) => r.id === row.reversesId);
+    expect(refund?.type, 'a refund reversal names a refund').toBe('REFUND');
+    expect(row.amountPaise, 'a refund is undone whole').toBe(-refund!.amountPaise);
+  }
+}
+
 export async function expectLedgerConsistent(
   leaseId: string,
   { creditWaits = false }: { creditWaits?: boolean } = {},
@@ -138,6 +149,7 @@ export async function expectLedgerConsistent(
   });
   const ledger = lease.creditTransactions.reduce((sum, row) => sum + row.amountPaise, 0);
   expect(lease.creditBalancePaise, 'balance = Σ ledger').toBe(ledger);
+  expectRefundsUndoneWhole(lease.creditTransactions);
   for (const invoice of lease.invoices) {
     const sumOf = (status: string, field: 'amountPaise' | 'appliedPaise') =>
       invoice.payments.filter((p) => p.status === status).reduce((sum, p) => sum + p[field], 0);
@@ -186,9 +198,17 @@ export async function expectLedgerConsistent(
     const deducted = adjustments
       .filter((payment) => payment.status === 'SUCCEEDED')
       .reduce((sum, payment) => sum + payment.amountPaise, 0);
-    expect(balancePaise, 'deposit = paid on DEPOSIT invoices + swept credit − deducted').toBe(
-      collected + swept - deducted,
-    );
+    expectRefundsUndoneWhole(transactions);
+    const refunded = -transactions
+      .filter((row) => row.type === 'REFUND' || row.type === 'REFUND_REVERSAL')
+      .reduce((sum, row) => sum + row.amountPaise, 0);
+    expect(
+      balancePaise,
+      'deposit = paid on DEPOSIT invoices + swept credit − deducted − refunded',
+    ).toBe(collected + swept - deducted - refunded);
+    if (status === 'SETTLED') {
+      expect(balancePaise, 'nothing left in a settled deposit').toBe(0);
+    }
     if (lease.status !== 'ENDED') {
       expect(status, 'deposit status').toBe(depositStatusFor(balancePaise, lease.depositPaise));
     } else {
