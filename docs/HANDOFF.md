@@ -158,7 +158,9 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 28d | End a lease the tenants backed out of | `af720c8` | 757 |
 | 28e | Change a live lease's deposit | the commit before this handoff | 769 |
 
-**Phase 4 complete.** The agreement PDF moved to Phase 8 (piece 29 was dropped).
+**Phase 4 complete.**
+
+**The rental agreement PDF isn't dropped: it moved from Phase 4 (old piece 29) to Phase 8.** Only the number 29 is retired, so Phase 5 starts at piece 30. ARCHITECTURE §2.4 freezes the agreement at activation, so Phase 8 must also decide what leases activated before it get.
 
 **Next:**
 - **Phase 5 (online payments):** Razorpay checkout, the webhook and the poll, idempotent captures through `payInvoice`, and every obligation in section 9 "Phase 5 obligations". Plan it piece by piece, as before.
