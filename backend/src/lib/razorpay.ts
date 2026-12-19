@@ -57,7 +57,7 @@ const errorSchema = z.object({ error: z.object({ code: z.string(), description: 
 const CAPTURE_WITHIN_MINUTES = 7200;
 
 // JSON text → a value of unknown shape, or undefined when it isn't JSON.
-function parseJson(text: string): unknown {
+export function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {

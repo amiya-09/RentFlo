@@ -9,7 +9,7 @@ import {
 } from '../../lib/dates.js';
 import { isLiveStatus, LIVE_LEASE_STATUSES } from '../../lib/occupancy.js';
 import { prisma } from '../../lib/prisma.js';
-import type { Actor } from '../invoices/invoices.issue.js';
+import { SYSTEM } from '../invoices/invoices.issue.js';
 import { ensureRentInvoice, type EnsureRentResult } from '../invoices/invoices.rent.js';
 import { lockLeaseForUpdate } from '../leases/leases.locks.js';
 
@@ -20,8 +20,6 @@ import { lockLeaseForUpdate } from '../leases/leases.locks.js';
 //
 // Imports only lock, invoice and date modules, never the leases or tenants services: those
 // load the API's Redis client, which the worker doesn't use.
-
-const SYSTEM: Actor = { actorType: 'SYSTEM', actorUserId: null, ip: null };
 
 // What happened to each lease. EnsureRentResult['outcome'] is an indexed access on a union:
 // the type of `outcome` across all its members, 'CREATED' | 'EXISTS' | 'NOT_BILLABLE'. The

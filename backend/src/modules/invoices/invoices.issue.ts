@@ -23,6 +23,9 @@ import {
 // Who issued it, for the audit row: the Owner, or SYSTEM for the job (piece 23).
 export type Actor = Pick<AuditEntry, 'actorType' | 'actorUserId' | 'ip'>;
 
+// Nobody in particular: the billing job, or Razorpay telling us about a payment.
+export const SYSTEM: Actor = { actorType: 'SYSTEM', actorUserId: null, ip: null };
+
 // RENT only: the days billed and the proration inputs, stored so the maths can be re-checked.
 export interface RentPeriod {
   start: Date;

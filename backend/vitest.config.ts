@@ -31,6 +31,7 @@ export default defineConfig({
       // Made up, so the real test keys in .env never reach a test.
       RAZORPAY_KEY_ID: 'rzp_test_madeUpForTests',
       RAZORPAY_KEY_SECRET: 'made-up-razorpay-secret',
+      RAZORPAY_WEBHOOK_SECRET: 'test-only-webhook-secret-at-least-32-chars',
       DATABASE_URL: assertTestDatabaseUrl(process.env['TEST_DATABASE_URL']),
       REDIS_URL: assertTestRedisUrl(process.env['TEST_REDIS_URL']),
     },

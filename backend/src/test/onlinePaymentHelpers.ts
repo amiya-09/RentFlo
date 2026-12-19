@@ -1,5 +1,5 @@
 import { prisma } from '../lib/prisma.js';
-import type { Actor } from '../modules/invoices/invoices.issue.js';
+import { SYSTEM } from '../modules/invoices/invoices.issue.js';
 import {
   applyCapturedPayment,
   type CaptureOutcome,
@@ -10,7 +10,7 @@ import { failPendingPayment, type FailOutcome } from '../modules/payments/paymen
 // Finishing an online payment as the webhook and the poll will (pieces 32b and 34): each call
 // in its own transaction, by SYSTEM.
 
-export const SYSTEM: Actor = { actorType: 'SYSTEM', actorUserId: null, ip: null };
+export { SYSTEM };
 
 // The Razorpay payment id captureOf uses, so a second report of one payment has the same one.
 export function payIdOf(paymentId: string): string {

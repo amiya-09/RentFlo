@@ -66,7 +66,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 ## 3. Status
 
-**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 873 (84 files).**
+**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 917 (87 files).**
 
 **Phase 1:**
 
@@ -170,11 +170,12 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 30b | The four actions refuse while their deposit invoice is being paid online | `f480a48` | 791 |
 | 31a (refactor) | What a successful payment does, shared (`distributePayment`) | `87400c4` | 791 |
 | 31b | Capture and fail an online payment; the Owner sees `captureProblem` and `failureReason` | `68a33d6` | 829 |
-| 32a | The Razorpay client, signature checks, test-keys-only config, the fake | the commit that added this row | 873 |
+| 32a | The Razorpay client, signature checks, test-keys-only config, the fake | `e627a07` | 873 |
+| 32b | The webhook, `POST /webhooks/razorpay` | the commit that added this row | 917 |
 
 **Next:**
-- **32b:** the webhook, `POST /webhooks/razorpay`, and `RAZORPAY_WEBHOOK_SECRET`.
-- **Then 33–38:** 33 portal reads; 34 the poll and the Owner's check; 35 checkout; 36 receipts; 37 portal deposit and credit; 38 refunds. Every obligation in section 9 "Phase 5 obligations" belongs to one of them.
+- **33:** portal reads, `GET /me/invoices` and `GET /me/payments`.
+- **Then 34–38:** 34 the poll and the Owner's check; 35 checkout; 36 receipts; 37 portal deposit and credit; 38 refunds. Every obligation in section 9 "Phase 5 obligations" belongs to one of them.
 - **Then the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
 - Tenant email change is a later piece.
 
@@ -486,19 +487,25 @@ Every promise listed here at the end of Phase 3 was kept in pieces 19–28: the 
 ### Phase 5 obligations (all in one place)
 Sources: ARCHITECTURE §6 items 16, 19 and 20.
 - **Checkout (35)** inserts a payment with a payer, so it locks that Tenant `FOR SHARE`, then the Lease (section 5). *Corrected in 31b:* the webhook and the poll only update a payment, so they lock the Lease alone, and must **not** lock the Tenant after it (that deadlocks against tenant archive: race R-caparch).
-- **A capture** pays through `payInvoice` and is idempotent. **Done in piece 31b:** every caller uses `applyCapturedPayment`. *Left for 32b:* log an `OTHER_CAPTURE`.
+- **A capture** pays through `payInvoice` and is idempotent. **Done in piece 31b:** every caller uses `applyCapturedPayment`. An `OTHER_CAPTURE` is stored and logged by the webhook (32b).
 - **A pending payment that fails** releases its reservation: call `applyLeaseCredit` then, so credit that had to wait is used. **Done in piece 31b** (`failPendingPayment`).
 - **An online payment in progress** on the deposit invoice an action would stop. **Done in piece 30b:** `end`, back-out, renewal activation and a deposit change refuse with 409 `PAYMENT_IN_PROGRESS` (`checkNoPendingPayment`). *Left for 35:* the race of a real checkout against each of them.
 - **A late capture on a CLOSED invoice** has to become credit, not be refused: the money arrived. **Done in piece 31b**, on a VOID one too.
 - **A capture on a lease with an archived member** can't be refused either. **Accepted since piece 31b.** The way out is refunding the credit; no unarchive is needed, because 27c lets a refund go to an archived member. *Left for 34:* the warning, `GET /leases?creditToRefund=true`, and a "late" label for an online payment with `creditedPaise > 0`.
 - **A capture that doesn't match its payment** (amount, currency or order id) is never applied, by any path (ARCHITECTURE §3.3):
   - **31:** `applyCapturedPayment` compares on every attempt, not only the first, and leaves a payment that already has a `captureProblem` as it is, even if a later report matches. The CHECK `Payment_capture_problem` (30a) is the safety net, not the check itself: hitting it would be a 500, and the webhook must answer 200. **Done in piece 31b.**
-  - **Tests:** the same mismatched capture sent again stays unapplied, through `applyCapturedPayment` (31), the webhook (32b) and the daily re-check of FAILED orders (34). *31's test is done.* 34's re-check must not skip flagged payments, or its test would prove nothing.
+  - **Tests:** the same mismatched capture sent again stays unapplied, through `applyCapturedPayment` (31), the webhook (32b) and the daily re-check of FAILED orders (34). *31's and 32b's tests are done.* 34's re-check must not skip flagged payments, or its test would prove nothing.
   - **33:** the portal must not show `captureProblem`.
   - **The Owner's way out until 38:** check it in the Razorpay dashboard, and if the money belongs to the lease, record it by hand as an offline payment with the `pay_…` id as the reference.
   - **38 adds refunding it.** Its plan must also handle one the Owner has already recorded by hand, which must not be refunded as well: nothing links the two rows except that reference.
 
-- **A webhook payment that fails our schema (32b, decided 2026-12-19)** is stored on its `WebhookEvent` (with `error`) and logged, then answered 200, like an unknown event type. Never 500: repeated failures make Razorpay disable the webhook. The poll (34) may stay loud, and does: the client throws a plain `Error`.
+- **A webhook payment that fails our schema (32b, decided 2026-12-19)** is stored on its `WebhookEvent` (with `error`) and logged, then answered 200, like an unknown event type. Never 500: repeated failures make Razorpay disable the webhook. **Done in piece 32b** (ARCHITECTURE §4.4). The poll (34) may stay loud, and does: the client throws a plain `Error`.
+- **Notes for the real run (after 35):**
+  - Razorpay needs a public address, so a tunnel (its docs suggest zrok; it blocks ngrok.io). The path is `/api/v1/webhooks/razorpay`. `razorpay` is refused only in the *domain*.
+  - Enter the same secret as `RAZORPAY_WEBHOOK_SECRET`, and subscribe to `payment.captured`, `order.paid` and `payment.failed` only.
+  - After changing the secret, Razorpay retries older messages with the old one: those get a 400, and the poll recovers the payments.
+  - **If Razorpay disables the webhook after repeated 500s:** fix the cause, then enable it again by hand in the dashboard. The poll recovers missed payments meanwhile.
+  - What needs a look: `SELECT * FROM "WebhookEvent" WHERE error IS NOT NULL`. No screen shows it yet, except a mismatch, which is on the payment; the dashboard (Phase 6) could count them.
 - **The worker (34)** imports `config/razorpayEnv.ts` for the keys, never `env.ts`. Then update the note at the top of `.env.example`.
 
 ### Dashboard items (Phase 6)

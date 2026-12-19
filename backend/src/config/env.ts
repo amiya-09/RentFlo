@@ -4,7 +4,7 @@ import { coreEnvSchema, loadEnv } from './coreEnv.js';
 // The API's variables: the core ones every process needs (coreEnv.ts: NODE_ENV,
 // DATABASE_URL, REDIS_URL) plus the web server's own. `.extend` adds keys to an object
 // schema; the refine below then checks across them.
-const envSchema = coreEnvSchema
+export const envSchema = coreEnvSchema
   .extend({
     // Env vars are always strings, so coerce turns "4000" into the number 4000.
     PORT: z.coerce.number().int().positive().default(4000),
@@ -32,6 +32,12 @@ const envSchema = coreEnvSchema
     // http link would send the one-time token over an unencrypted connection. (The default
     // is http, so forgetting to set it in production also fails here.)
     APP_URL: z.url().default('http://localhost:5173'),
+    // Proves a webhook came from Razorpay (piece 32b). Required, because with an empty secret
+    // anybody could sign a message saying a payment was captured. Here and not in
+    // razorpayEnv.ts, which the worker also loads: only the API receives webhooks.
+    RAZORPAY_WEBHOOK_SECRET: z
+      .string()
+      .min(32, 'RAZORPAY_WEBHOOK_SECRET must be at least 32 characters'),
   })
   .refine((e) => e.NODE_ENV !== 'production' || e.APP_URL.startsWith('https://'), {
     message: 'APP_URL must be an https:// URL in production',

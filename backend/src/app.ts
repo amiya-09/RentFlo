@@ -14,6 +14,7 @@ import { meRouter } from './modules/me/me.routes.js';
 import { floorsRouter } from './modules/property/floors.routes.js';
 import { settingsRouter } from './modules/settings/settings.routes.js';
 import { tenantsRouter } from './modules/tenants/tenants.routes.js';
+import { webhooksRouter } from './modules/webhooks/webhooks.routes.js';
 
 export const app = express();
 
@@ -23,6 +24,8 @@ app.set('trust proxy', env.TRUST_PROXY);
 // credentials: true lets a frontend on another origin (in production) send and receive
 // the refresh cookie. In dev the Vite proxy makes everything same-origin anyway.
 app.use(cors({ origin: env.CORS_ORIGIN, credentials: true }));
+// Before express.json(), which would replace the raw bytes a webhook's signature covers.
+app.use('/api/v1/webhooks', webhooksRouter);
 app.use(express.json());
 
 // Health stays outside the versioned API: load balancers and uptime checks use it.

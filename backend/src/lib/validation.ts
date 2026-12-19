@@ -68,3 +68,10 @@ export const positivePaiseSchema = z.number().int().min(1).max(INT32_MAX);
 
 // Deposits and similar amounts where 0 means "none".
 export const nonNegativePaiseSchema = z.number().int().min(0).max(INT32_MAX);
+
+// A user-defined type guard: the return type `value is Record<string, unknown>` tells
+// TypeScript that when this returns true, `value` is an object whose properties we may
+// read (as `unknown`). It lets us walk data of unknown shape without `any`.
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}

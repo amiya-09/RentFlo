@@ -4,6 +4,7 @@ import { readBillingSettings } from '../../lib/billingSettings.js';
 import { allocateNumber } from '../../lib/counter.js';
 import { toDateOnly, todayIn } from '../../lib/dates.js';
 import { formatRupees } from '../../lib/money.js';
+import type { GatewayPayment } from '../../lib/razorpay.js';
 import { undoIfNull } from '../../lib/savepoint.js';
 import type { Actor } from '../invoices/invoices.issue.js';
 import { isOver } from '../invoices/invoices.rules.js';
@@ -29,6 +30,18 @@ export interface RazorpayCapture {
   // When the tenant paid: the payment's created_at. Razorpay gives no time for the capture
   // itself, and this one is the same whether the webhook or the poll reports it.
   paidAt: Date;
+}
+
+// A captured payment as Razorpay describes it, as a report of money we got. `orderId` apart,
+// because a GatewayPayment may have none and a report always does.
+export function toCapture(payment: GatewayPayment, orderId: string): RazorpayCapture {
+  return {
+    razorpayPaymentId: payment.id,
+    orderId,
+    amountPaise: payment.amountPaise,
+    currency: payment.currency,
+    paidAt: payment.createdAt,
+  };
 }
 
 export type CaptureOutcome =

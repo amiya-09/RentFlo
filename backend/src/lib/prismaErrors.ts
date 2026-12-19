@@ -1,11 +1,5 @@
 import { Prisma } from '../../generated/prisma/client.js';
-
-// A user-defined type guard: the return type `value is Record<string, unknown>` tells
-// TypeScript that when this returns true, `value` is an object whose properties we may
-// read (as `unknown`). It lets us walk an untyped error payload without `any`.
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
+import { isRecord } from './validation.js';
 
 // The name of the constraint a Prisma error with this `code` violated, or undefined if
 // `err` is something else.

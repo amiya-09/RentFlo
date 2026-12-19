@@ -22,7 +22,7 @@ Contents
 | Money | `Int` paise, every field named `…Paise`. The API takes and returns integer paise as JSON numbers; the frontend converts rupees. Zod (`positivePaiseSchema`, `nonNegativePaiseSchema` in `src/lib/validation.ts`) rejects fractions, strings and values above Int32 max with 400. | Floats can't represent 0.1 exactly. Int32 max is ₹2.14 crore per value, which is plenty for one rent, deposit or expense. Sums are done in JS numbers (safe to 2^53). Above Int32 max Postgres fails with "integer out of range", which would surface as a 500. |
 | Calendar dates | `@db.Date` (lease start/end, due date, period, incurredOn). The API takes and returns `YYYY-MM-DD` strings: `dateOnlySchema` (`src/lib/dates.ts`) accepts only real days in 2000–2099 (`2026-02-30` and `2026-2-5` are 400) and turns each into a `Date` at **UTC midnight**, the value Prisma writes to a DATE column as exactly that day; `toDateOnly` turns it back with `toISOString().slice(0, 10)`. Never built from local time. **The test suite runs with `TZ=Asia/Kolkata`** (`vitest.config.ts`; `src/test/setup.ts` refuses to run otherwise). | A due date is a *day*, not an instant. Storing midnight UTC in a timestamp would show the wrong day in IST. A local-time constructor (`new Date(y, m - 1, d)`) in IST gives 18:30 UTC the previous day, so the DATE would be one day early; on a UTC server that bug is invisible, which is why the tests run in IST, where it fails them. |
 | "Today" | The calendar day in the Owner's time zone, `AppSettings.timezone` (Asia/Kolkata). `ownerToday(db)` (`src/lib/today.ts`) reads the setting through `readBillingSettings(db)` (`src/lib/billingSettings.ts`, piece 20a), the one reader of the billing settings (generation day, due day, time zone). It falls back to the column defaults (1, 5, `Asia/Kolkata`) when the settings row doesn't exist yet (a fresh database before the seed, and the test database); a test checks the fallback equals what Postgres fills in. `todayIn(timeZone, now)` (`src/lib/dates.ts`) asks `Intl.DateTimeFormat(...).formatToParts` for the year, month and day in that zone and returns UTC midnight of that day, so it compares directly with stored DATE values; nothing reads the machine's time zone. **Read after the row locks**, so a request that waited across midnight uses the new day. **The one exception is the monthly billing job** (§4.5): it takes no lock before deciding, so it reads today once per run from the `now` it's given (`todayIn(settings.timezone, now)`); a run that crosses midnight still bills the month it started in, and the next hourly run picks up the new day. Route tests fake only `Date` (`vi.useFakeTimers({ toFake: ['Date'] })`) to pin today. | Cron at 00:30 IST is still the previous day in UTC, and at 01:30 IST a notice for "yesterday" must be refused by India's calendar, not the server's. Passing the instant into `todayIn` keeps it a pure function that unit tests call with any instant. |
-| Config | Env vars are validated with Zod at startup; an invalid set prints the problems and exits. `src/config/coreEnv.ts` holds what **every** process needs (`NODE_ENV`, `DATABASE_URL`, `REDIS_URL`); `src/config/env.ts` extends it with the API-only variables (`PORT`, `CORS_ORIGIN`, `JWT_ACCESS_SECRET`, `TRUST_PROXY`, `APP_URL`). Both go through one generic `loadEnv(schema)`. `lib/prisma.ts`, `lib/redis.ts` and `lib/jobRedis.ts` read `coreEnv` (piece 23). `src/config/razorpayEnv.ts` holds Razorpay's two API keys (piece 32a); `server.ts` imports it, so a missing key, or one that isn't `rzp_test_…`, stops the API at startup. | Least privilege: the billing worker imports nothing that loads `env.ts`, so it starts with three variables and never holds the JWT secret. A test checks `coreEnv` accepts only those three and refuses a missing URL. The Razorpay keys aren't in `env.ts` because the worker needs them too (the poll, piece 34), and not the JWT secret. |
+| Config | Env vars are validated with Zod at startup; an invalid set prints the problems and exits. `src/config/coreEnv.ts` holds what **every** process needs (`NODE_ENV`, `DATABASE_URL`, `REDIS_URL`); `src/config/env.ts` extends it with the API-only variables (`PORT`, `CORS_ORIGIN`, `JWT_ACCESS_SECRET`, `TRUST_PROXY`, `APP_URL`, `RAZORPAY_WEBHOOK_SECRET`). Both go through one generic `loadEnv(schema)`. `lib/prisma.ts`, `lib/redis.ts` and `lib/jobRedis.ts` read `coreEnv` (piece 23). `src/config/razorpayEnv.ts` holds Razorpay's two API keys (piece 32a); `server.ts` imports it, so a missing key, or one that isn't `rzp_test_…`, stops the API at startup. | Least privilege: the billing worker imports nothing that loads `env.ts`, so it starts with three variables and never holds the JWT secret. A test checks `coreEnv` accepts only those three and refuses a missing URL. The Razorpay keys aren't in `env.ts` because the worker needs them too (the poll, piece 34), and not the JWT secret. |
 | Deletion | Every relation is `onDelete: Restrict` | Prisma's default for optional relations is `SetNull`, which would silently orphan an Expense when a Building is deleted. With Restrict, Postgres refuses instead. |
 | Archival | `archivedAt` on Building, Floor, Flat, Tenant, Document, Announcement. `voidedAt` + `voidReason` on Invoice, Expense. | Financial rows (Invoice, InvoiceLine, Payment, Lease, Deposit, DepositTransaction, CreditTransaction, Expense) are never deleted. |
 | Immutability | Issued invoices, invoice lines and ledger rows are never updated | Corrections are new rows: credit notes, reversals and supplementary invoices. This is how accounting systems keep an honest history. |
@@ -47,6 +47,8 @@ Contents
 | The payer's Tenant row (KEY SHARE from `paidByTenantId`) | A tenant archive or edit | No. `recordPayment` takes it before the Lease. Credit payments have no payer. `applyCapturedPayment` and `failPendingPayment` (piece 31b) never want it: they update a payment and leave `paidByTenantId` alone, and Postgres checks a foreign key only when its column changes (race R-caparch, §5). |
 | The audit row | — | No. `AuditLog` has no foreign keys, on purpose. |
 | **Another Counter row** (`end`: CREDIT_NOTE, then INVOICE) | Anyone issuing that kind | **Yes, and it's the only wait.** It's always for a *later* key. Whoever holds that row can itself only wait for a later one still, so a chain of waits always moves forward and ends: it can't come back round to its start. |
+
+**The webhook's event row** (piece 32b) is at the other end: it's inserted first, while its transaction holds nothing, then Lease → Counter as always. Nobody who holds a Lease ever inserts one, so waiting for it can't close a circle.
 
 If `end` took INVOICE first, two transactions could each hold the row the other needs. Race R-2ctr (§5 "Ending a lease") shows that deadlock. Any new step that runs after a Counter has been taken needs a row in this table.
 
@@ -625,8 +627,8 @@ stateDiagram-v2
 | From → To | Trigger | Notes |
 |---|---|---|
 | — → PENDING | Lease member `POST /me/invoices/:id/pay {amountPaise}` | Under a row lock: `amount ≤ available` (§2.7). Creates a Razorpay order. Stores `razorpayOrderId` and `paidByTenantId`. The amount counts as reserved. |
-| PENDING → SUCCEEDED | `payment.captured` / `order.paid` webhook, the reconciliation poll, or the checkout success callback (signature verified) | All three call **one** idempotent function, `applyCapturedPayment(tx, paymentId, capture, actor)`. **The function is built (piece 31b, §5 "Online payments"); its callers come in 32b, 34 and 35.** In one transaction it: guards on status, sets `razorpayPaymentId` (unique), sets `appliedPaise = min(amount, available)`, its own reservation left out, assigns the receipt number, increments `invoice.paidPaise`, recomputes the invoice status, writes a deposit COLLECTION if it's a DEPOSIT invoice, and audits PAYMENT_SUCCEEDED. After commit: receipt email and cache invalidation. |
-| PENDING (payment.failed webhook) | Razorpay reports a failed attempt | Only records `failureReason`. The tenant can retry on the same order, so this is **not** terminal. |
+| PENDING → SUCCEEDED | `payment.captured` / `order.paid` webhook, the reconciliation poll, or the checkout success callback (signature verified) | All three call **one** idempotent function, `applyCapturedPayment(tx, paymentId, capture, actor)`. **The function is built (piece 31b, §5 "Online payments"); the webhook calls it since 32b; the poll (34) and checkout (35) will.** In one transaction it: guards on status, sets `razorpayPaymentId` (unique), sets `appliedPaise = min(amount, available)`, its own reservation left out, assigns the receipt number, increments `invoice.paidPaise`, recomputes the invoice status, writes a deposit COLLECTION if it's a DEPOSIT invoice, and audits PAYMENT_SUCCEEDED. After commit: receipt email and cache invalidation. |
+| PENDING (payment.failed webhook) | Razorpay reports a failed attempt | Only records `failureReason`, and only while PENDING. The tenant can retry on the same order, so this is **not** terminal. **Built (piece 32b)** |
 | PENDING → FAILED | Reconciliation job (no capture after 30 min) or superseded by the same tenant's new checkout | `failPendingPayment` (piece 31b). Releases the reservation, then `applyLeaseCredit`, so credit that had to wait is used at once. Audit PAYMENT_FAILED. |
 | FAILED → SUCCEEDED | A capture webhook arrives after we expired the order | **Money received always wins.** `appliedPaise = min(amount, available)`, and 0 on a VOID or CLOSED invoice, which must not be reopened. Any excess → OVERPAYMENT credit and an Owner alert. **Built (piece 31b)**; the alert is piece 34. |
 | — → SUCCEEDED (offline) | Owner records CASH/UPI_DIRECT/BANK_TRANSFER with `paidOn`, payer, optional `reference`. **Built (piece 25b)** | `appliedPaise = min(amount, available)`. Excess → OVERPAYMENT credit, then `applyLeaseCredit`. `paidAt` stays null: the Owner knows the day, not the moment. Audit PAYMENT_RECORDED_OFFLINE. |
@@ -634,11 +636,11 @@ stateDiagram-v2
 | SUCCEEDED → REFUNDED | Owner refunds a Razorpay payment in full (e.g. the wrong lease was paid) | Invoice recomputed. Deposit or credit REVERSAL row where relevant. Partial refunds aren't needed, because excess never stays on an invoice. |
 | SUCCEEDED → REVERSED | Owner `reverse` with reason. **Built (piece 25c); DEPOSIT_ADJUSTMENT since piece 27b** | **Offline, CREDIT and DEPOSIT_ADJUSTMENT payments** (409 `NOT_REVERSIBLE` for Razorpay: that money must be refunded). A DEPOSIT_ADJUSTMENT only while its deposit is IN_SETTLEMENT; it writes `DEDUCTION_REVERSAL +x`, so the money is back in the deposit and the invoice is owed again. Invoice recomputed, plus a REVERSAL row in the deposit ledger and a REVERSAL or APPLIED_REVERSAL row in the credit ledger. Blocked (409 `CREDIT_SPENT`) if the credit it created has already been spent. **Since piece 27d, while the deposit is IN_SETTLEMENT:** a deposit collection can be reversed (the DEPOSIT invoice becomes CLOSED, not owed), and swept credit is taken back from the deposit (`CREDIT_RETURN`); 409 `DEPOSIT_SPENT` if the deposit no longer holds it. Terminal: a corrected entry is a new payment. |
 
-**A capture that doesn't match the payment (the function is built, piece 31b; its callers come in 32b–35).** `applyCapturedPayment` compares Razorpay's amount, currency (INR) and order id with the stored payment.
+**A capture that doesn't match the payment (built in piece 31b; through the webhook since 32b, the other callers come in 34 and 35).** `applyCapturedPayment` compares Razorpay's amount, currency (INR) and order id with the stored payment.
 - **On a mismatch nothing is applied.** The payment becomes FAILED, which frees the invoice, and `captureProblem` says what differs, with Razorpay's payment id. Audit PAYMENT_FAILED. The webhook still answers 200.
 - **No later path applies it either.** The comparison runs on every attempt (webhook, verify, poll, the Owner's check, the daily re-check of FAILED orders), and a payment that already has a `captureProblem` is left as it is, even if a later report does match. `Payment_capture_problem` backs this up in the database.
 - **The Owner's way out until piece 38:** look the payment up in the Razorpay dashboard. If the money belongs to the lease, record it by hand as an offline payment, with Razorpay's payment id as the reference. The flagged payment stays FAILED, as the history of what happened. Piece 38 adds refunding it.
-- **A second Razorpay payment on an order that's already paid** isn't a mismatch of ours: the answer is `OTHER_CAPTURE` and nothing is written. Razorpay refunds it itself; the caller logs it (32b).
+- **A second Razorpay payment on an order that's already paid** isn't a mismatch of ours: the answer is `OTHER_CAPTURE` and nothing is written. Razorpay refunds it itself; the webhook stores and logs it (§4.4).
 
 ### 3.4 Deposit
 
@@ -747,12 +749,56 @@ Payment succeeded → receipt email to the payer and analytics cache invalidatio
 The analytics cache uses cache-aside keys like `analytics:summary:2026-10`, deleted on payment, invoice, credit, expense or lease events.
 
 ### 4.4 Razorpay webhook handling
-1. The route is mounted with `express.raw()` **before** the global `express.json()`, because the HMAC signature is computed over the exact raw bytes.
-2. Verify `x-razorpay-signature` (HMAC-SHA256 with the webhook secret, constant-time compare). If invalid → 400.
-3. In **one transaction**: `INSERT INTO WebhookEvent (provider, eventId, …)`, then process the event (`applyCapturedPayment`, etc.) and set `processedAt`.
-   - If the insert hits the unique constraint, it's a duplicate delivery of an event already processed: return 200 and stop.
-   - If processing throws, the whole transaction rolls back, including the WebhookEvent row, and we return 500. Razorpay's retry then starts clean.
-4. Return 200 quickly. Slow follow-ups (emails, cache invalidation) are queued after commit.
+**Built in piece 32b** (`src/modules/webhooks/`; tests in `webhooks.routes.test.ts` and `webhooks.races.test.ts`). `POST /api/v1/webhooks/razorpay`.
+
+1. **The raw bytes.** The route is mounted with `express.raw()` **before** the global `express.json()`, because the signature covers the exact bytes. At most 100 KB; above it 413, before any hashing.
+2. **The signature:** `x-razorpay-signature`, HMAC-SHA256 with `RAZORPAY_WEBHOOK_SECRET` (API only, at least 32 characters, required at startup: with an empty secret anybody could sign). Wrong or missing → 400 and one log line. No rate limit: it would turn real payments away.
+3. **One transaction:** insert the `WebhookEvent` with `ON CONFLICT DO NOTHING`, do the work, then set `processedAt` and `error`.
+   - Nothing inserted: we've had this event. 200, stop.
+   - The work throws: everything rolls back, the event row included, and we answer 500. Razorpay's retry starts clean. Stored outside the transaction, that retry would look like a duplicate and the payment would be lost.
+   - The same event twice at once: the second insert waits for the first transaction, then finds a duplicate, or does the work itself if the first rolled back.
+4. **200 `{ received: true }`.** Slow follow-ups (emails, cache invalidation) will be queued after the commit.
+
+**The event id** is the `x-razorpay-event-id` header. Razorpay doesn't promise it's always sent; without it the id is `signature:<the signature>`, which is the same for the same body.
+
+| Event | What we do |
+|---|---|
+| `payment.captured`, `order.paid` | Find our payment by order id → `applyCapturedPayment`, actor SYSTEM. Either one alone is enough |
+| `payment.failed` | `failureReason`, only while the payment is PENDING. It stays PENDING: the tenant can try again on the same order. One conditional update, no Lease lock (no money moves) and no audit row |
+| Anything else | Stored and ignored |
+
+**What the row says.** `processedAt`: we acted on it. `error`: somebody should look; it's logged too. **All of these are 200,** because Razorpay switches a webhook off after 24 hours of failures, and one odd message must not stop every later payment.
+
+| What arrived | `processedAt` | `error` |
+|---|---|---|
+| A capture applied or already applied; a failed attempt | set | – |
+| A capture that doesn't match (§3.3) | set | the same sentence as `captureProblem` |
+| A second capture on a paid order (`OTHER_CAPTURE`) | set | which payment; Razorpay should refund it |
+| An order that isn't ours | – | which order |
+| Not JSON, no event, or a payment the schema refuses | – | which field |
+| A capture event whose payment isn't `captured` | – | the status it had; the poll will find out |
+| An event type we don't use | – | – |
+
+**What is stored** (`webhooks.payload.ts`): of the payment and the order only ids, status, amount, currency, time and failure reason, plus the *names* of all keys, so an unreadable message can be diagnosed. Never the payer's email, phone or UPI id. Razorpay's dashboard has the full message.
+
+**Four layers against paying twice:**
+1. The signature.
+2. The event id. It isn't enough on its own: `payment.captured` and `order.paid` have different ids, the browser and the poll have none, and the header isn't covered by the signature.
+3. The payment's status, read under the Lease lock (`applyCapturedPayment`, §5).
+4. Unique indexes: `razorpayPaymentId`, and one ledger row per payment and type.
+
+**Races,** each 10× on the real code (all pass) and 10× on mutants. The invoice is twice the payment, so paying twice would fit and only our own guards can stop it.
+- **R-evt2,** one event delivered twice at once: both 200, one row, applied once. *Look first, then insert:* 10/10 fail with a 500 for the second. *The duplicate check ignored alone:* 0/10, layer 3 holds. *Layers 2 and 3 both removed:* 10/10 paid twice.
+- **R-evtretry,** the first delivery fails while the second waits: 500 and 200, applied once. *The event stored outside the transaction:* 10/10 fail, the payment is lost.
+- **R-capweb,** the webhook vs another caller of `applyCapturedPayment`, both orders. *The status condition removed alone:* 0/10. *The Lease lock removed alone:* paid once 10/10, but the second request overtakes the first, which the test notices. *Both removed:* 10/10 paid twice.
+- **R-2evt,** `payment.captured` and `order.paid` at once: applied once, two rows. *Lock and condition removed:* 10/10 paid twice.
+- **R-failcap,** `payment.failed` during a capture: no reason on the paid payment. *The status read first, then updated by id:* 10/10 leave "Card declined" on it.
+
+**Mutants run once each:** 28 of 28 caught.
+- *The door:* mounted after `express.json()`; no size limit, or a different one; signature ignored; the API key secret used; a short secret accepted.
+- *Repeats:* no fallback id; an empty id accepted; the duplicate check ignored; the event stored outside the transaction.
+- *The row:* `processedAt` always or never set; `error` not stored, or not logged; a second capture or a mismatch not reported.
+- *The work:* three 200s turned into 500s; `payment.failed` marking the payment FAILED, touching finished ones, or ignored; a missing reason overwriting; the status not checked; `order.paid` ignored; a payment without an order not checked; the whole payment, or objects, stored.
 
 ### 4.5 Monthly billing job (piece 23)
 `runMonthlyBilling(now)` (`src/modules/billing/monthlyBilling.ts`) is a plain function. The BullMQ worker (`src/worker.ts`, `npm run worker`, a separate process) only calls it, and the tests call it directly with a fixed `now`. It imports only lock, invoice and date modules, never the leases or tenants services (those load the API's Redis client).
@@ -1452,7 +1498,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 | POST | /me/payments/:id/verify | T | Checkout success callback: verify the signature, then `applyCapturedPayment` (fast UI feedback; the webhook remains the backstop) |
 | GET | /me/payments | T | Payments on my leases, with payer names (`?leaseId&mine=true`) |
 | GET | /me/payments/:id/receipt | T | Receipt PDF (member of the payment's lease) |
-| POST | /webhooks/razorpay | Public (HMAC-verified) | Razorpay events |
+| POST | /webhooks/razorpay | Public (HMAC-verified) | Razorpay events → 200 `{ received: true }`; 400 bad signature, 413 over 100 KB. **Built (piece 32b, §4.4)** |
 
 **Offline payments (piece 25b)** (`src/modules/payments/`):
 - **`POST /invoices/:id/payments`** (strict body) → **201** `{ payment, invoice, created: true, credit: { createdPaise, applied: [{ invoiceId, number, paymentId, amountPaise }], balancePaise, sweptPaise } }`.
@@ -1503,7 +1549,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
   - **Each guard alone is enough, so each single mutant survives, 0/10.** Without the lock, the second UPDATE waits on the payment row and then matches nothing (covered by the condition). Without the condition, the second request reads REVERSED under the lock.
 - **R-revarch:** a reversal pauses after reading "nobody is archived"; the member's archive waits on the Lease, then sees the unpaid invoice: `[200, 409 ARCHIVE_BLOCKED]`. Without the Lease lock, 10/10 fail with `[200, 200]`: an archived tenant owes money.
 
-**Online payments (piece 31b)** (`payments/payments.capture.ts`, `payments/payments.fail.ts`, `lib/savepoint.ts`; tests in `payments.capture.test.ts`, `payments.fail.test.ts`, `payments.afterEnd.test.ts`, `payments.capture.races.test.ts`). Two functions finish an online payment. They have no endpoint: the webhook (32b), the poll and the Owner's check (34) and checkout (35) call them.
+**Online payments (piece 31b)** (`payments/payments.capture.ts`, `payments/payments.fail.ts`, `lib/savepoint.ts`; tests in `payments.capture.test.ts`, `payments.fail.test.ts`, `payments.afterEnd.test.ts`, `payments.capture.races.test.ts`). Two functions finish an online payment. They have no endpoint: the webhook (32b, §4.4) calls the first; the poll and the Owner's check (34) and checkout (35) will call both.
 - **`applyCapturedPayment(tx, paymentId, { razorpayPaymentId, orderId, amountPaise, currency, paidAt }, actor)`** takes the caller's transaction, so the webhook stores its event and does this together, or neither. It answers one of:
   - `APPLIED { receiptNumber, appliedPaise }`;
   - `ALREADY_APPLIED`: the same Razorpay payment again, nothing written;
@@ -1533,7 +1579,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
   - **R-caparch**, a late capture vs archiving its payer: capture first, the archive is refused (`ARCHIVE_BLOCKED`, there's credit to refund); archive first, the capture still succeeds. A capture that also locks the Tenant *after* the Lease: 10/10 deadlock (`40P01`) in the first order. Without the Lease lock that order fails 10/10 too.
 - **Mutants run once each:** 23, all caught in the end. *The status condition removed* is caught by a test that hands the function an outdated read: it answers `APPLIED` with `RCPT-2026-000002`, where the real code answers `ALREADY_APPLIED`, keeps the caller's `WebhookEvent` row and leaves the Counter at 1. *The savepoint's rollback removed* leaves the Counter at 2. Two mutants first survived and showed weak tests: CLOSED not treated as taking nothing (the deposit's own check hid it, so a deposit change that closes a part-paid invoice is now tested), and R-caparch's Tenant lock (the test paused after both locks; it now pauses right after the Lease).
 
-**The Razorpay client (piece 32a)** (`lib/razorpay.ts`, `lib/razorpaySignature.ts`, `config/razorpayEnv.ts`; the fake in `src/test/fakeRazorpay.ts`). The only code that talks to Razorpay, over plain `fetch`. Nothing calls it yet: 32b uses the webhook signature and the payment schema, 34 the fetch, 35 the order and the checkout signature.
+**The Razorpay client (piece 32a)** (`lib/razorpay.ts`, `lib/razorpaySignature.ts`, `config/razorpayEnv.ts`; the fake in `src/test/fakeRazorpay.ts`). The only code that talks to Razorpay, over plain `fetch`. The webhook (32b) uses its signature check and payment schema; 34 will use the fetch, 35 the order and the checkout signature.
 - **`PaymentGateway`** is a Strategy, as the Mailer: `createOrder({ amountPaise, receipt })` → `{ orderId }`, and `fetchOrderPayments(orderId)` → every attempt on it. Refunds join in piece 38. Never called inside a money transaction, because a lock would be held for as long as Razorpay takes.
 - **An order** is in INR and captured automatically, with both expiry periods at 7200 minutes (5 days).
 - **Answers go through Zod,** which keeps only id, order, status, amount, currency, time and failure reason. The payer's email, phone and UPI id never enter our code. `count=100` is sent with the list, because Razorpay's general default is 10.
