@@ -62,11 +62,11 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 - Remote: **https://github.com/amiya-09/RentFlo.git**, branch `main`.
 - Local path `~/Developer/RentFlo`. Never put the repo in iCloud Drive or a synced folder (iCloud eviction once hung npm, tsc and node).
 - Docker Desktop must be running for `npm test` (Postgres on host port 5433, Redis).
-- **Two processes since piece 23:** `npm run dev` (the API) and **`npm run worker`** (the BullMQ billing worker, `src/worker.ts`), each in its own terminal from `backend/`. The worker needs only `NODE_ENV`, `DATABASE_URL` and `REDIS_URL` (`src/config/coreEnv.ts`); the rest of `.env` is API-only. It registers one hourly schedule (:30 IST) in Redis and bills the current month once the Owner's generation day has come (ARCHITECTURE §4.5).
+- **Two processes since piece 23:** `npm run dev` (the API) and **`npm run worker`** (the BullMQ worker for billing and, since 34b, online payments; `src/worker.ts`), each in its own terminal from `backend/`. The worker needs only `NODE_ENV`, `DATABASE_URL`, `REDIS_URL` (`src/config/coreEnv.ts`) and the two `RAZORPAY_KEY_…` values (`razorpayEnv.ts`); the rest of `.env` is API-only. It registers one hourly schedule (:30 IST) in Redis and bills the current month once the Owner's generation day has come (ARCHITECTURE §4.5).
 
 ## 3. Status
 
-**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 966 (91 files).**
+**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 1009 (95 files).**
 
 **Phase 1:**
 
@@ -173,11 +173,12 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 32a | The Razorpay client, signature checks, test-keys-only config, the fake | `e627a07` | 873 |
 | 32b | The webhook, `POST /webhooks/razorpay` | `203a5b6` | 917 |
 | 33 | Portal reads: `/me/invoices`, `/me/payments` and their details | `446a38b` | 948 |
-| 34a (db) | The Owner resolves a capture problem; `lateCapture`; `GET /leases?creditToRefund` | the commit that added this row | 966 |
+| 34a (db) | The Owner resolves a capture problem; `lateCapture`; `GET /leases?creditToRefund` | `7783ade` | 966 |
+| 34b | `syncOrder`, the poll, the daily re-check, the Owner's `POST /payments/:id/check`, the worker's second queue | the commit that added this row | 1009 |
 
 **Next:**
-- **34b:** `syncOrder`, the reconciliation poll, the daily re-check and the Owner's "Check payment".
-- **Then 35–38:** 35 checkout; 36 receipts; 37 portal deposit and credit; 38 refunds. Every obligation in section 9 "Phase 5 obligations" belongs to one of them.
+- **35:** checkout, `POST /me/invoices/:id/pay` and `/me/payments/:id/verify`. The rules are in section 9; `syncOrder` takes `releaseAfterMinutes: 0` when a tenant changes the amount, and verify must never release.
+- **Then 36–38:** 36 receipts; 37 portal deposit and credit; 38 refunds. Every obligation in section 9 "Phase 5 obligations" belongs to one of them.
 - **Then the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
 - Tenant email change is a later piece.
 
@@ -497,7 +498,7 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
 - **A capture on a lease with an archived member** can't be refused either. **Accepted since piece 31b.** The way out is refunding the credit; no unarchive is needed, because 27c lets a refund go to an archived member. **The warning is done in piece 34a:** `GET /leases?creditToRefund=true`, and `lateCapture` on an online payment with `creditedPaise > 0` (with the filter `GET /payments?lateCapture=true`).
 - **A capture that doesn't match its payment** (amount, currency or order id) is never applied, by any path (ARCHITECTURE §3.3):
   - **31:** `applyCapturedPayment` compares on every attempt, not only the first, and leaves a payment that already has a `captureProblem` as it is, even if a later report matches. The CHECK `Payment_capture_problem` (30a) is the safety net, not the check itself: hitting it would be a 500, and the webhook must answer 200. **Done in piece 31b.**
-  - **Tests:** the same mismatched capture sent again stays unapplied, through `applyCapturedPayment` (31), the webhook (32b) and the daily re-check of FAILED orders (34). *31's and 32b's tests are done.* 34b's re-check must not skip flagged payments, resolved or not, or its test would prove nothing.
+  - **Tests:** the same mismatched capture sent again stays unapplied, through `applyCapturedPayment` (31), the webhook (32b) and the daily re-check of FAILED orders (34). **All done** (31b, 32b, 34b). 34b's re-check doesn't skip flagged payments, resolved or not.
   - **33:** the portal must not show `captureProblem`. **Done in piece 33:** it shows the status `NEEDS_CHECK` instead, without a reason (ARCHITECTURE §5 "Tenant portal invoices and payments").
   - **The Owner's way out (done in piece 34a, so it doesn't depend on 38):** check it in the Razorpay dashboard. If the money belongs to the lease, record it by hand as an offline payment with the `pay_…` id as the reference; otherwise refund it there. Then `POST /payments/:id/resolve-capture-problem { note }`. The tenant's `NEEDS_CHECK` becomes an ordinary FAILED. `captureProblem` itself is never cleared, so no later report is applied.
   - **Checkout (35) asks, it doesn't refuse (decided 2026-12-19).** While an unresolved `NEEDS_CHECK` payment is on the invoice, `POST /me/invoices/:id/pay { amountPaise, confirmNeedsCheck? }` without `confirmNeedsCheck: true` answers 409 with the new code `PAYMENT_NEEDS_CHECK`: "A payment of ₹15,000 by Priya Sharma on 12 Dec is waiting for the Owner to check it. Paying again may mean paying twice."
@@ -506,14 +507,14 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
     - *Why not refuse:* the rest of the bill couldn't be paid online until the Owner acts, and the tenant would be overdue for something they didn't cause.
   - **38 adds refunding it.** Only an *unresolved* one: a resolved one has been dealt with, perhaps by recording it by hand. One recorded by hand but not resolved yet is still a trap: nothing links the two rows except that reference.
 
-- **A webhook payment that fails our schema (32b, decided 2026-12-19)** is stored on its `WebhookEvent` (with `error`) and logged, then answered 200, like an unknown event type. Never 500: repeated failures make Razorpay disable the webhook. **Done in piece 32b** (ARCHITECTURE §4.4). The poll (34) may stay loud, and does: the client throws a plain `Error`.
+- **A webhook payment that fails our schema (32b, decided 2026-12-19)** is stored on its `WebhookEvent` (with `error`) and logged, then answered 200, like an unknown event type. Never 500: repeated failures make Razorpay disable the webhook. **Done in piece 32b** (ARCHITECTURE §4.4). The poll (34b) may stay loud, and does: the client throws a plain `Error`.
 - **Notes for the real run (after 35):**
   - Razorpay needs a public address, so a tunnel (its docs suggest zrok; it blocks ngrok.io). The path is `/api/v1/webhooks/razorpay`. `razorpay` is refused only in the *domain*.
   - Enter the same secret as `RAZORPAY_WEBHOOK_SECRET`, and subscribe to `payment.captured`, `order.paid` and `payment.failed` only.
   - After changing the secret, Razorpay retries older messages with the old one: those get a 400, and the poll recovers the payments.
   - **If Razorpay disables the webhook after repeated 500s:** fix the cause, then enable it again by hand in the dashboard. The poll recovers missed payments meanwhile.
   - What needs a look: `SELECT * FROM "WebhookEvent" WHERE error IS NOT NULL`. No screen shows it yet, except a mismatch, which is on the payment; the dashboard (Phase 6) could count them.
-- **The worker (34)** imports `config/razorpayEnv.ts` for the keys, never `env.ts`. Then update the note at the top of `.env.example`.
+- **The worker** imports `config/razorpayEnv.ts` for the keys, never `env.ts`. **Done in piece 34b** (ARCHITECTURE §4.6).
 
 ### Dashboard items (Phase 6)
 - Missed whole months: the job logs `previousMonthUnbilled` (ARCHITECTURE §6 item 15).
@@ -546,6 +547,7 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
   - in the portal, a 401 on `/me` means "log in again"; the first ACTIVE or NOTICE item of `/me/leases` is "my home";
   - in the portal, a payment with status `NEEDS_CHECK` shows "Your payment reached the gateway but needs a manual check. Please don't pay again; the Owner will contact you." Only there: an ordinary `FAILED` payment gets no such warning. For a roommate (`payer.isMe` false), name the payer instead of "your";
   - in the portal, on 409 `PAYMENT_NEEDS_CHECK` (35) show its message with a "Pay anyway" button that sends the same request with `confirmNeedsCheck: true`. Never send it the first time;
+  - for the Owner, drive "Check payment" from `allowedActions` and switch on `outcome`. On `IN_PROGRESS` show `releasableAt`; on `NOT_PAID` show `failureReason`. After a 409 `PAYMENT_IN_PROGRESS` on `end`, offer the check, then retry;
   - for the Owner, resolving a capture problem is final: ask to confirm, and remind them to record or refund the money first;
   - in the portal, `canPay` false with a balance left means `pendingPaise` is being paid by someone: the invoice's `payments` say who.
 - **Smaller accepted risks:**

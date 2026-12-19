@@ -21,7 +21,15 @@ export type FailOutcome =
 export async function failPendingPayment(
   tx: Prisma.TransactionClient,
   paymentId: string,
-  { reason, actor }: { reason: string; actor: Actor },
+  {
+    reason,
+    failureReason,
+    actor,
+  }: {
+    reason: string; // for the audit row
+    failureReason?: string | undefined; // what the payer reads, instead of an older reason
+    actor: Actor;
+  },
 ): Promise<FailOutcome> {
   const payment = await lockPayment(tx, paymentId);
   if (payment.status !== 'PENDING') {
@@ -30,8 +38,9 @@ export async function failPendingPayment(
   const settings = await readBillingSettings(tx);
   await markFailed(tx, payment, {
     reason,
-    // Razorpay's own reason says more ("card declined") than ours ("no payment in 30 minutes").
-    change: { failureReason: payment.failureReason ?? reason },
+    // Unless the caller knows better, an older reason says more ("card declined") than ours
+    // ("no payment was made").
+    change: { failureReason: failureReason ?? payment.failureReason ?? reason },
     today: todayIn(settings.timezone, new Date()), // after the lock (§1 "Today")
     actor,
   });

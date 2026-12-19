@@ -2,40 +2,72 @@ import { Queue, Worker } from 'bullmq';
 import { createJobRedis } from './lib/jobRedis.js';
 import { prisma } from './lib/prisma.js';
 import { runMonthlyBilling, type BillingRun } from './modules/billing/monthlyBilling.js';
+import {
+  reconcilePending,
+  recheckFailed,
+  type ReconcileRun,
+} from './modules/payments/payments.reconcile.js';
 
-// The background worker (piece 23): `npm run worker`, a separate process from the API.
-// It needs only NODE_ENV, DATABASE_URL and REDIS_URL (config/coreEnv.ts): nothing it
-// imports loads the API's env.ts. The only file that imports bullmq (an ESLint rule keeps
-// it that way), so the test suite never opens a queue; it calls runMonthlyBilling directly.
+// The background worker (pieces 23 and 34b): `npm run worker`, a separate process from the API.
+// It needs only NODE_ENV, DATABASE_URL and REDIS_URL (config/coreEnv.ts) and Razorpay's two API
+// keys (config/razorpayEnv.ts): nothing it imports loads the API's env.ts, so it never sees the
+// JWT or webhook secret. The only file that imports bullmq (an ESLint rule keeps it that way),
+// so the test suite never opens a queue; it calls the job functions directly.
+//
+// Two queues, each with its own Worker: a slow Razorpay can hold up the payment jobs, never
+// billing.
 
-const QUEUE = 'billing';
-const JOB = 'monthly-billing';
+const TIME_ZONE = 'Asia/Kolkata';
 
+const BILLING_QUEUE = 'billing';
+const BILLING_JOB = 'monthly-billing';
 // Hourly at :30 in India, so the day's first run is at 00:30 IST (ARCHITECTURE §4.2). The
 // time zone only places the minute: whether to bill is decided inside runMonthlyBilling,
 // from the Owner's own time zone and generation day. Hourly, so a restart or downtime is
 // caught up within the hour; a run after the month is billed finds nothing to do.
-const SCHEDULE = { pattern: '30 * * * *', tz: 'Asia/Kolkata' };
+const BILLING_SCHEDULE = { pattern: '30 * * * *', tz: TIME_ZONE };
 
-const queueConnection = createJobRedis('billing queue');
-const workerConnection = createJobRedis('billing worker');
-const queue = new Queue(QUEUE, { connection: queueConnection });
+const PAYMENTS_QUEUE = 'payments';
+const RECONCILE_JOB = 'reconcile-pending';
+const RECONCILE_SCHEDULE = { pattern: '*/15 * * * *', tz: TIME_ZONE };
+const RECHECK_JOB = 'recheck-failed';
+// At a quiet hour. A night missed is covered by the next one: it looks back 7 days.
+const RECHECK_SCHEDULE = { pattern: '0 3 * * *', tz: TIME_ZONE };
 
-// Top-level await (ESM): the schedule is registered before the worker starts. Upserting
-// with a fixed id keeps exactly one schedule, however often or in how many processes the
+const JOB_OPTIONS = {
+  attempts: 1, // no BullMQ retry: the next scheduled run is the retry
+  removeOnComplete: 100,
+  removeOnFail: 500,
+};
+
+const connections = {
+  billingQueue: createJobRedis('billing queue'),
+  billingWorker: createJobRedis('billing worker'),
+  paymentsQueue: createJobRedis('payments queue'),
+  paymentsWorker: createJobRedis('payments worker'),
+};
+const billingQueue = new Queue(BILLING_QUEUE, { connection: connections.billingQueue });
+const paymentsQueue = new Queue(PAYMENTS_QUEUE, { connection: connections.paymentsQueue });
+
+// Top-level await (ESM): the schedules are registered before the workers start. Upserting
+// with a fixed id keeps exactly one of each, however often or in how many processes the
 // worker starts.
-await queue.upsertJobScheduler(JOB, SCHEDULE, {
-  name: JOB,
-  opts: {
-    attempts: 1, // no BullMQ retry: the next hourly run is the retry
-    removeOnComplete: 100,
-    removeOnFail: 500,
-  },
+await billingQueue.upsertJobScheduler(BILLING_JOB, BILLING_SCHEDULE, {
+  name: BILLING_JOB,
+  opts: JOB_OPTIONS,
+});
+await paymentsQueue.upsertJobScheduler(RECONCILE_JOB, RECONCILE_SCHEDULE, {
+  name: RECONCILE_JOB,
+  opts: JOB_OPTIONS,
+});
+await paymentsQueue.upsertJobScheduler(RECHECK_JOB, RECHECK_SCHEDULE, {
+  name: RECHECK_JOB,
+  opts: JOB_OPTIONS,
 });
 
 // Worker<DataType, ResultType>: the job carries no data, and its result is the run.
-const worker = new Worker<undefined, BillingRun>(
-  QUEUE,
+const billingWorker = new Worker<undefined, BillingRun>(
+  BILLING_QUEUE,
   async () => {
     const run = await runMonthlyBilling(new Date());
     // Every lease was tried first. Failing the job now puts it in BullMQ's failed set, where
@@ -45,17 +77,40 @@ const worker = new Worker<undefined, BillingRun>(
     }
     return run;
   },
-  { connection: workerConnection, concurrency: 1 },
+  { connection: connections.billingWorker, concurrency: 1 },
 );
 
-worker.on('failed', (_job, err) => {
-  console.error('Billing job failed:', err.message);
-});
-worker.on('error', (err) => {
-  console.error('Billing worker error:', err.message);
-});
+const paymentsWorker = new Worker<undefined, ReconcileRun>(
+  PAYMENTS_QUEUE,
+  async (job) => {
+    const run =
+      job.name === RECHECK_JOB
+        ? await recheckFailed(new Date())
+        : await reconcilePending(new Date());
+    // As for billing: every payment was tried, and the next run tries the failed ones again.
+    if (run.failed > 0) {
+      throw new Error(`${job.name}: ${run.failed} of ${run.checked} payment(s) failed`);
+    }
+    return run;
+  },
+  { connection: connections.paymentsWorker, concurrency: 1 },
+);
 
-console.log(`Billing worker started (schedule: hourly at :30 ${SCHEDULE.tz})`);
+for (const [name, worker] of [
+  ['Billing', billingWorker],
+  ['Payments', paymentsWorker],
+] as const) {
+  worker.on('failed', (_job, err) => {
+    console.error(`${name} job failed:`, err.message);
+  });
+  worker.on('error', (err) => {
+    console.error(`${name} worker error:`, err.message);
+  });
+}
+
+console.log(
+  `Worker started (billing hourly at :30, payments every 15 minutes and daily at 03:00, ${TIME_ZONE})`,
+);
 
 let shuttingDown = false;
 
@@ -64,14 +119,14 @@ async function shutdown(signal: string): Promise<void> {
   shuttingDown = true;
   console.log(`${signal} received, shutting down the worker...`);
 
-  // Safety net, longer than the API's: a run may be part-way through many leases. A kill
-  // mid-run is still safe: each lease is its own transaction, and the next run finishes.
+  // Safety net, longer than the API's: a run may be part-way through many leases or payments. A
+  // kill mid-run is still safe: each is its own transaction, and the next run finishes.
   setTimeout(() => process.exit(1), 60_000).unref();
 
   try {
-    await worker.close(); // waits for a running job to finish
-    await queue.close();
-    await Promise.all([queueConnection.quit(), workerConnection.quit(), prisma.$disconnect()]);
+    await Promise.all([billingWorker.close(), paymentsWorker.close()]); // wait for running jobs
+    await Promise.all([billingQueue.close(), paymentsQueue.close()]);
+    await Promise.all([...Object.values(connections).map((c) => c.quit()), prisma.$disconnect()]);
     process.exit(0);
   } catch (err) {
     console.error('Error during worker shutdown:', err);

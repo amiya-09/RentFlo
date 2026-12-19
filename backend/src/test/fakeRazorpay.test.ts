@@ -21,6 +21,14 @@ describe('FakeRazorpay', () => {
     fakeRazorpay.addPayment(second.orderId);
     expect(paid).toMatchObject({ status: 'captured', amountPaise: 1_500_000, currency: 'INR' });
     expect(await fakeRazorpay.fetchOrderPayments(first.orderId)).toEqual([failed, paid]);
+    expect(fakeRazorpay.asked).toEqual([first.orderId]);
+  });
+
+  it('knows an order a test added itself', async () => {
+    fakeRazorpay.addOrder('order_x', 700);
+    const paid = fakeRazorpay.addPayment('order_x');
+    expect(paid.amountPaise).toBe(700);
+    expect(await fakeRazorpay.fetchOrderPayments('order_x')).toEqual([paid]);
   });
 
   it('fails the next call only, as if Razorpay didn`t answer', async () => {

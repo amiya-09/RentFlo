@@ -1,4 +1,6 @@
 import { prisma } from '../lib/prisma.js';
+import { fakeRazorpay } from './fakeRazorpay.js';
+import { addPendingPayment } from './invoiceHelpers.js';
 import { SYSTEM } from '../modules/invoices/invoices.issue.js';
 import {
   applyCapturedPayment,
@@ -46,6 +48,22 @@ export async function fail(
   reason = 'No payment within 30 minutes',
 ): Promise<FailOutcome> {
   return prisma.$transaction((tx) => failPendingPayment(tx, paymentId, { reason, actor: SYSTEM }));
+}
+
+// A PENDING payment whose order the fake Razorpay knows, created `ageMinutes` ago. The test
+// file must swap in the fake (vi.mock('.../lib/razorpay.js')).
+export async function addOnlineOrder(
+  invoiceId: string,
+  amountPaise: number,
+  { ageMinutes = 0, payer }: { ageMinutes?: number; payer?: string } = {},
+): Promise<{ id: string; orderId: string }> {
+  const id = await addPendingPayment(invoiceId, amountPaise, payer);
+  const { razorpayOrderId } = await prisma.payment.update({
+    where: { id },
+    data: { createdAt: new Date(Date.now() - ageMinutes * 60_000) },
+  });
+  fakeRazorpay.addOrder(razorpayOrderId!, amountPaise);
+  return { id, orderId: razorpayOrderId! };
 }
 
 // Every row that holds or explains money, whole, so a test can say "nothing changed".

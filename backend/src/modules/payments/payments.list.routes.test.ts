@@ -133,7 +133,7 @@ describe('GET /payments', () => {
       status: 'PENDING',
       paidOn: null,
       creditedPaise: 0,
-      allowedActions: [],
+      allowedActions: ['CHECK'],
     });
   });
 

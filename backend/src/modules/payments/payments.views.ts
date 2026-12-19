@@ -59,8 +59,10 @@ type PaymentListRow = Prisma.PaymentGetPayload<{ select: typeof paymentListSelec
 // What the Owner can do to the payment, so the UI shows the right buttons.
 // - REVERSE: by method and status, plus, for a deduction, its deposit still being settled. Spent
 //   credit or an archived member shows up as a 409 on the click.
+// - CHECK: ask Razorpay now, while an online payment is open or has failed (piece 34b). Not once
+//   it's flagged: whatever Razorpay says, that one is never applied.
 // - RESOLVE_CAPTURE_PROBLEM: while captureProblem is waiting for the Owner (piece 34a).
-export type PaymentAction = 'REVERSE' | 'RESOLVE_CAPTURE_PROBLEM';
+export type PaymentAction = 'REVERSE' | 'CHECK' | 'RESOLVE_CAPTURE_PROBLEM';
 
 export interface PaymentView {
   id: string;
@@ -130,6 +132,10 @@ function allowedActionsFor(row: PaymentRow): PaymentAction[] {
   const actions: PaymentAction[] = [];
   if (reversible(row)) {
     actions.push('REVERSE');
+  }
+  // Only online payments are ever PENDING or FAILED (Payment_unfinished).
+  if ((row.status === 'PENDING' || row.status === 'FAILED') && row.captureProblem === null) {
+    actions.push('CHECK');
   }
   if (hasOpenCaptureProblem(row)) {
     actions.push('RESOLVE_CAPTURE_PROBLEM');

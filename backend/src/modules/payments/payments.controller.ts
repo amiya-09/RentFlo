@@ -4,6 +4,7 @@ import { parseIdParam } from '../../lib/validation.js';
 import { getTenantId } from '../../middleware/requireActiveTenant.js';
 import { getAuth } from '../../middleware/requireAuth.js';
 import { getMyPayment, listMyPayments } from './myPayments.service.js';
+import { checkPayment } from './payments.check.js';
 import { recordPayment } from './payments.record.js';
 import { resolveCaptureProblem } from './payments.resolve.js';
 import { reversePayment } from './payments.reverse.js';
@@ -32,6 +33,12 @@ export async function reversePaymentHandler(req: Request, res: Response): Promis
   const paymentId = parseIdParam(req.params, 'Payment');
   const body = reversePaymentBodySchema.parse(req.body);
   res.status(200).json(await reversePayment(paymentId, body, getAuth(req), clientIp(req)));
+}
+
+// POST /payments/:id/check, no body. 200 { outcome, payment, invoice, releasableAt }.
+export async function checkPaymentHandler(req: Request, res: Response): Promise<void> {
+  const paymentId = parseIdParam(req.params, 'Payment');
+  res.status(200).json(await checkPayment(paymentId, getAuth(req), clientIp(req)));
 }
 
 // POST /payments/:id/resolve-capture-problem. 200 { payment }.

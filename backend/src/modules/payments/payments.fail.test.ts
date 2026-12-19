@@ -7,8 +7,9 @@ import {
   expectLedgerConsistent,
 } from '../../test/invoiceHelpers.js';
 import { addLeaseWithRoster, flatsOnOneFloor, newTenant } from '../../test/leaseHelpers.js';
-import { capture, fail, moneyRows } from '../../test/onlinePaymentHelpers.js';
+import { capture, fail, moneyRows, SYSTEM } from '../../test/onlinePaymentHelpers.js';
 import { ownerToken } from '../../test/propertyHelpers.js';
+import { failPendingPayment } from './payments.fail.js';
 
 // Piece 31b: failPendingPayment. ₹10,000 invoices.
 
@@ -57,6 +58,22 @@ describe('failPendingPayment', () => {
     expect(payment.failureReason).toBe('Card declined');
     const audit = await prisma.auditLog.findFirstOrThrow({ where: { action: 'PAYMENT_FAILED' } });
     expect(audit.reason).toBe('No payment within 30 minutes');
+  });
+
+  it('a failureReason from the caller replaces an older one', async () => {
+    const id = await addPendingPayment(invoiceId, 1_000_000);
+    await prisma.payment.update({ where: { id }, data: { failureReason: 'Card declined' } });
+    await prisma.$transaction((tx) =>
+      failPendingPayment(tx, id, {
+        reason: 'For the audit row',
+        failureReason: 'For the payer',
+        actor: SYSTEM,
+      }),
+    );
+    const payment = await prisma.payment.findUniqueOrThrow({ where: { id } });
+    expect(payment.failureReason).toBe('For the payer');
+    const audit = await prisma.auditLog.findFirstOrThrow({ where: { action: 'PAYMENT_FAILED' } });
+    expect(audit.reason).toBe('For the audit row');
   });
 
   it('leaves a payment that has finished alone, and says what it is', async () => {
