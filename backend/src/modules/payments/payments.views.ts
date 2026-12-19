@@ -8,7 +8,7 @@ import type {
 } from '../../../generated/prisma/enums.js';
 import { toDateOnly } from '../../lib/dates.js';
 import { flatSelect } from '../leases/leases.views.js';
-import { isReversibleMethod } from './payments.rules.js';
+import { hasOpenCaptureProblem, isReversibleMethod } from './payments.rules.js';
 
 // A payment as the API shows it: on its invoice's page (PaymentView), and in lists, where
 // each row also says which invoice, lease and flat it's for, so the UI never fetches per row.
@@ -26,6 +26,8 @@ export const paymentSelect = {
   reversalReason: true,
   failureReason: true,
   captureProblem: true,
+  captureResolvedAt: true,
+  captureResolutionNote: true,
   createdAt: true,
   paidBy: { select: { id: true, user: { select: { name: true } } } },
   // The deposit a deduction or a collection touched, to know whether it can still be undone.
@@ -54,10 +56,11 @@ export const paymentListSelect = {
 type PaymentRow = Prisma.PaymentGetPayload<{ select: typeof paymentSelect }>;
 type PaymentListRow = Prisma.PaymentGetPayload<{ select: typeof paymentListSelect }>;
 
-// What the Owner can do to the payment, so the UI shows the right buttons. By method and status,
-// plus, for a deduction, its deposit still being settled. Spent credit or an archived member
-// shows up as a 409 on the click.
-export type PaymentAction = 'REVERSE';
+// What the Owner can do to the payment, so the UI shows the right buttons.
+// - REVERSE: by method and status, plus, for a deduction, its deposit still being settled. Spent
+//   credit or an archived member shows up as a 409 on the click.
+// - RESOLVE_CAPTURE_PROBLEM: while captureProblem is waiting for the Owner (piece 34a).
+export type PaymentAction = 'REVERSE' | 'RESOLVE_CAPTURE_PROBLEM';
 
 export interface PaymentView {
   id: string;
@@ -74,8 +77,14 @@ export interface PaymentView {
   reversalReason: string | null;
   failureReason: string | null; // an online payment that didn't go through: why
   // Razorpay captured money that doesn't match this payment, so none of it was applied. The
-  // Owner checks it in the Razorpay dashboard. Owner only: the portal must not show it.
+  // Owner checks it in the Razorpay dashboard. Owner only: the portal must not show it, nor the
+  // note. It stays after it's resolved, as the history of what happened.
   captureProblem: string | null;
+  captureResolvedAt: Date | null;
+  captureResolutionNote: string | null; // what the Owner did about it
+  // Online money that came after its invoice had stopped waiting for it, so some or all of it
+  // became credit. Late money that still fitted isn't marked: there's nothing to do about it.
+  lateCapture: boolean;
   allowedActions: PaymentAction[];
   createdAt: Date;
 }
@@ -108,6 +117,26 @@ function reversible(row: PaymentRow): boolean {
   return status !== 'SETTLED' && !closedByChange;
 }
 
+// Checkout never takes more than the invoice has free and reserves it, so an online payment has
+// an excess only when the reservation was already gone. The same condition as a database
+// filter: lateCapture (payments.service.ts).
+function isLateCapture(row: PaymentRow): boolean {
+  return (
+    row.method === 'RAZORPAY' && row.status === 'SUCCEEDED' && row.amountPaise > row.appliedPaise
+  );
+}
+
+function allowedActionsFor(row: PaymentRow): PaymentAction[] {
+  const actions: PaymentAction[] = [];
+  if (reversible(row)) {
+    actions.push('REVERSE');
+  }
+  if (hasOpenCaptureProblem(row)) {
+    actions.push('RESOLVE_CAPTURE_PROBLEM');
+  }
+  return actions;
+}
+
 export function toPaymentView(row: PaymentRow): PaymentView {
   const arrived = row.status !== 'PENDING' && row.status !== 'FAILED';
   return {
@@ -126,7 +155,10 @@ export function toPaymentView(row: PaymentRow): PaymentView {
     reversalReason: row.reversalReason,
     failureReason: row.failureReason,
     captureProblem: row.captureProblem,
-    allowedActions: reversible(row) ? ['REVERSE'] : [],
+    captureResolvedAt: row.captureResolvedAt,
+    captureResolutionNote: row.captureResolutionNote,
+    lateCapture: isLateCapture(row),
+    allowedActions: allowedActionsFor(row),
     createdAt: row.createdAt,
   };
 }

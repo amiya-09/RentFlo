@@ -131,7 +131,6 @@ export interface LeaseDetail extends Omit<LeaseView, 'tenants'>, LeaseMoney {
   // A renewal draft only: the first day it can be activated (piece 28b), so the page can say
   // when instead of offering a button that would be refused. null on any other lease.
   activatableFrom: string | null;
-  creditBalancePaise: number; // unspent lease credit; the statement is GET /leases/:id/credit
   deposit: LeaseDeposit | null; // null until activation, and for a lease with no deposit
   allowedActions: LeaseAction[];
 }
@@ -234,6 +233,21 @@ function canRefundCredit(row: {
   );
 }
 
+// canRefundCredit as a database filter (GET /leases?creditToRefund=, piece 34a). Mostly money
+// that arrived late; a lease leaves the list once its credit is refunded.
+const creditToRefund = {
+  status: 'ENDED',
+  creditBalancePaise: { gt: 0 },
+  OR: [{ deposit: { is: null } }, { deposit: { is: { status: 'SETTLED' } } }],
+} satisfies Prisma.LeaseWhereInput;
+
+function creditToRefundWhere(wanted: boolean | undefined): Prisma.LeaseWhereInput {
+  if (wanted === undefined) {
+    return {};
+  }
+  return wanted ? creditToRefund : { NOT: creditToRefund };
+}
+
 function nullableDay(day: Date | null): string | null {
   return day === null ? null : toDateOnly(day);
 }
@@ -285,7 +299,6 @@ function toLeaseDetail(
     previousLease: previousLeaseOf(row),
     renewedBy: renewedByOf(row),
     activatableFrom: nullableDay(renewalActivatableFrom(row)),
-    creditBalancePaise: row.creditBalancePaise,
     deposit: row.deposit === null ? null : { ...row.deposit, requiredPaise: row.depositPaise },
     allowedActions: [
       ...allowedActionsFor(row, today),
@@ -1097,6 +1110,7 @@ export async function listLeases(query: ListLeasesQuery): Promise<Page<LeaseView
         query.tenantId === undefined ? {} : { tenants: { some: { tenantId: query.tenantId } } },
         await expiringWhere(query.expiringWithinDays),
         await needsEndingWhere(query.needsEnding),
+        creditToRefundWhere(query.creditToRefund),
         pageWhere(query.cursor),
       ],
     },

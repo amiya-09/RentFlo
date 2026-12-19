@@ -191,6 +191,34 @@ describe('Payment_capture_problem', () => {
   });
 });
 
+describe('Payment_capture_resolution', () => {
+  const captureProblem = 'Razorpay reports ₹4 captured as pay_test_1, but this order is for ₹5';
+  const captureResolvedAt = new Date();
+  const captureResolutionNote = 'Refunded in the Razorpay dashboard';
+  const refused = 'Payment_capture_resolution';
+
+  it('is a day and a note together, and only on a payment with a problem', async () => {
+    const failed = (row: Partial<PaymentRow>) => online({ status: 'FAILED', ...row });
+    await expect(failed({ captureProblem, captureResolvedAt })).rejects.toThrow(refused);
+    await expect(failed({ captureProblem, captureResolutionNote })).rejects.toThrow(refused);
+    await expect(failed({ captureResolvedAt, captureResolutionNote })).rejects.toThrow(refused);
+    await failed({ captureProblem, captureResolvedAt, captureResolutionNote });
+  });
+
+  it('a resolved one still can never become paid, nor lose its problem', async () => {
+    const { id } = await online({
+      status: 'FAILED',
+      captureProblem,
+      captureResolvedAt,
+      captureResolutionNote,
+    });
+    const change = (data: Prisma.PaymentUpdateInput) =>
+      prisma.payment.update({ where: { id }, data });
+    await expect(change(capture())).rejects.toThrow('Payment_capture_problem');
+    await expect(change({ captureProblem: null })).rejects.toThrow(refused);
+  });
+});
+
 describe('an online payment`s whole life', () => {
   it('goes PENDING, FAILED, then SUCCEEDED when the money arrives late, then REFUNDED', async () => {
     const { id } = await online();

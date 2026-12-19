@@ -5,11 +5,13 @@ import { getTenantId } from '../../middleware/requireActiveTenant.js';
 import { getAuth } from '../../middleware/requireAuth.js';
 import { getMyPayment, listMyPayments } from './myPayments.service.js';
 import { recordPayment } from './payments.record.js';
+import { resolveCaptureProblem } from './payments.resolve.js';
 import { reversePayment } from './payments.reverse.js';
 import {
   listMyPaymentsQuerySchema,
   listPaymentsQuerySchema,
   recordPaymentBodySchema,
+  resolveCaptureProblemBodySchema,
   reversePaymentBodySchema,
 } from './payments.schemas.js';
 import { listPayments } from './payments.service.js';
@@ -30,6 +32,13 @@ export async function reversePaymentHandler(req: Request, res: Response): Promis
   const paymentId = parseIdParam(req.params, 'Payment');
   const body = reversePaymentBodySchema.parse(req.body);
   res.status(200).json(await reversePayment(paymentId, body, getAuth(req), clientIp(req)));
+}
+
+// POST /payments/:id/resolve-capture-problem. 200 { payment }.
+export async function resolveCaptureProblemHandler(req: Request, res: Response): Promise<void> {
+  const paymentId = parseIdParam(req.params, 'Payment');
+  const body = resolveCaptureProblemBodySchema.parse(req.body);
+  res.status(200).json(await resolveCaptureProblem(paymentId, body, getAuth(req), clientIp(req)));
 }
 
 // GET /payments. 200 { items, nextCursor }, newest first.

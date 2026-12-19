@@ -195,6 +195,8 @@ export const listLeasesQuerySchema = pageQuerySchema.extend({
   expiringWithinDays: expiringWithinDaysSchema.optional(),
   // Under notice with the move-out date passed, so the Owner still has to end them.
   needsEnding: queryFlagValueSchema.optional(),
+  // Ended, with credit that nothing will use, so the Owner has to refund it.
+  creditToRefund: queryFlagValueSchema.optional(),
 });
 
 export type ListLeasesQuery = z.infer<typeof listLeasesQuerySchema>;

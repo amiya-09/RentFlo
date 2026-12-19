@@ -12,6 +12,30 @@ function internalWhere(internal: boolean): Prisma.PaymentWhereInput {
   return internal ? isInternal : { NOT: isInternal };
 }
 
+// hasOpenCaptureProblem (payments.rules.ts) as a database filter.
+export const openCaptureProblem = {
+  captureProblem: { not: null },
+  captureResolvedAt: null,
+} satisfies Prisma.PaymentWhereInput;
+
+// isLateCapture (payments.views.ts) as a database filter. `prisma.payment.fields.x` stands for
+// the column itself, so this compares two columns of one row: "amountPaise" > "appliedPaise".
+const lateCapture = {
+  method: 'RAZORPAY',
+  status: 'SUCCEEDED',
+  amountPaise: { gt: prisma.payment.fields.appliedPaise },
+} satisfies Prisma.PaymentWhereInput;
+
+function flagWhere(
+  wanted: boolean | undefined,
+  where: Prisma.PaymentWhereInput,
+): Prisma.PaymentWhereInput {
+  if (wanted === undefined) {
+    return {};
+  }
+  return wanted ? where : { NOT: where };
+}
+
 // Newest recorded first (ARCHITECTURE §1 Pagination): the Owner opens it to see the money
 // that just came in. By id, not paidOn, so a backdated entry shows where it was recorded.
 export async function listPayments(query: ListPaymentsQuery): Promise<Page<PaymentListItem>> {
@@ -30,9 +54,8 @@ export async function listPayments(query: ListPaymentsQuery): Promise<Page<Payme
           ? {}
           : { invoice: { lease: { flat: { floor: { buildingId: query.buildingId } } } } },
         query.internal === undefined ? {} : internalWhere(query.internal),
-        query.captureProblem === undefined
-          ? {}
-          : { captureProblem: query.captureProblem ? { not: null } : null },
+        flagWhere(query.captureProblem, openCaptureProblem),
+        flagWhere(query.lateCapture, lateCapture),
         pageWhere(query.cursor, 'desc'),
       ],
     },

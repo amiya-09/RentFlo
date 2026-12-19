@@ -15,15 +15,17 @@ import {
   toMyLeaseRef,
   type MyLeaseRef,
 } from '../leases/myLeases.service.js';
+import { hasOpenCaptureProblem } from './payments.rules.js';
 import type { ListMyPaymentsQuery } from './payments.schemas.js';
 
 // The tenant portal's payments (GET /me/payments, /me/payments/:id; piece 33). Access follows
 // the lease, not the payer: every member sees every payment on it (SPEC rule 9). The tenant id
 // comes from the token (requireActiveTenant), never from the request.
 
-// Read but never sent: paidByTenantId (only to work out isMe) and captureProblem (only to work
-// out the status). Not read at all: reversalReason, the Owner's own note on a mistake, which
-// may name another tenant; and the Razorpay ids.
+// Read but never sent: paidByTenantId (only to work out isMe); captureProblem and
+// captureResolvedAt (only to work out the status). Not read at all: reversalReason and
+// captureResolutionNote, the Owner's own notes, which may name another tenant; and the
+// Razorpay ids.
 export const myPaymentSelect = {
   id: true,
   method: true,
@@ -36,6 +38,7 @@ export const myPaymentSelect = {
   reversedAt: true,
   failureReason: true,
   captureProblem: true,
+  captureResolvedAt: true,
   createdAt: true,
   paidByTenantId: true,
   paidBy: { select: { user: { select: { name: true } } } },
@@ -53,7 +56,8 @@ type MyPaymentListRow = Prisma.PaymentGetPayload<{ select: typeof myPaymentListS
 
 // The stored statuses plus one that exists only in the portal. NEEDS_CHECK: Razorpay took money
 // that doesn't match the payment, so it wasn't applied and the Owner must look. It's stored as
-// FAILED, but a tenant who reads "failed" pays again, and here their money was taken.
+// FAILED, but a tenant who reads "failed" pays again, and here their money was taken. Once the
+// Owner has resolved it (piece 34a), it's an ordinary FAILED again.
 export type MyPaymentStatus = PaymentStatus | 'NEEDS_CHECK';
 
 export interface MyPaymentView {
@@ -79,12 +83,11 @@ export interface MyPaymentListItem extends MyPaymentView, MyLeaseRef {
 // Explicit copies, like the other views, so a new column never leaks by accident.
 export function toMyPaymentView(row: MyPaymentRow, tenantId: string): MyPaymentView {
   const isMe = row.paidByTenantId === tenantId;
-  const needsCheck = row.captureProblem !== null; // only ever set on a FAILED one (CHECK)
   const arrived = row.status !== 'PENDING' && row.status !== 'FAILED';
   return {
     id: row.id,
     method: row.method,
-    status: needsCheck ? 'NEEDS_CHECK' : row.status,
+    status: hasOpenCaptureProblem(row) ? 'NEEDS_CHECK' : row.status,
     amountPaise: row.amountPaise,
     appliedPaise: row.appliedPaise,
     creditedPaise: arrived ? row.amountPaise - row.appliedPaise : 0,
@@ -92,9 +95,9 @@ export function toMyPaymentView(row: MyPaymentRow, tenantId: string): MyPaymentV
     receiptNumber: row.receiptNumber,
     reference: row.reference,
     payer: row.paidBy === null ? null : { name: row.paidBy.user.name, isMe },
-    // "Insufficient funds" is nobody else's business. And on NEEDS_CHECK an older "card
-    // declined" would be wrong: a later try did take the money.
-    failureReason: isMe && !needsCheck ? row.failureReason : null,
+    // "Insufficient funds" is nobody else's business. And where Razorpay did take money, an
+    // older "card declined" would be wrong, also after the Owner has resolved it.
+    failureReason: isMe && row.captureProblem === null ? row.failureReason : null,
     reversedAt: row.reversedAt,
     createdAt: row.createdAt,
   };

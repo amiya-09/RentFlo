@@ -58,6 +58,7 @@ export interface LeaseView {
   building: { id: string; name: string };
   tenants: LeaseMember[]; // primary first, then by name
   memberCount: number;
+  creditBalancePaise: number; // unspent lease credit; the statement is GET /leases/:id/credit
   previousLeaseId: string | null;
   createdAt: Date;
 }
@@ -101,6 +102,7 @@ export function baseView(row: LeaseRowBase): Omit<LeaseView, 'tenants'> {
     depositPaise: row.depositPaise,
     ...placeOf(row),
     memberCount: row.tenants.length,
+    creditBalancePaise: row.creditBalancePaise,
     previousLeaseId: row.previousLeaseId,
     createdAt: row.createdAt,
   };

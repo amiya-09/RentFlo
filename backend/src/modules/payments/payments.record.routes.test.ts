@@ -111,6 +111,9 @@ describe('POST /invoices/:id/payments', () => {
       reversalReason: null,
       failureReason: null,
       captureProblem: null,
+      captureResolvedAt: null,
+      captureResolutionNote: null,
+      lateCapture: false,
       allowedActions: ['REVERSE'],
       createdAt: expect.any(String),
     };

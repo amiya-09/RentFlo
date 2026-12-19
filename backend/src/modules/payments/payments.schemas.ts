@@ -37,6 +37,11 @@ export const reversePaymentBodySchema = z.strictObject({ reason: reasonSchema })
 
 export type ReversePaymentBody = z.infer<typeof reversePaymentBodySchema>;
 
+// POST /payments/:id/resolve-capture-problem: what the Owner did about it.
+export const resolveCaptureProblemBodySchema = z.strictObject({ note: reasonSchema });
+
+export type ResolveCaptureProblemBody = z.infer<typeof resolveCaptureProblemBodySchema>;
+
 // GET /payments. Every filter is optional.
 export const listPaymentsQuerySchema = pageQuerySchema
   .extend({
@@ -49,8 +54,10 @@ export const listPaymentsQuerySchema = pageQuerySchema
     buildingId: z.uuid().optional(),
     // false: only money received. true: only credit and deposit entries. Left out: both.
     internal: queryFlagValueSchema.optional(),
-    // true: only online payments Razorpay captured differently, which need the Owner.
+    // true: only online payments Razorpay captured differently that the Owner hasn't resolved.
     captureProblem: queryFlagValueSchema.optional(),
+    // true: only online payments that came too late for their invoice, so some became credit.
+    lateCapture: queryFlagValueSchema.optional(),
   })
   .refine(({ from, to }) => from === undefined || to === undefined || from <= to, {
     path: ['to'],

@@ -332,6 +332,7 @@ describe('GET /leases', () => {
         { id: rahul, name: 'Rahul Verma', role: 'CO_TENANT' },
       ],
       memberCount: 2,
+      creditBalancePaise: 0,
       previousLeaseId: null,
       createdAt: expect.any(String),
     });

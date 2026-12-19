@@ -24,6 +24,15 @@ export const INTERNAL_METHODS = [
   'DEPOSIT_ADJUSTMENT',
 ] as const satisfies readonly PaymentMethod[];
 
+// Razorpay took money that doesn't match this payment, and the Owner hasn't dealt with it yet.
+// The same condition as a database filter: openCaptureProblem (payments.service.ts).
+export function hasOpenCaptureProblem(payment: {
+  captureProblem: string | null;
+  captureResolvedAt: Date | null;
+}): boolean {
+  return payment.captureProblem !== null && payment.captureResolvedAt === null;
+}
+
 // What the Owner can undo with a reversal: entries made by hand, lease credit paying an
 // invoice, and a deduction from a deposit being settled (piece 27b; only while it is). Razorpay
 // money really arrived, so it's refunded instead.

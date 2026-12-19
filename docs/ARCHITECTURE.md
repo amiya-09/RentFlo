@@ -289,6 +289,10 @@ ALTER TABLE "Payment" ADD CONSTRAINT "Payment_ending" CHECK (
   AND ("status" <> 'REVERSED' OR "method" <> 'RAZORPAY'));
 ALTER TABLE "Payment" ADD CONSTRAINT "Payment_capture_problem" CHECK (
   "captureProblem" IS NULL OR "status" = 'FAILED');
+-- Added by migration 20261219190000_capture_resolution (piece 34a):
+ALTER TABLE "Payment" ADD CONSTRAINT "Payment_capture_resolution" CHECK (
+  ("captureResolvedAt" IS NULL) = ("captureResolutionNote" IS NULL)
+  AND ("captureResolvedAt" IS NULL OR "captureProblem" IS NOT NULL));
 ALTER TABLE "Invoice" ADD CONSTRAINT "Invoice_void" CHECK (
   ("status" = 'VOID') = ("voidedAt" IS NOT NULL)
   AND ("status" <> 'VOID' OR "paidPaise" = 0));
@@ -393,6 +397,7 @@ A trigger could enforce these in the database, but it would hide business logic 
   - **`Payment_captured` works in both directions:** a SUCCEEDED online payment without Razorpay's payment id has no proof, and an id on a payment that isn't marked paid is money we forgot to apply.
   - **`Payment_ending`:** online money really arrived, so it's refunded; an entry the Owner or the app made is reversed.
   - **`Payment_capture_problem`** allows a problem only on a FAILED payment. So whichever path tries again, the database refuses to mark it paid (§3.3).
+- Migration `20261219190000_capture_resolution` (piece 34a) is hand-written: `captureResolvedAt` and `captureResolutionNote` on Payment, the audit action `CAPTURE_PROBLEM_RESOLVED`, and `Payment_capture_resolution` (both or neither, and only with a `captureProblem`). One file although it adds an enum value, because no CHECK uses that value. No pre-check: both columns are null on every existing row, which the CHECK accepts.
 - **Use `migrate diff` for this check.** `migrate dev --create-only --name x` *always* writes a migration file, even an empty one, so an empty file is not a sign of drift.
 
 ### 2.6 Roommates (LeaseTenant)
@@ -639,7 +644,8 @@ stateDiagram-v2
 **A capture that doesn't match the payment (built in piece 31b; through the webhook since 32b, the other callers come in 34 and 35).** `applyCapturedPayment` compares Razorpay's amount, currency (INR) and order id with the stored payment.
 - **On a mismatch nothing is applied.** The payment becomes FAILED, which frees the invoice, and `captureProblem` says what differs, with Razorpay's payment id. Audit PAYMENT_FAILED. The webhook still answers 200.
 - **No later path applies it either.** The comparison runs on every attempt (webhook, verify, poll, the Owner's check, the daily re-check of FAILED orders), and a payment that already has a `captureProblem` is left as it is, even if a later report does match. `Payment_capture_problem` backs this up in the database.
-- **The Owner's way out until piece 38:** look the payment up in the Razorpay dashboard. If the money belongs to the lease, record it by hand as an offline payment, with Razorpay's payment id as the reference. The flagged payment stays FAILED, as the history of what happened. Piece 38 adds refunding it.
+- **The Owner's way out:** look the payment up in the Razorpay dashboard. If the money belongs to the lease, record it by hand as an offline payment, with Razorpay's payment id as the reference; otherwise refund it in the dashboard. Then **resolve** it (below). The flagged payment stays FAILED, as the history of what happened. Piece 38 adds refunding it from the app.
+- **Resolving it (piece 34a):** `POST /payments/:id/resolve-capture-problem { note }` stores `captureResolvedAt` and the note (§5). It moves no money and **doesn't clear `captureProblem`**: that flag is what keeps every later report from being applied, and after "I recorded it by hand" applying one would count the money twice. Final, no undo.
 - **A second Razorpay payment on an order that's already paid** isn't a mismatch of ours: the answer is `OTHER_CAPTURE` and nothing is written. Razorpay refunds it itself; the webhook stores and logs it (§4.4).
 
 ### 3.4 Deposit
@@ -1169,7 +1175,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 ### Leases
 | Method | Path | Who | Purpose |
 |---|---|---|---|
-| GET | /leases | O | List (`?status&flatId&tenantId&expiringWithinDays&needsEnding`) — `tenantId` matches any roster member. **Built (piece 13; `expiringWithinDays` piece 15; `needsEnding` piece 26b)** |
+| GET | /leases | O | List (`?status&flatId&tenantId&expiringWithinDays&needsEnding&creditToRefund`) — `tenantId` matches any roster member. **Built (piece 13; `expiringWithinDays` piece 15; `needsEnding` piece 26b; `creditToRefund` piece 34a)** |
 | POST | /leases | O | Create a DRAFT `{flatId, primaryTenantId, coTenantIds[], …terms}`. **Built (piece 13)** |
 | GET | /leases/:id | O | Detail with roster, invoices, deposit, credit. **Built (piece 13)** with the roster; **piece 20** adds `invoices` (the latest 12, newest first), `invoiceSummary` and the `RAISE_CHARGE` action (§5 Invoices); **piece 21** adds `GENERATE_RENT` (ACTIVE, NOTICE, ENDED); **piece 22** adds `deposit`; **piece 24** adds `creditBalancePaise`; **piece 25b** adds `payments` (the latest 12, newest first) |
 | PATCH | /leases/:id | O | Edit terms (DRAFT only). **Built (piece 14)** |
@@ -1205,7 +1211,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
   - **201** `{ lease: LeaseDetail, warnings }`.
 - **List** `GET /leases`: `{ items: LeaseView[], nextCursor }`, id order (oldest first), the shared cursor paging. Filters, combined with AND: `status` (one `LeaseStatus`, else 400), `flatId`, `tenantId` (any roster member, primary or co-tenant: `EXISTS` on `LeaseTenant`, served by its `tenantId` index).
 - **Detail** `GET /leases/:id`: `{ lease: LeaseDetail }`; a malformed or unknown id → 404 "Lease not found".
-- **Views:** `LeaseView` = `id, status, startDate, endDate, moveOutDate, monthlyRentPaise, depositPaise, flat { id, number }, floor { id, number, label }, building { id, name }, tenants [{ id, name, role }], memberCount, previousLeaseId, createdAt`, all from one query (`include`), so a list row needs no further request. `LeaseDetail` (`interface … extends Omit<LeaseView, 'tenants'>`) adds `noticePeriodDays, terms, endReason, endNote, activatedAt, endedAt, cancelledAt, updatedAt, previousLease { id, status } | null, renewedBy { id, status } | null` (`renewedBy` is the renewal that isn't CANCELLED), and roster members gain `email, phone, accountStatus, archived`. Piece 20 added `invoices` (the latest 12) and `invoiceSummary`; piece 22 added `deposit { id, status, balancePaise, requiredPaise, invoiceId } | null` (`requiredPaise` is the lease's `depositPaise`). No credit keys until their piece adds them.
+- **Views:** `LeaseView` = `id, status, startDate, endDate, moveOutDate, monthlyRentPaise, depositPaise, flat { id, number }, floor { id, number, label }, building { id, name }, tenants [{ id, name, role }], memberCount, creditBalancePaise, previousLeaseId, createdAt`, all from one query (`include`), so a list row needs no further request. `LeaseDetail` (`interface … extends Omit<LeaseView, 'tenants'>`) adds `noticePeriodDays, terms, endReason, endNote, activatedAt, endedAt, cancelledAt, updatedAt, previousLease { id, status } | null, renewedBy { id, status } | null` (`renewedBy` is the renewal that isn't CANCELLED), and roster members gain `email, phone, accountStatus, archived`. Piece 20 added `invoices` (the latest 12) and `invoiceSummary`; piece 22 added `deposit { id, status, balancePaise, requiredPaise, invoiceId } | null` (`requiredPaise` is the lease's `depositPaise`). No credit keys until their piece adds them.
 - **Roster order:** PRIMARY first, then name (ignoring case), then tenant id, sorted in code by `rosterOrder`. "Primary first" comes from `ROLE_RANK = { PRIMARY: 0, CO_TENANT: 1 } satisfies Record<LeaseTenantRole, number>`, not from SQL `ORDER BY role`: Postgres orders an enum by its declaration order, which would make the rule an accident of how the enum is written. A new role that isn't ranked fails to compile.
 - **Races tested** (each paused after taking its lock; real code 10/10, mutants fail 10/10): a tenant archive started while a create holds the tenant waits, then gets 409 `ARCHIVE_BLOCKED` from the new DRAFT; a create started while an archive holds the tenant waits, then gets 409 `ARCHIVED`; a flat archive started while a create holds the flat waits, then gets 409 `ARCHIVE_BLOCKED`. Without the `FOR SHARE` locks each race ends with a lease on an archived tenant or flat (the foreign key's KEY SHARE doesn't conflict with an update of `archivedAt`).
 
@@ -1489,9 +1495,10 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 ### Payments
 | Method | Path | Who | Purpose |
 |---|---|---|---|
-| GET | /payments | O | List (`?from&to&method&status&payerTenantId&leaseId&buildingId&internal&captureProblem`). **Built (piece 25b; `captureProblem` in 31b)** |
+| GET | /payments | O | List (`?from&to&method&status&payerTenantId&leaseId&buildingId&internal&captureProblem&lateCapture`). **Built (piece 25b; `captureProblem` in 31b; `lateCapture` in 34a)** |
 | POST | /invoices/:id/payments | O | Record an offline payment `{method, amountPaise, paidOn, payerTenantId, requestId, reference?}` — excess becomes credit. **Built (piece 25b)** |
 | POST | /payments/:id/reverse | O | Reverse an offline or CREDIT payment `{reason}`. **Built (piece 25c)** |
+| POST | /payments/:id/resolve-capture-problem | O | The Owner has dealt with a capture that didn't match `{note}`. **Built (piece 34a)** |
 | POST | /payments/:id/refund | O | Full Razorpay refund `{reason}` |
 | GET | /payments/:id/receipt | O | Receipt PDF |
 | POST | /me/invoices/:id/pay | T | `{amountPaise}` (≤ available) → creates a Razorpay order, returns `orderId` and `keyId` |
@@ -1563,7 +1570,14 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
   - *Never an error,* because the webhook would answer 500 and Razorpay would retry.
   - *Instead of rolling the whole transaction back:* the caller's own rows, the webhook's event above all, stay, and no caller needs a retry loop. The cost is three raw SQL statements.
 - **`failPendingPayment(tx, paymentId, { reason, actor })`** → `FAILED`, or `NOT_PENDING { status }` with nothing written when something else finished it first. It frees the reservation, runs `applyLeaseCredit` and audits `PAYMENT_FAILED`. `failureReason` keeps Razorpay's own reason if there is one; the audit row always has ours.
-- **What the Owner sees:** every payment row (list, invoice page, lease page) has `failureReason` and `captureProblem`, null on an ordinary payment. `GET /payments?captureProblem=true` lists the flagged ones. The portal never shows `captureProblem`, only the status `NEEDS_CHECK` (piece 33).
+- **What the Owner sees:** every payment row (list, invoice page, lease page) has `failureReason` and `captureProblem`, null on an ordinary payment. `GET /payments?captureProblem=true` lists the flagged ones that aren't resolved (since 34a). The portal never shows `captureProblem`, only the status `NEEDS_CHECK` (piece 33).
+- **`POST /payments/:id/resolve-capture-problem`** (piece 34a, `payments/payments.resolve.ts`) `{ note }` (strict; 1–500) → **200** `{ payment }`.
+  - *Refused:* 404 for an unknown id; 409 `INVALID_STATUS` "This payment has no capture problem." or "This was already resolved on 2026-12-20." (the Owner's day). A double click gets the second one, and the first note stays.
+  - *One conditional update,* `WHERE captureProblem IS NOT NULL AND captureResolvedAt IS NULL`, with the audit row `CAPTURE_PROBLEM_RESOLVED` in the same transaction. No Lease lock, because no money moves.
+  - *The payment row* gains `captureResolvedAt`, `captureResolutionNote` and the action `RESOLVE_CAPTURE_PROBLEM` while it's unresolved. The tenant sees an ordinary FAILED payment afterwards, and never the note.
+  - *Race R-resolve2,* two at once: one 200, one 409, one audit row. 10/10. Without the condition, and with a check before an unconditional update, 10/10 fail: both answer 200 and the second note replaces the first.
+- **`lateCapture`** (piece 34a) on every Owner payment row: an online, SUCCEEDED payment with an excess. Checkout never takes more than the invoice has free and reserves it, so an excess means the reservation was already gone. Late money that still fitted isn't marked: there's nothing to do about it. `GET /payments?lateCapture=true` lists them (it compares two columns of the row, with Prisma's field references).
+- **`GET /leases?creditToRefund=true`** (piece 34a): ENDED, credit above 0, and the deposit SETTLED or absent. Mostly money that arrived late. It's the rule behind the lease's REFUND_CREDIT action (`canRefundCredit`), written once more as a database filter beside it; the tests check that the two agree. A lease leaves the list once its credit is refunded. An archived member doesn't hide it.
 - **A rent payment still pending when the lease ended** (30b lets it end). December's ₹31,000 is being paid, the last day is 5 December, the deposit is ₹60,000. The ₹26,000 credit note joins the deposit, ₹86,000. Whatever happens the Owner keeps ₹5,000, for five days:
 
 | What happens | December | The deposit | Goes back |
@@ -1607,9 +1621,9 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
   - `canPay`: at least ₹1 available, Razorpay's minimum (`MIN_ONLINE_PAYMENT_PAISE`).
 - **`GET /me/invoices/:id`** → `{ invoice }`: adds `lines`, `daysBilled`, `daysInMonth`, `creditNotes [{ number, amountPaise, reason, occurredOn }]` and `payments`.
 - **`GET /me/payments`** → `{ items, nextCursor }`, and **`/me/payments/:id`** → `{ payment }`: `id, method, status, amountPaise, appliedPaise, creditedPaise, paidOn, receiptNumber, reference, payer { name, isMe } | null, failureReason, reversedAt, createdAt, invoice { id, number, type, status }`, lease and place. On the invoice page, the same without the last group. `receiptNumber` is set exactly when there is a receipt (36).
-- **`NEEDS_CHECK`, a status only the portal has:** a FAILED payment with a `captureProblem`. Computed in the view, never stored. "Failed" would make the tenant pay again, and here their money was taken. No reason is sent, and `failureReason` is null: an older "card declined" would be wrong. Everyone on the lease sees it. An ordinary FAILED stays FAILED.
+- **`NEEDS_CHECK`, a status only the portal has:** a FAILED payment with a `captureProblem` the Owner hasn't resolved. Computed in the view, never stored. "Failed" would make the tenant pay again, and here their money was taken. No reason is sent, and `failureReason` is null: an older "card declined" would be wrong. Everyone on the lease sees it. An ordinary FAILED stays FAILED. Once resolved (34a) it's an ordinary FAILED too, but `failureReason` stays null: money was still taken.
 - **`failureReason` only for the person who paid:** "insufficient funds" is nobody else's business.
-- **Never sent:** tenant, flat, building, line and credit note ids; Razorpay ids; `captureProblem`; `reversalReason` and `voidReason` (the Owner's notes on a mistake, which may name another tenant); `allowedActions`; contact details. A credit note's `reason` is sent, because it explains the bill.
+- **Never sent:** tenant, flat, building, line and credit note ids; Razorpay ids; `captureProblem`; `captureResolutionNote`, `reversalReason` and `voidReason` (the Owner's notes on a mistake, which may name another tenant); `allowedActions`; contact details. A credit note's `reason` is sent, because it explains the bill.
 - **No N+1:** each list is one `findMany`. Prisma turns it into one SQL statement per related table, whatever the number of rows; tests count the statements in the `pg` driver for one row and for five.
 
 ### Deposits

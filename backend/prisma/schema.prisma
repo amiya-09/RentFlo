@@ -248,6 +248,7 @@ enum AuditAction {
   PAYMENT_RECORDED_OFFLINE
   PAYMENT_REVERSED
   PAYMENT_REFUNDED
+  CAPTURE_PROBLEM_RESOLVED
   DEPOSIT_TRANSACTION_CREATED
   DEPOSIT_SETTLED
   CREDIT_TRANSACTION_CREATED
@@ -518,26 +519,28 @@ model InvoiceLine {
 }
 
 model Payment {
-  id                String        @id @default(uuid(7)) @db.Uuid
-  invoiceId         String        @db.Uuid
-  paidByTenantId    String?       @db.Uuid // which lease member paid; required on RAZORPAY (CHECK); null for internal methods (CREDIT, DEPOSIT_ADJUSTMENT)
-  method            PaymentMethod
-  status            PaymentStatus @default(PENDING)
-  amountPaise       Int // money received
-  appliedPaise      Int // part applied to the invoice; amountPaise − appliedPaise became lease credit. Set once.
-  receiptNumber     String?       @unique // "RCPT-2026-000045", assigned on SUCCEEDED for real money only, no gaps
-  razorpayOrderId   String?       @unique // one order per Payment row; set exactly on RAZORPAY (CHECK)
-  razorpayPaymentId String?       @unique // the captured payment; set exactly once it succeeded (CHECK); unique → a replayed webhook cannot apply twice
-  reference         String? // offline: UTR / cheque number
-  failureReason     String?
-  captureProblem    String? // Razorpay's capture doesn't match this payment, so it was never applied; the Owner must look. Only on FAILED (CHECK)
-  reversalReason    String? // required on REVERSED (CHECK)
-  reversedAt        DateTime? // required on REVERSED (CHECK)
-  requestId         String?       @unique @db.Uuid // offline: made by the form, so a double click or a retry records one payment
-  paidOn            DateTime?     @db.Date // the Owner's calendar day the money arrived; set on every payment that succeeded (CHECK)
-  paidAt            DateTime? // the exact moment, when known (online and credit payments); null on offline ones, where the Owner knows only the day
-  createdAt         DateTime      @default(now())
-  updatedAt         DateTime      @updatedAt
+  id                    String        @id @default(uuid(7)) @db.Uuid
+  invoiceId             String        @db.Uuid
+  paidByTenantId        String?       @db.Uuid // which lease member paid; required on RAZORPAY (CHECK); null for internal methods (CREDIT, DEPOSIT_ADJUSTMENT)
+  method                PaymentMethod
+  status                PaymentStatus @default(PENDING)
+  amountPaise           Int // money received
+  appliedPaise          Int // part applied to the invoice; amountPaise − appliedPaise became lease credit. Set once.
+  receiptNumber         String?       @unique // "RCPT-2026-000045", assigned on SUCCEEDED for real money only, no gaps
+  razorpayOrderId       String?       @unique // one order per Payment row; set exactly on RAZORPAY (CHECK)
+  razorpayPaymentId     String?       @unique // the captured payment; set exactly once it succeeded (CHECK); unique → a replayed webhook cannot apply twice
+  reference             String? // offline: UTR / cheque number
+  failureReason         String?
+  captureProblem        String? // Razorpay's capture doesn't match this payment, so it was never applied; the Owner must look. Only on FAILED (CHECK). Never cleared: it keeps every later report from being applied
+  captureResolvedAt     DateTime? // the Owner has dealt with it; only with a captureProblem (CHECK)
+  captureResolutionNote String? // what they did; set together with captureResolvedAt (CHECK)
+  reversalReason        String? // required on REVERSED (CHECK)
+  reversedAt            DateTime? // required on REVERSED (CHECK)
+  requestId             String?       @unique @db.Uuid // offline: made by the form, so a double click or a retry records one payment
+  paidOn                DateTime?     @db.Date // the Owner's calendar day the money arrived; set on every payment that succeeded (CHECK)
+  paidAt                DateTime? // the exact moment, when known (online and credit payments); null on offline ones, where the Owner knows only the day
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
 
   invoice             Invoice              @relation(fields: [invoiceId], references: [id], onDelete: Restrict) // N:1 — pays one invoice
   paidBy              Tenant?              @relation(fields: [paidByTenantId], references: [id], onDelete: Restrict) // N:1 optional — payer
