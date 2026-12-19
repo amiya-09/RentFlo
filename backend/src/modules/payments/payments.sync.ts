@@ -5,7 +5,8 @@ import { applyCapturedPayment, toCapture } from './payments.capture.js';
 import { failPendingPayment } from './payments.fail.js';
 
 // Asking Razorpay what happened to one payment (piece 34b; ARCHITECTURE §3.3, §4.2), for when
-// the webhook didn't tell us. The poll, the daily re-check and the Owner's check all use it.
+// the webhook didn't tell us. The poll, the daily re-check, the Owner's check and the tenant's
+// next checkout all use it.
 //
 // The worker loads this file, so nothing it imports may load the API's env.ts.
 
@@ -17,6 +18,10 @@ export const GIVE_UP_AFTER_MINUTES = 60;
 export function minutesSince(then: Date, now: Date): number {
   return (now.getTime() - then.getTime()) / 60_000;
 }
+
+// How long a payment nobody has tried to make may stay open, or 'never' to only find out and
+// never give up: the caller goes on using the order (checkout), or knows it was paid.
+export type ReleaseAfter = number | 'never';
 
 export type Verdict =
   | { action: 'APPLY'; captures: GatewayPayment[] }
@@ -31,9 +36,9 @@ export type Verdict =
 export function verdictFor(
   attempts: GatewayPayment[] | null,
   ageMinutes: number,
-  releaseAfterMinutes: number,
+  releaseAfterMinutes: ReleaseAfter,
 ): Verdict {
-  const giveUp = ageMinutes >= GIVE_UP_AFTER_MINUTES;
+  const giveUp = releaseAfterMinutes !== 'never' && ageMinutes >= GIVE_UP_AFTER_MINUTES;
   // The older reason would mislead in these three cases: money was, or may have been, taken.
   const release = (reason: string): Verdict => ({
     action: 'RELEASE',
@@ -59,7 +64,7 @@ export function verdictFor(
         )
       : { action: 'WAIT' };
   }
-  if (ageMinutes < releaseAfterMinutes) {
+  if (releaseAfterMinutes === 'never' || ageMinutes < releaseAfterMinutes) {
     return { action: 'WAIT' };
   }
   if (attempts.some((attempt) => attempt.status === 'refunded')) {
@@ -115,7 +120,7 @@ export async function syncOrder(
     actor,
   }: {
     now: Date;
-    releaseAfterMinutes: number; // how long a payment nobody has tried to make may stay open
+    releaseAfterMinutes: ReleaseAfter;
     actor: Actor;
   },
 ): Promise<SyncOutcome> {
@@ -138,7 +143,8 @@ export async function syncOrder(
   try {
     attempts = await razorpay.fetchOrderPayments(razorpayOrderId);
   } catch (err) {
-    if (status !== 'PENDING' || ageMinutes < GIVE_UP_AFTER_MINUTES) {
+    const giveUp = releaseAfterMinutes !== 'never' && ageMinutes >= GIVE_UP_AFTER_MINUTES;
+    if (status !== 'PENDING' || !giveUp) {
       throw err;
     }
     console.error('Payment released without an answer from Razorpay', {

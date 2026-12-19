@@ -29,6 +29,10 @@ export function me(token: string, path: string) {
   return request(app).get(`/api/v1/me${path}`).set('Authorization', `Bearer ${token}`);
 }
 
+export function mePost(token: string, path: string, body: object) {
+  return request(app).post(`/api/v1/me${path}`).set('Authorization', `Bearer ${token}`).send(body);
+}
+
 // Priya and Arjun share flat 101 (`home`). It's the renewal of `old`, which Arjun shared with
 // Asha: Priya joined at the renewal, so `old` isn't hers to see. Meera lives in 102 (`other`).
 export async function portalWorld() {

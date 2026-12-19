@@ -91,9 +91,10 @@ describe('GET /me/invoices', () => {
       ],
       nextCursor: null,
     });
-    // The co-tenant sees the same, and the ended lease Priya was never on.
+    // The co-tenant sees the same, except that the ₹6,000 in progress is Arjun's own, so it's not
+    // in their way (§2.7). And the ended lease Priya was never on.
     const arjuns = await me(arjun, '/invoices');
-    expect(arjuns.body.items[0]).toEqual(res.body.items[0]);
+    expect(arjuns.body.items[0]).toEqual({ ...res.body.items[0], availablePaise: 2_100_000 });
     expect(arjuns.body.items[1]).toMatchObject({
       number: 'INV-2026-000901',
       lease: { id: world.old, status: 'ENDED' },
@@ -238,13 +239,32 @@ describe('GET /me/invoices/:id', () => {
   ])('what can be paid: %s', async (_name, fixture, pendingPaise, expected) => {
     const invoiceId = await addInvoice(world.home, 901, fixture);
     if (pendingPaise > 0) {
-      await addPendingPayment(invoiceId, pendingPaise);
+      await addPendingPayment(invoiceId, pendingPaise, world.arjun); // a roommate's
     }
     const detail = await me(priya, `/invoices/${invoiceId}`);
     expect(detail.body.invoice).toMatchObject({ ...expected, pendingPaise });
     expect(detail.text).not.toContain('Raised by mistake'); // voidReason is the Owner's note
     const list = await me(priya, '/invoices');
     expect(list.body.items[0]).toMatchObject({ ...expected, pendingPaise });
+  });
+
+  it('my own payment in progress doesn`t take my Pay button away, only my roommate`s', async () => {
+    const invoiceId = await addInvoice(world.home, 901);
+    await addPendingPayment(invoiceId, 1_000_000, world.priya);
+    const views = async (token: string) => [
+      (await me(token, `/invoices/${invoiceId}`)).body.invoice,
+      (await me(token, '/invoices')).body.items[0],
+    ];
+    for (const view of await views(priya)) {
+      expect(view).toMatchObject({
+        pendingPaise: 1_000_000,
+        availablePaise: 1_000_000,
+        canPay: true,
+      });
+    }
+    for (const view of await views(arjun)) {
+      expect(view).toMatchObject({ pendingPaise: 1_000_000, availablePaise: 0, canPay: false });
+    }
   });
 
   it('a failed payment reserves nothing', async () => {

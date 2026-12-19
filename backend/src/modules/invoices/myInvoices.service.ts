@@ -25,6 +25,7 @@ import {
   availableToPay,
   isOverdue,
   isOver,
+  pendingOfOthers,
   pendingTotal,
   UNPAID_INVOICE_STATUSES,
 } from './invoices.rules.js';
@@ -48,10 +49,13 @@ const myInvoiceSelect = {
   lease: myLeaseRefSelect,
 } satisfies Prisma.InvoiceSelect;
 
-// A list row needs only the sum of the payments in progress.
+// A list row needs only the payments in progress, and whether they're mine (never sent).
 const myInvoiceListSelect = {
   ...myInvoiceSelect,
-  payments: { where: { status: 'PENDING' }, select: { status: true, amountPaise: true } },
+  payments: {
+    where: { status: 'PENDING' },
+    select: { status: true, amountPaise: true, paidByTenantId: true },
+  },
 } satisfies Prisma.InvoiceSelect;
 
 // Not read: voidReason, the Owner's own note. A credit note's reason is sent, because it
@@ -88,7 +92,9 @@ export interface MyInvoiceListItem extends MyLeaseRef {
   paidPaise: number;
   balancePaise: number; // what's still owed; 0 when VOID or CLOSED
   pendingPaise: number; // online payments in progress, anyone's
-  availablePaise: number; // the most a payment can be for now. Checkout checks again, locked
+  // The most I can pay now. My own payment in progress isn't taken off (pendingOfOthers), so
+  // this plus pendingPaise can be more than the balance. Checkout checks again, locked.
+  availablePaise: number;
   canPay: boolean; // enough is available for an online payment
 }
 
@@ -110,9 +116,8 @@ function dateOrNull(date: Date | null): string | null {
 }
 
 // Explicit copies, like the other views, so a new column never leaks by accident.
-function toMyInvoiceListItem(row: MyInvoiceRow, today: Date): MyInvoiceListItem {
-  const pendingPaise = pendingTotal(row.payments);
-  const availablePaise = availableToPay(row, pendingPaise);
+function toMyInvoiceListItem(row: MyInvoiceRow, tenantId: string, today: Date): MyInvoiceListItem {
+  const availablePaise = availableToPay(row, pendingOfOthers(row.payments, tenantId));
   return {
     id: row.id,
     number: row.number,
@@ -126,7 +131,7 @@ function toMyInvoiceListItem(row: MyInvoiceRow, today: Date): MyInvoiceListItem 
     totalPaise: row.totalPaise,
     paidPaise: row.paidPaise,
     balancePaise: isOver(row.status) ? 0 : row.totalPaise - row.paidPaise,
-    pendingPaise,
+    pendingPaise: pendingTotal(row.payments),
     availablePaise,
     canPay: availablePaise >= MIN_ONLINE_PAYMENT_PAISE,
     ...toMyLeaseRef(row.lease),
@@ -161,7 +166,7 @@ export async function listMyInvoices(
   });
   const page = toPage(rows, query.limit);
   return {
-    items: page.items.map((row) => toMyInvoiceListItem(row, today)),
+    items: page.items.map((row) => toMyInvoiceListItem(row, tenantId, today)),
     nextCursor: page.nextCursor,
   };
 }
@@ -176,7 +181,7 @@ export async function getMyInvoice(tenantId: string, invoiceId: string): Promise
     throw notFound('Invoice');
   }
   return {
-    ...toMyInvoiceListItem(row, await ownerToday(prisma)),
+    ...toMyInvoiceListItem(row, tenantId, await ownerToday(prisma)),
     lines: row.lines.map(({ kind, description, amountPaise }) => ({
       kind,
       description,

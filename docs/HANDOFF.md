@@ -66,7 +66,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 ## 3. Status
 
-**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 1009 (95 files).**
+**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 1086 (97 files).**
 
 **Phase 1:**
 
@@ -174,10 +174,11 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 32b | The webhook, `POST /webhooks/razorpay` | `203a5b6` | 917 |
 | 33 | Portal reads: `/me/invoices`, `/me/payments` and their details | `446a38b` | 948 |
 | 34a (db) | The Owner resolves a capture problem; `lateCapture`; `GET /leases?creditToRefund` | `7783ade` | 966 |
-| 34b | `syncOrder`, the poll, the daily re-check, the Owner's `POST /payments/:id/check`, the worker's second queue | the commit that added this row | 1009 |
+| 34b | `syncOrder`, the poll, the daily re-check, the Owner's `POST /payments/:id/check`, the worker's second queue | `464e956` | 1009 |
+| 35a | Checkout: `POST /me/invoices/:id/pay`; the portal's amounts leave out my own order | the commit that added this row | 1086 |
 
 **Next:**
-- **35:** checkout, `POST /me/invoices/:id/pay` and `/me/payments/:id/verify`. The rules are in section 9; `syncOrder` takes `releaseAfterMinutes: 0` when a tenant changes the amount, and verify must never release.
+- **35b:** `POST /me/payments/:id/verify { razorpayPaymentId, razorpaySignature }`: the signature against the order id *we* stored, then `syncOrder` with `releaseAfterMinutes: 'never'`. 200 `{ outcome: PAID | CONFIRMING | NEEDS_CHECK, payment, invoice }`; no answer from Razorpay is `CONFIRMING`, not an error. The payer only. Also the test where a changed amount and the old order are both paid, the whole-story test, and the steps for the real test-mode run.
 - **Then 36–38:** 36 receipts; 37 portal deposit and credit; 38 refunds. Every obligation in section 9 "Phase 5 obligations" belongs to one of them.
 - **Then the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
 - Tenant email change is a later piece.
@@ -194,6 +195,7 @@ Details and reasons are in ARCHITECTURE §5 (Auth, Tenants) and §6.
   - login: 20 per IP and 10 per email per 15 minutes (the email count resets on success);
   - invite accept: 10 per IP per 15 minutes;
   - invite re-send: 5 per tenant per hour;
+  - checkout: 10 per tenant per 15 minutes, counted only when it reaches Razorpay (piece 35a);
   - `/refresh` is not limited (recorded in ARCHITECTURE).
 - **Refresh / logout / logout-all:** refresh rotates and returns `user`; logout is 204 whatever the cookie; logout-all revokes every family and writes an audit row. Logging in again on the same browser revokes that browser's previous session.
 - **CSRF:** router-level `requireTrustedOrigin` on the auth router: rejects `null` and foreign Origins with 403 `UNTRUSTED_ORIGIN`.
@@ -490,10 +492,10 @@ Every promise listed here at the end of Phase 3 was kept in pieces 19–28: the 
 
 ### Phase 5 obligations (all in one place)
 Sources: ARCHITECTURE §6 items 16, 19 and 20.
-- **Checkout (35)** inserts a payment with a payer, so it locks that Tenant `FOR SHARE`, then the Lease (section 5). *Corrected in 31b:* the webhook and the poll only update a payment, so they lock the Lease alone, and must **not** lock the Tenant after it (that deadlocks against tenant archive: race R-caparch).
+- **Checkout** inserts a payment with a payer, so it locks that Tenant `FOR SHARE`, then the Lease (section 5). **Done in piece 35a** (race R-payarchon). *Corrected in 31b:* the webhook and the poll only update a payment, so they lock the Lease alone, and must **not** lock the Tenant after it (that deadlocks against tenant archive: race R-caparch).
 - **A capture** pays through `payInvoice` and is idempotent. **Done in piece 31b:** every caller uses `applyCapturedPayment`. An `OTHER_CAPTURE` is stored and logged by the webhook (32b).
 - **A pending payment that fails** releases its reservation: call `applyLeaseCredit` then, so credit that had to wait is used. **Done in piece 31b** (`failPendingPayment`).
-- **An online payment in progress** on the deposit invoice an action would stop. **Done in piece 30b:** `end`, back-out, renewal activation and a deposit change refuse with 409 `PAYMENT_IN_PROGRESS` (`checkNoPendingPayment`). *Left for 35:* the race of a real checkout against each of them.
+- **An online payment in progress** on the deposit invoice an action would stop. **Done in piece 30b:** `end`, back-out, renewal activation and a deposit change refuse with 409 `PAYMENT_IN_PROGRESS` (`checkNoPendingPayment`). **The race of a real checkout against each of the four is done in piece 35a** (R-payend).
 - **A late capture on a CLOSED invoice** has to become credit, not be refused: the money arrived. **Done in piece 31b**, on a VOID one too.
 - **A capture on a lease with an archived member** can't be refused either. **Accepted since piece 31b.** The way out is refunding the credit; no unarchive is needed, because 27c lets a refund go to an archived member. **The warning is done in piece 34a:** `GET /leases?creditToRefund=true`, and `lateCapture` on an online payment with `creditedPaise > 0` (with the filter `GET /payments?lateCapture=true`).
 - **A capture that doesn't match its payment** (amount, currency or order id) is never applied, by any path (ARCHITECTURE §3.3):
@@ -501,7 +503,7 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
   - **Tests:** the same mismatched capture sent again stays unapplied, through `applyCapturedPayment` (31), the webhook (32b) and the daily re-check of FAILED orders (34). **All done** (31b, 32b, 34b). 34b's re-check doesn't skip flagged payments, resolved or not.
   - **33:** the portal must not show `captureProblem`. **Done in piece 33:** it shows the status `NEEDS_CHECK` instead, without a reason (ARCHITECTURE §5 "Tenant portal invoices and payments").
   - **The Owner's way out (done in piece 34a, so it doesn't depend on 38):** check it in the Razorpay dashboard. If the money belongs to the lease, record it by hand as an offline payment with the `pay_…` id as the reference; otherwise refund it there. Then `POST /payments/:id/resolve-capture-problem { note }`. The tenant's `NEEDS_CHECK` becomes an ordinary FAILED. `captureProblem` itself is never cleared, so no later report is applied.
-  - **Checkout (35) asks, it doesn't refuse (decided 2026-12-19).** While an unresolved `NEEDS_CHECK` payment is on the invoice, `POST /me/invoices/:id/pay { amountPaise, confirmNeedsCheck? }` without `confirmNeedsCheck: true` answers 409 with the new code `PAYMENT_NEEDS_CHECK`: "A payment of ₹15,000 by Priya Sharma on 12 Dec is waiting for the Owner to check it. Paying again may mean paying twice."
+  - **Checkout asks, it doesn't refuse (decided 2026-12-19). Done in piece 35a.** While an unresolved `NEEDS_CHECK` payment is on the invoice, `POST /me/invoices/:id/pay { amountPaise, confirmNeedsCheck? }` without `confirmNeedsCheck: true` answers 409 with the new code `PAYMENT_NEEDS_CHECK`: "A payment of ₹15,000 by Priya Sharma on 12 Dec is waiting for the Owner to check it. Paying again may mean paying twice."
     - Roommates are asked too, because it's the same bill. Only this invoice counts, not the whole lease.
     - Checked before the Razorpay order is created, so a refusal leaves nothing behind. `canPay` stays true.
     - *Why not refuse:* the rest of the bill couldn't be paid online until the Owner acts, and the tenant would be overdue for something they didn't cause.
@@ -546,10 +548,11 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
   - on the tenant page, keep `leases` from the GET; writes return only `tenant`;
   - in the portal, a 401 on `/me` means "log in again"; the first ACTIVE or NOTICE item of `/me/leases` is "my home";
   - in the portal, a payment with status `NEEDS_CHECK` shows "Your payment reached the gateway but needs a manual check. Please don't pay again; the Owner will contact you." Only there: an ordinary `FAILED` payment gets no such warning. For a roommate (`payer.isMe` false), name the payer instead of "your";
-  - in the portal, on 409 `PAYMENT_NEEDS_CHECK` (35) show its message with a "Pay anyway" button that sends the same request with `confirmNeedsCheck: true`. Never send it the first time;
+  - in the portal, on 409 `PAYMENT_NEEDS_CHECK` show its message with a "Pay anyway" button that sends the same request with `confirmNeedsCheck: true`. Never send it the first time;
+  - in the portal, "Pay" may take up to 20 seconds (two calls to Razorpay), so show a busy state. Give `timeoutSeconds` to Checkout's `timeout`. "Continue paying" is the same request with my PENDING payment's amount. Close an open window before starting another amount. On 409 `PAYMENT_ARRIVED` reload the invoice;
   - for the Owner, drive "Check payment" from `allowedActions` and switch on `outcome`. On `IN_PROGRESS` show `releasableAt`; on `NOT_PAID` show `failureReason`. After a 409 `PAYMENT_IN_PROGRESS` on `end`, offer the check, then retry;
   - for the Owner, resolving a capture problem is final: ask to confirm, and remind them to record or refund the money first;
-  - in the portal, `canPay` false with a balance left means `pendingPaise` is being paid by someone: the invoice's `payments` say who.
+  - in the portal, `canPay` false with a balance left means roommates are paying it: the invoice's `payments` say who. My own payment in progress never turns it off (35a), so roommates can see different amounts.
 - **Smaller accepted risks:**
   - access tokens outlive logout or a ban by up to 15 minutes;
   - a lost refresh response forces a re-login;

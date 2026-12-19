@@ -3,12 +3,13 @@ import { PaymentMethod, PaymentStatus } from '../../../generated/prisma/enums.js
 import { dateOnlySchema } from '../../lib/dates.js';
 import { pageQuerySchema } from '../../lib/pagination.js';
 import {
+  INT32_MAX,
   positivePaiseSchema,
   queryFlagSchema,
   queryFlagValueSchema,
   reasonSchema,
 } from '../../lib/validation.js';
-import { OFFLINE_METHODS } from './payments.rules.js';
+import { MIN_ONLINE_PAYMENT_PAISE, OFFLINE_METHODS } from './payments.rules.js';
 
 // Lowercased, as in leases.schemas.ts: Postgres returns uuids lowercase.
 const idSchema = z.uuid().transform((id) => id.toLowerCase());
@@ -41,6 +42,20 @@ export type ReversePaymentBody = z.infer<typeof reversePaymentBodySchema>;
 export const resolveCaptureProblemBodySchema = z.strictObject({ note: reasonSchema });
 
 export type ResolveCaptureProblemBody = z.infer<typeof resolveCaptureProblemBodySchema>;
+
+// POST /me/invoices/:id/pay (the tenant portal). How much is still free needs stored values, so
+// checkout checks that.
+export const startCheckoutBodySchema = z.strictObject({
+  amountPaise: z
+    .number()
+    .int()
+    .min(MIN_ONLINE_PAYMENT_PAISE, 'The least you can pay online is ₹1.')
+    .max(INT32_MAX),
+  // Their answer to 409 PAYMENT_NEEDS_CHECK: pay anyway. The portal must never send it unasked.
+  confirmNeedsCheck: z.boolean().default(false),
+});
+
+export type StartCheckoutBody = z.infer<typeof startCheckoutBodySchema>;
 
 // GET /payments. Every filter is optional.
 export const listPaymentsQuerySchema = pageQuerySchema

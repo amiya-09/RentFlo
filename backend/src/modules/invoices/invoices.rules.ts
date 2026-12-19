@@ -113,6 +113,21 @@ export function pendingTotal(
     .reduce((sum, payment) => sum + payment.amountPaise, 0);
 }
 
+// The same as one tenant sees it, for the portal's numbers and for checkout: without their own
+// order, because their next checkout reuses or replaces it (§2.7). Counting it would take the
+// Pay button away from somebody who only closed the window. Both use this one function, so the
+// page can't offer an amount that checkout refuses.
+export function pendingOfOthers(
+  payments: readonly {
+    status: PaymentStatus;
+    amountPaise: number;
+    paidByTenantId: string | null;
+  }[],
+  tenantId: string,
+): number {
+  return pendingTotal(payments.filter((payment) => payment.paidByTenantId !== tenantId));
+}
+
 // What a payment can still put on the invoice: the Owner's page and the portal show it.
 export function availableToPay(
   invoice: { status: InvoiceStatus; totalPaise: number; paidPaise: number },

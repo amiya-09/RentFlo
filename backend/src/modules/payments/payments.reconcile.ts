@@ -1,6 +1,7 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { prisma } from '../../lib/prisma.js';
 import { SYSTEM } from '../invoices/invoices.issue.js';
+import { CHECKOUT_MINUTES } from './payments.rules.js';
 import { syncOrder, type SyncOutcome } from './payments.sync.js';
 
 // The two payment jobs (piece 34b, ARCHITECTURE §4.2). Plain functions, as runMonthlyBilling:
@@ -9,8 +10,6 @@ import { syncOrder, type SyncOutcome } from './payments.sync.js';
 
 // A webhook normally comes within seconds, so before this there's no point in asking.
 const ASK_AFTER_MINUTES = 10;
-// A tenant who closed the window shouldn't hold the invoice for longer.
-const RELEASE_AFTER_MINUTES = 30;
 // Razorpay collects an approved payment within 5 days (CAPTURE_WITHIN_MINUTES, lib/razorpay.ts).
 const RECHECK_DAYS = 7;
 
@@ -55,7 +54,7 @@ async function syncAll(
     try {
       const outcome = await syncOrder(id, {
         now,
-        releaseAfterMinutes: RELEASE_AFTER_MINUTES,
+        releaseAfterMinutes: CHECKOUT_MINUTES, // its window has closed by then
         actor: SYSTEM,
       });
       run[COUNT_KEY[outcome]] += 1;

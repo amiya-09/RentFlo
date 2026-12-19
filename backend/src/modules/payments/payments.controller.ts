@@ -5,6 +5,7 @@ import { getTenantId } from '../../middleware/requireActiveTenant.js';
 import { getAuth } from '../../middleware/requireAuth.js';
 import { getMyPayment, listMyPayments } from './myPayments.service.js';
 import { checkPayment } from './payments.check.js';
+import { startCheckout } from './payments.checkout.js';
 import { recordPayment } from './payments.record.js';
 import { resolveCaptureProblem } from './payments.resolve.js';
 import { reversePayment } from './payments.reverse.js';
@@ -14,6 +15,7 @@ import {
   recordPaymentBodySchema,
   resolveCaptureProblemBodySchema,
   reversePaymentBodySchema,
+  startCheckoutBodySchema,
 } from './payments.schemas.js';
 import { listPayments } from './payments.service.js';
 
@@ -54,7 +56,22 @@ export async function listPaymentsHandler(req: Request, res: Response): Promise<
   res.status(200).json(await listPayments(query));
 }
 
-// ── The tenant portal (/me/payments) ──
+// ── The tenant portal (/me/payments, /me/invoices/:id/pay) ──
+
+// POST /me/invoices/:id/pay. 201 with what Razorpay's window needs; 200 and created: false when
+// this tenant already had an order for the same amount.
+export async function startCheckoutHandler(req: Request, res: Response): Promise<void> {
+  const invoiceId = parseIdParam(req.params, 'Invoice');
+  const body = startCheckoutBodySchema.parse(req.body);
+  const checkout = await startCheckout(
+    getTenantId(req),
+    invoiceId,
+    body,
+    getAuth(req),
+    clientIp(req),
+  );
+  res.status(checkout.created ? 201 : 200).json(checkout);
+}
 
 // 200 { items, nextCursor }, newest first: every payment on the tenant's own leases.
 export async function listMyPaymentsHandler(req: Request, res: Response): Promise<void> {

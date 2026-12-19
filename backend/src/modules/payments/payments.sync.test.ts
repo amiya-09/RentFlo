@@ -15,7 +15,7 @@ import {
 } from '../../test/onlinePaymentHelpers.js';
 import { api, ownerToken } from '../../test/propertyHelpers.js';
 import { recheckFailed } from './payments.reconcile.js';
-import { syncOrder, verdictFor } from './payments.sync.js';
+import { syncOrder, verdictFor, type ReleaseAfter } from './payments.sync.js';
 
 // Piece 34b: asking Razorpay what happened to a payment. ₹10,000 invoices. NOW is 12:00 on
 // 10 Dec in India.
@@ -50,7 +50,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function sync(id: string, releaseAfterMinutes = 30) {
+function sync(id: string, releaseAfterMinutes: ReleaseAfter = 30) {
   return syncOrder(id, { now: NOW, releaseAfterMinutes, actor: SYSTEM });
 }
 
@@ -101,6 +101,15 @@ describe('verdictFor', () => {
     ['no answer, 60 minutes', null, 60, 30, replaced(NO_ANSWER)],
   ] as const)('%s', (_name, attempts, age, releaseAfter, verdict) => {
     expect(verdictFor(attempts && [...attempts], age, releaseAfter)).toEqual(verdict);
+  });
+
+  // Piece 35a: checkout goes on using the order, and verify knows it was paid.
+  it.each([59, 60, 300])("'never' waits for everything at %i minutes, and still applies", (age) => {
+    const captured = attempt('captured');
+    for (const attempts of [[], [declined], [attempt('authorized')], [attempt('refunded')], null]) {
+      expect(verdictFor(attempts, age, 'never')).toEqual(WAIT);
+    }
+    expect(verdictFor([captured], age, 'never')).toEqual({ action: 'APPLY', captures: [captured] });
   });
 
   it('any capture wins, however old the order or whatever else was tried', () => {
@@ -204,6 +213,16 @@ describe('syncOrder', () => {
     // Given up on already: nothing to release, so the caller hears about the error.
     fakeRazorpay.failNext(err);
     await expect(sync(old.id)).rejects.toBe(err);
+  });
+
+  it("'never': without an answer it throws at any age, and the payment stays", async () => {
+    const err = new GatewayError();
+    for (const ageMinutes of [59, 60, 300]) {
+      const { id } = await addOnlineOrder(invoiceId, 300_000, { ageMinutes });
+      fakeRazorpay.failNext(err);
+      await expect(sync(id, 'never')).rejects.toBe(err);
+      expect((await payment(id)).status).toBe('PENDING');
+    }
   });
 
   it('a capture that lands while we are asking wins over our "nothing was paid"', async () => {

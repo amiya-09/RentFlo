@@ -16,6 +16,7 @@ export type ErrorCode =
   | 'EMAIL_TAKEN' // another user (tenant or Owner) already has this email
   | 'INVITE_NOT_ALLOWED' // tenant archived, login disabled, or already set a password (see message)
   | 'GATEWAY_ERROR' // Razorpay didn't answer, or is having trouble → try again
+  | 'PAYMENT_REFUSED' // Razorpay won't create an order for this payment (e.g. above our account's maximum) → a smaller amount, or ask the Owner
   | 'EMAIL_SEND_FAILED' // the change was saved but the email provider failed → retry
   | 'INVALID_INVITE' // invite token unknown, expired, used or replaced → ask for a new invite
   | 'ARCHIVED' // the record (or its parent) is archived, so it's read-only → unarchive first
@@ -34,7 +35,9 @@ export type ErrorCode =
   | 'TERM_ENDED' // activate a draft whose endDate is already past → change the end date or cancel
   | 'RENEWAL_NOT_DUE' // activate a renewal before the month of the current lease's last day (the message says from when)
   | 'VOID_BLOCKED' // void on an invoice with money paid, a payment pending or a credit note → credit note instead
-  | 'PAYMENT_IN_PROGRESS' // end, back out, activate a renewal or change the deposit while the deposit invoice it stops is being paid online → check that payment, then retry
+  | 'PAYMENT_IN_PROGRESS' // end, back out, activate a renewal or change the deposit while the deposit invoice it stops is being paid online → check that payment, then retry. For a tenant: their own earlier payment on the invoice isn't finished → wait
+  | 'PAYMENT_ARRIVED' // pay: their earlier payment on this invoice turned out to have arrived, so nothing new was started → reload the invoice
+  | 'PAYMENT_NEEDS_CHECK' // pay while the Owner still has to check an earlier payment on this invoice → ask the tenant, then send confirmNeedsCheck: true
   | 'NOT_REVERSIBLE' // reverse on an online payment: the money arrived, so it's refunded instead
   | 'CREDIT_SPENT' // reverse a payment whose excess has been used as credit (the message says what to reverse first)
   | 'DEPOSIT_INVOICE' // credit note or void on a DEPOSIT invoice, which follows the deposit's own rules
@@ -97,6 +100,20 @@ export class GatewayError extends AppError {
   constructor(message = "Razorpay didn't answer. Try again in a minute.") {
     super(502, message, 'GATEWAY_ERROR');
     this.name = 'GatewayError';
+  }
+}
+
+// Razorpay answered, and won't create this order: above our account's maximum, for example.
+// Asking again won't help, but another amount may, so it's a 400 and not a 502 or a 500. Its own
+// words are for our log (lib/razorpay.ts), not for the tenant.
+export class PaymentRefusedError extends AppError {
+  constructor() {
+    super(
+      400,
+      'Razorpay refused this payment. Try a smaller amount or ask the Owner.',
+      'PAYMENT_REFUSED',
+    );
+    this.name = 'PaymentRefusedError';
   }
 }
 

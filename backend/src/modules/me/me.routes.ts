@@ -3,7 +3,11 @@ import { requireActiveTenant } from '../../middleware/requireActiveTenant.js';
 import { requireAuth, requireRole } from '../../middleware/requireAuth.js';
 import { getMyInvoiceHandler, listMyInvoicesHandler } from '../invoices/invoices.controller.js';
 import { getMyLeaseHandler, listMyLeasesHandler } from '../leases/leases.controller.js';
-import { getMyPaymentHandler, listMyPaymentsHandler } from '../payments/payments.controller.js';
+import {
+  getMyPaymentHandler,
+  listMyPaymentsHandler,
+  startCheckoutHandler,
+} from '../payments/payments.controller.js';
 
 // The tenant portal, mounted at /api/v1/me (app.ts). Guarded on the whole router: a valid
 // token, the TENANT role (an Owner gets 403), then an active Tenant row found from the
@@ -18,5 +22,6 @@ meRouter.get('/leases', listMyLeasesHandler);
 meRouter.get('/leases/:id', getMyLeaseHandler);
 meRouter.get('/invoices', listMyInvoicesHandler);
 meRouter.get('/invoices/:id', getMyInvoiceHandler);
+meRouter.post('/invoices/:id/pay', startCheckoutHandler);
 meRouter.get('/payments', listMyPaymentsHandler);
 meRouter.get('/payments/:id', getMyPaymentHandler);

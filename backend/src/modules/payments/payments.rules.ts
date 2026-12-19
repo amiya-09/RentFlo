@@ -17,6 +17,11 @@ export const OFFLINE_METHODS = [
 // The least Razorpay accepts: ₹1. The portal offers "Pay" only from here on.
 export const MIN_ONLINE_PAYMENT_PAISE = 100;
 
+// How long a checkout stays open: Checkout closes its window then (timeoutSeconds), and the poll
+// starts giving up on an order nobody has tried to pay. One number, so the window never outlives
+// the order's reservation by design.
+export const CHECKOUT_MINUTES = 30;
+
 // Entries that move money between our own ledgers: nothing arrived, so no receipt, and
 // "money received" leaves them out.
 export const INTERNAL_METHODS = [

@@ -4,7 +4,7 @@ import express from 'express';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { errorHandler } from '../middleware/errorHandler.js';
-import { GatewayError } from './AppError.js';
+import { AppError, GatewayError } from './AppError.js';
 import { createRazorpayGateway } from './razorpay.js';
 
 // The real client against a small HTTP server on this machine standing in for Razorpay, so
@@ -119,6 +119,31 @@ describe('createOrder', () => {
         },
       },
     });
+  });
+});
+
+describe('an order Razorpay won`t create', () => {
+  const order = { amountPaise: 90_000_000, receipt: 'INV-2026-000001-ab12cd34' };
+
+  it('HTTP 400: PAYMENT_REFUSED for the tenant, Razorpay`s own words for the log', async () => {
+    const description = 'Amount exceeds maximum amount allowed.';
+    reply(400, { error: { code: 'BAD_REQUEST_ERROR', description } });
+    expect(await errorOf(gateway().createOrder(order))).toMatchObject({
+      name: 'PaymentRefusedError',
+      statusCode: 400,
+      code: 'PAYMENT_REFUSED',
+      message: 'Razorpay refused this payment. Try a smaller amount or ask the Owner.',
+    });
+    expect(logged()).toBe(
+      `Razorpay couldn't create an order: HTTP 400 BAD_REQUEST_ERROR: ${description}`,
+    );
+  });
+
+  it('HTTP 401 is our keys, which no other amount would fix: still a plain error', async () => {
+    reply(401, { error: { code: 'BAD_REQUEST_ERROR', description: 'Authentication failed' } });
+    const err = await errorOf(gateway().createOrder(order));
+    expect(err).not.toBeInstanceOf(AppError);
+    expect(err.message).toContain('HTTP 401 BAD_REQUEST_ERROR: Authentication failed');
   });
 });
 

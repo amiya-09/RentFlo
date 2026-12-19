@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { razorpayEnv } from '../config/razorpayEnv.js';
-import { GatewayError } from './AppError.js';
+import { GatewayError, PaymentRefusedError } from './AppError.js';
 
 // The only file that talks to Razorpay (piece 32a, ARCHITECTURE §5 "The Razorpay client"),
 // behind an interface (Strategy pattern, as the Mailer): callers know PaymentGateway, and
@@ -21,7 +21,9 @@ export interface GatewayPayment {
 }
 
 export interface PaymentGateway {
-  // `receipt` is our own reference, shown in the Razorpay dashboard. At most 40 characters.
+  // `receipt` is our own reference, shown in the Razorpay dashboard. At most 40 characters, and
+  // never used before: Razorpay refuses a repeated one. Throws PaymentRefusedError when Razorpay
+  // won't take this order.
   createOrder(order: { amountPaise: number; receipt: string }): Promise<{ orderId: string }>;
   // Every attempt at paying one order, failed ones included.
   fetchOrderPayments(orderId: string): Promise<GatewayPayment[]>;
@@ -75,6 +77,18 @@ function whyNoAnswer(err: unknown, timeoutMs: number): string {
     return `no full answer within ${timeoutMs} ms`;
   }
   return err.cause instanceof Error ? `${err.message}: ${err.cause.message}` : err.message;
+}
+
+// Razorpay said no (a 4xx). Normally our mistake, so it ends as a 500; createOrder below turns
+// the one case a tenant can do something about into an answer for them. Not exported: callers
+// only ever see AppErrors they can act on, or an Error that is a bug.
+class RejectedError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
 }
 
 export interface RazorpayConfig {
@@ -131,7 +145,7 @@ export function createRazorpayGateway({
         console.error(message);
         throw new GatewayError();
       }
-      throw new Error(message);
+      throw new RejectedError(message, status);
     }
     // safeParse, not parse: a ZodError that escaped from here would be answered as a 400
     // "Validation failed", as if the tenant had sent something wrong.
@@ -146,20 +160,30 @@ export function createRazorpayGateway({
 
   return {
     async createOrder({ amountPaise, receipt }) {
-      const order = await call('create an order', '/orders', orderSchema, {
-        amount: amountPaise,
-        currency: 'INR',
-        receipt,
-        payment: {
-          capture: 'automatic',
-          capture_options: {
-            automatic_expiry_period: CAPTURE_WITHIN_MINUTES,
-            manual_expiry_period: CAPTURE_WITHIN_MINUTES,
-            refund_speed: 'normal',
+      try {
+        const order = await call('create an order', '/orders', orderSchema, {
+          amount: amountPaise,
+          currency: 'INR',
+          receipt,
+          payment: {
+            capture: 'automatic',
+            capture_options: {
+              automatic_expiry_period: CAPTURE_WITHIN_MINUTES,
+              manual_expiry_period: CAPTURE_WITHIN_MINUTES,
+              refund_speed: 'normal',
+            },
           },
-        },
-      });
-      return { orderId: order.id };
+        });
+        return { orderId: order.id };
+      } catch (err) {
+        // 400 is about the order itself. 401 (wrong keys) and the rest stay a 500: no other
+        // amount would help.
+        if (err instanceof RejectedError && err.status === 400) {
+          console.error(err.message); // errorHandler doesn't log an AppError
+          throw new PaymentRefusedError();
+        }
+        throw err;
+      }
     },
 
     async fetchOrderPayments(orderId) {

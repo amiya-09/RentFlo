@@ -10,7 +10,7 @@ import { formatRupees } from '../../lib/money.js';
 // invoice being stopped counts: a rent invoice stays payable after the lease ends.
 //
 // PRECONDITION for the four actions: the invoice was read under its Lease's FOR UPDATE lock.
-// Checkout will insert its payment under the same lock (piece 35), so none can start between
+// Checkout inserts its payment under the same lock (piece 35a), so none can start between
 // this check and the writes. The previews check without the lock.
 
 // The payments in progress on an invoice and who is paying, for a Prisma `select`.
