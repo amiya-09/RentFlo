@@ -15,6 +15,7 @@ export type ErrorCode =
   | 'NOT_FOUND' // no such record (or a malformed id, which can't match one)
   | 'EMAIL_TAKEN' // another user (tenant or Owner) already has this email
   | 'INVITE_NOT_ALLOWED' // tenant archived, login disabled, or already set a password (see message)
+  | 'GATEWAY_ERROR' // Razorpay didn't answer, or is having trouble → try again
   | 'EMAIL_SEND_FAILED' // the change was saved but the email provider failed → retry
   | 'INVALID_INVITE' // invite token unknown, expired, used or replaced → ask for a new invite
   | 'ARCHIVED' // the record (or its parent) is archived, so it's read-only → unarchive first
@@ -85,6 +86,17 @@ export class RateLimitedError extends AppError {
   ) {
     super(429, message, 'RATE_LIMITED');
     this.name = 'RateLimitedError';
+  }
+}
+
+// Razorpay didn't answer properly, and trying again may help (lib/razorpay.ts). 502 Bad
+// Gateway: we're fine, a server we depend on isn't. A class of its own so a caller can tell it
+// from a bug with `instanceof`. The message says nothing about money: only the caller knows
+// whether any could have moved.
+export class GatewayError extends AppError {
+  constructor(message = "Razorpay didn't answer. Try again in a minute.") {
+    super(502, message, 'GATEWAY_ERROR');
+    this.name = 'GatewayError';
   }
 }
 

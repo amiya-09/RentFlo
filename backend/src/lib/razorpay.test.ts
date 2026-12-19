@@ -1,0 +1,269 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
+import request from 'supertest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { errorHandler } from '../middleware/errorHandler.js';
+import { GatewayError } from './AppError.js';
+import { createRazorpayGateway } from './razorpay.js';
+
+// The real client against a small HTTP server on this machine standing in for Razorpay, so
+// fetch, the timeout and the login header are the real thing. Nothing here leaves the machine.
+
+const keyId = 'rzp_test_AbC123';
+const keySecret = 'very-secret-value';
+const TIMEOUT_MS = 100;
+
+interface Seen {
+  method: string | undefined;
+  url: string | undefined;
+  headers: IncomingMessage['headers'];
+  body: string;
+}
+let seen: Seen[] = [];
+let answer: (res: ServerResponse) => void;
+
+const server = createServer((req, res) => {
+  let body = '';
+  req.on('data', (chunk) => (body += chunk));
+  req.on('end', () => {
+    seen.push({ method: req.method, url: req.url, headers: req.headers, body });
+    answer(res);
+  });
+});
+let baseUrl: string;
+
+beforeAll(async () => {
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+});
+
+afterAll(() => {
+  server.close();
+  server.closeAllConnections();
+});
+
+beforeEach(() => {
+  seen = [];
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+function reply(status: number, body: unknown) {
+  answer = (res) => {
+    res.writeHead(status, { 'Content-Type': 'application/json' });
+    res.end(typeof body === 'string' ? body : JSON.stringify(body));
+  };
+}
+
+function gateway(change: { baseUrl?: string; timeoutMs?: number } = {}) {
+  return createRazorpayGateway({ keyId, keySecret, baseUrl, timeoutMs: 5000, ...change });
+}
+
+function logged(): string {
+  return vi.mocked(console.error).mock.calls.flat().map(String).join('\n');
+}
+
+// The error a call ends in.
+async function errorOf(call: Promise<unknown>): Promise<Error> {
+  const result = await call.then(
+    () => null,
+    (err: unknown) => err,
+  );
+  expect(result).toBeInstanceOf(Error);
+  return result as Error;
+}
+
+// A payment as in Razorpay's docs, shortened.
+const captured = {
+  id: 'pay_N8FVRD1DzYzBh1',
+  entity: 'payment',
+  amount: 1_500_000,
+  currency: 'INR',
+  status: 'captured',
+  order_id: 'order_N8FRN5zTm5S3wx',
+  method: 'upi',
+  captured: true,
+  vpa: 'priya@okbank',
+  email: 'priya@example.com',
+  contact: '+919999999999',
+  error_code: null,
+  error_description: null,
+  created_at: 1_701_688_684,
+};
+
+describe('createOrder', () => {
+  it('asks for an INR order captured automatically, logged in with our keys', async () => {
+    reply(200, { id: 'order_1', entity: 'order', amount: 1_500_000, status: 'created' });
+    const order = { amountPaise: 1_500_000, receipt: '01a25ea4-fa40-75af-8f4e-d4129ea16ab7' };
+    expect(await gateway().createOrder(order)).toEqual({ orderId: 'order_1' });
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ method: 'POST', url: '/v1/orders' });
+    expect(seen[0]!.headers['content-type']).toBe('application/json');
+    const login = Buffer.from(seen[0]!.headers.authorization!.replace('Basic ', ''), 'base64');
+    expect(login.toString()).toBe(`${keyId}:${keySecret}`);
+    expect(JSON.parse(seen[0]!.body)).toEqual({
+      amount: 1_500_000,
+      currency: 'INR',
+      receipt: order.receipt,
+      payment: {
+        capture: 'automatic',
+        capture_options: {
+          automatic_expiry_period: 7200,
+          manual_expiry_period: 7200,
+          refund_speed: 'normal',
+        },
+      },
+    });
+  });
+});
+
+describe('fetchOrderPayments', () => {
+  it('lists every attempt, without the payer`s email, phone or UPI id', async () => {
+    const declined = {
+      ...captured,
+      id: 'pay_declined',
+      status: 'failed',
+      error_description: 'Your card was declined',
+    };
+    reply(200, { entity: 'collection', count: 2, items: [captured, declined] });
+
+    const ours = {
+      id: 'pay_N8FVRD1DzYzBh1',
+      orderId: 'order_N8FRN5zTm5S3wx',
+      status: 'captured',
+      amountPaise: 1_500_000,
+      currency: 'INR',
+      createdAt: new Date('2023-12-04T11:18:04.000Z'),
+      errorDescription: null,
+    };
+    expect(await gateway().fetchOrderPayments('order_N8FRN5zTm5S3wx')).toEqual([
+      ours,
+      { ...ours, id: 'pay_declined', status: 'failed', errorDescription: 'Your card was declined' },
+    ]);
+    expect(seen[0]).toMatchObject({
+      method: 'GET',
+      url: '/v1/orders/order_N8FRN5zTm5S3wx/payments?count=100',
+      body: '',
+    });
+  });
+
+  it('is empty when nobody has tried to pay yet', async () => {
+    reply(200, { entity: 'collection', count: 0, items: [] });
+    expect(await gateway().fetchOrderPayments('order_1')).toEqual([]);
+  });
+});
+
+describe('when Razorpay doesn`t answer properly', () => {
+  const fetchIt = (change = {}) => errorOf(gateway(change).fetchOrderPayments('order_1'));
+
+  it.each<[string, (res: ServerResponse) => void]>([
+    ['never answers', () => {}],
+    [
+      'stops halfway through the body',
+      (res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.write('{"items": [');
+      },
+    ],
+  ])('%s: GATEWAY_ERROR after the timeout', async (_, behaviour) => {
+    answer = behaviour;
+    expect(await fetchIt({ timeoutMs: TIMEOUT_MS })).toBeInstanceOf(GatewayError);
+    expect(logged()).toBe(
+      "Razorpay couldn't list the payments of order_1: no full answer within 100 ms",
+    );
+  });
+
+  it('can`t be reached: GATEWAY_ERROR, and the log says why', async () => {
+    // Port 1 on this machine: nothing listens there.
+    expect(await fetchIt({ baseUrl: 'http://127.0.0.1:1/v1' })).toBeInstanceOf(GatewayError);
+    expect(logged()).toContain("couldn't list the payments of order_1: fetch failed: ");
+  });
+
+  it.each([
+    [500, { error: { code: 'SERVER_ERROR', description: 'Please try again shortly.' } }],
+    [503, '<html>Service Unavailable</html>'],
+    [429, { error: { code: 'BAD_REQUEST_ERROR', description: 'Too many requests' } }],
+  ])('HTTP %i: GATEWAY_ERROR', async (status, body) => {
+    reply(status, body);
+    const err = await fetchIt();
+    expect(err).toBeInstanceOf(GatewayError);
+    expect(err).toMatchObject({
+      statusCode: 502,
+      code: 'GATEWAY_ERROR',
+      message: "Razorpay didn't answer. Try again in a minute.",
+    });
+    expect(logged()).toContain(`HTTP ${status}`);
+    if (typeof body !== 'string') {
+      expect(logged()).toContain(`${body.error.code}: ${body.error.description}`);
+    }
+  });
+
+  it.each([
+    [400, { error: { code: 'BAD_REQUEST_ERROR', description: 'The id provided is wrong' } }],
+    [401, { error: { code: 'BAD_REQUEST_ERROR', description: 'Authentication failed' } }],
+    [404, 'not found'],
+  ])('HTTP %i is our mistake: a plain error that says what it said', async (status, body) => {
+    reply(status, body);
+    const err = await fetchIt();
+    expect(err.name).toBe('Error');
+    const said = typeof body === 'string' ? '' : ` BAD_REQUEST_ERROR: ${body.error.description}`;
+    expect(err.message).toBe(
+      `Razorpay couldn't list the payments of order_1: HTTP ${status}${said}`,
+    );
+  });
+
+  it.each([
+    ['not JSON', '<html>'],
+    ['another shape', { payments: [] }],
+    ['a status we don`t know', { items: [{ ...captured, status: 'on_hold' }] }],
+  ])('a 200 that is %s: a plain error, not a validation error', async (_, body) => {
+    reply(200, body);
+    const err = await fetchIt();
+    expect(err.name).toBe('Error');
+    expect(err.message).toContain("isn't what we expect");
+  });
+
+  it('reaches the client as 502, or 500, never as the client`s own mistake', async () => {
+    const app = express();
+    app.get('/', async (_req, res) => {
+      res.json(await gateway().fetchOrderPayments('order_1'));
+    });
+    app.use(errorHandler);
+
+    reply(503, '');
+    const down = await request(app).get('/');
+    expect([down.status, down.body]).toEqual([
+      502,
+      {
+        error: { message: "Razorpay didn't answer. Try again in a minute.", code: 'GATEWAY_ERROR' },
+      },
+    ]);
+    reply(200, { unexpected: true });
+    expect((await request(app).get('/')).status).toBe(500);
+    reply(401, { error: { code: 'BAD_REQUEST_ERROR', description: 'Authentication failed' } });
+    expect((await request(app).get('/')).status).toBe(500);
+  });
+
+  it('never shows our secret, in a log or an error', async () => {
+    const encoded = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+    const said: string[] = [];
+    for (const [status, body] of [
+      [401, { error: {} }],
+      [500, ''],
+      [200, 'x'],
+    ] as const) {
+      reply(status, body);
+      const err = await fetchIt();
+      said.push(err.message, err.stack ?? '');
+    }
+    said.push((await fetchIt({ baseUrl: 'http://127.0.0.1:1/v1' })).message, logged());
+    for (const secret of [keySecret, encoded]) {
+      expect(said.join('\n')).not.toContain(secret);
+    }
+  });
+});

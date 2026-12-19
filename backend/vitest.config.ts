@@ -28,6 +28,9 @@ export default defineConfig({
       CORS_ORIGIN: 'http://localhost:5173',
       // Fixed so the invite-link tests know the exact link to expect.
       APP_URL: 'http://localhost:5173',
+      // Made up, so the real test keys in .env never reach a test.
+      RAZORPAY_KEY_ID: 'rzp_test_madeUpForTests',
+      RAZORPAY_KEY_SECRET: 'made-up-razorpay-secret',
       DATABASE_URL: assertTestDatabaseUrl(process.env['TEST_DATABASE_URL']),
       REDIS_URL: assertTestRedisUrl(process.env['TEST_REDIS_URL']),
     },

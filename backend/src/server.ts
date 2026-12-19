@@ -1,4 +1,5 @@
 import { env } from './config/env.js';
+import './config/razorpayEnv.js'; // only to check the keys at startup: exits if one is missing or live
 import { app } from './app.js';
 import { prisma } from './lib/prisma.js';
 import { redis } from './lib/redis.js';

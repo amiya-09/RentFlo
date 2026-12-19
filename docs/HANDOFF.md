@@ -66,7 +66,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 ## 3. Status
 
-**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 829 (80 files).**
+**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 873 (84 files).**
 
 **Phase 1:**
 
@@ -169,11 +169,12 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 30a (db) | Online payment CHECKs and `captureProblem` | `e0405cf` | 781 |
 | 30b | The four actions refuse while their deposit invoice is being paid online | `f480a48` | 791 |
 | 31a (refactor) | What a successful payment does, shared (`distributePayment`) | `87400c4` | 791 |
-| 31b | Capture and fail an online payment; the Owner sees `captureProblem` and `failureReason` | the commit that added this row | 829 |
+| 31b | Capture and fail an online payment; the Owner sees `captureProblem` and `failureReason` | `68a33d6` | 829 |
+| 32a | The Razorpay client, signature checks, test-keys-only config, the fake | the commit that added this row | 873 |
 
 **Next:**
-- **32a:** the Razorpay client behind an interface, signature checks, env. It must settle which Razorpay field gives `capturedAt`.
-- **Then 32b–38:** 32b the webhook; 33 portal reads; 34 the poll and the Owner's check; 35 checkout; 36 receipts; 37 portal deposit and credit; 38 refunds. Every obligation in section 9 "Phase 5 obligations" belongs to one of them.
+- **32b:** the webhook, `POST /webhooks/razorpay`, and `RAZORPAY_WEBHOOK_SECRET`.
+- **Then 33–38:** 33 portal reads; 34 the poll and the Owner's check; 35 checkout; 36 receipts; 37 portal deposit and credit; 38 refunds. Every obligation in section 9 "Phase 5 obligations" belongs to one of them.
 - **Then the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
 - Tenant email change is a later piece.
 
@@ -496,6 +497,9 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
   - **33:** the portal must not show `captureProblem`.
   - **The Owner's way out until 38:** check it in the Razorpay dashboard, and if the money belongs to the lease, record it by hand as an offline payment with the `pay_…` id as the reference.
   - **38 adds refunding it.** Its plan must also handle one the Owner has already recorded by hand, which must not be refunded as well: nothing links the two rows except that reference.
+
+- **A webhook payment that fails our schema (32b, decided 2026-12-19)** is stored on its `WebhookEvent` (with `error`) and logged, then answered 200, like an unknown event type. Never 500: repeated failures make Razorpay disable the webhook. The poll (34) may stay loud, and does: the client throws a plain `Error`.
+- **The worker (34)** imports `config/razorpayEnv.ts` for the keys, never `env.ts`. Then update the note at the top of `.env.example`.
 
 ### Dashboard items (Phase 6)
 - Missed whole months: the job logs `previousMonthUnbilled` (ARCHITECTURE §6 item 15).

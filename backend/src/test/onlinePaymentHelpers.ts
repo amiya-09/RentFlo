@@ -28,7 +28,7 @@ export async function captureOf(
     orderId: payment.razorpayOrderId!, // every online payment has one (Payment_order)
     amountPaise: payment.amountPaise,
     currency: 'INR',
-    capturedAt: new Date(),
+    paidAt: new Date(),
     ...change,
   };
 }

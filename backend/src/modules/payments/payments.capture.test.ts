@@ -94,7 +94,7 @@ describe('captureMismatch', () => {
     orderId: 'order_1',
     amountPaise: 1_500_000,
     currency: 'INR',
-    capturedAt: new Date(),
+    paidAt: new Date(),
   };
 
   it('is null when order, currency and amount are the payment`s', () => {
@@ -127,9 +127,9 @@ describe('applyCapturedPayment: a payment in progress', () => {
     // An attempt that failed first: the tenant tried another card on the same order.
     await prisma.payment.update({ where: { id }, data: { failureReason: 'Card declined' } });
     // 00:30 on 10 December in India, still the 9th in UTC.
-    const capturedAt = new Date('2026-12-09T19:00:00.000Z');
+    const paidAt = new Date('2026-12-09T19:00:00.000Z');
 
-    expect(await capture(id, { capturedAt })).toEqual({
+    expect(await capture(id, { paidAt })).toEqual({
       outcome: 'APPLIED',
       receiptNumber: 'RCPT-2026-000001',
       appliedPaise: 1_000_000,
@@ -140,7 +140,7 @@ describe('applyCapturedPayment: a payment in progress', () => {
       receiptNumber: 'RCPT-2026-000001',
       razorpayPaymentId: payIdOf(id),
       paidOn: fromDateOnly('2026-12-10'),
-      paidAt: capturedAt,
+      paidAt,
       paidByTenantId: priya,
       failureReason: null,
     });
@@ -182,12 +182,12 @@ describe('applyCapturedPayment: a payment in progress', () => {
     await expectLedgerConsistent(leaseId);
   });
 
-  it('numbers the receipt in the year it`s recorded, and dates it the day it was captured', async () => {
+  it('numbers the receipt in the year it`s recorded, and dates it the day it was paid', async () => {
     const { leaseId } = await setup();
     const id = await addPendingPayment(await addInvoice(leaseId, 901), 1_000_000);
     vi.setSystemTime(new Date('2027-01-01T04:00:00.000Z'));
-    const capturedAt = new Date('2026-12-31T10:00:00.000Z');
-    expect(await capture(id, { capturedAt })).toMatchObject({ receiptNumber: 'RCPT-2027-000001' });
+    const paidAt = new Date('2026-12-31T10:00:00.000Z');
+    expect(await capture(id, { paidAt })).toMatchObject({ receiptNumber: 'RCPT-2027-000001' });
     expect((await paymentOf(id)).paidOn).toEqual(fromDateOnly('2026-12-31'));
   });
 });

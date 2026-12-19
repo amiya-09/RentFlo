@@ -26,7 +26,9 @@ export interface RazorpayCapture {
   orderId: string; // order_…
   amountPaise: number;
   currency: string;
-  capturedAt: Date;
+  // When the tenant paid: the payment's created_at. Razorpay gives no time for the capture
+  // itself, and this one is the same whether the webhook or the poll reports it.
+  paidAt: Date;
 }
 
 export type CaptureOutcome =
@@ -130,7 +132,7 @@ export async function applyCapturedPayment(
   }
 
   const { invoice, appliedPaise } = await appliedPart(tx, payment);
-  const paidOn = todayIn(timezone, capture.capturedAt); // the Owner's day at that moment
+  const paidOn = todayIn(timezone, capture.paidAt); // the Owner's day at that moment
   const receiptNumber = await undoIfNull(tx, async () => {
     // The LAST lock (counter.ts). The year it's recorded, as for offline payments.
     const number = await allocateNumber(tx, 'RECEIPT', today.getUTCFullYear());
@@ -142,7 +144,7 @@ export async function applyCapturedPayment(
         razorpayPaymentId: capture.razorpayPaymentId,
         receiptNumber: number,
         paidOn,
-        paidAt: capture.capturedAt,
+        paidAt: capture.paidAt,
         failureReason: null, // it did go through; the audit row keeps what it said
       },
     });
