@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { signAccessToken } from '../../lib/jwt.js';
 import { prisma } from '../../lib/prisma.js';
 import { ACTIVATED_AT, DEPOSIT as CHAIN_DEPOSIT, renewedLease } from '../../test/chainHelpers.js';
-import { expectLedgerConsistent, expectTransferConsistent } from '../../test/invoiceHelpers.js';
+import {
+  addPendingPayment,
+  expectLedgerConsistent,
+  expectTransferConsistent,
+} from '../../test/invoiceHelpers.js';
 import { createLease, flatsOnOneFloor, leaseBody, newTenant } from '../../test/leaseHelpers.js';
 import { api, ownerToken } from '../../test/propertyHelpers.js';
 import { runMonthlyBilling } from '../billing/monthlyBilling.js';
@@ -209,6 +213,45 @@ describe('POST /leases/:id/back-out', () => {
     const after = await prisma.invoice.findUniqueOrThrow({ where: { id: december.id } });
     expect(after.status).toBe('PAID');
     expect(await depositOf(leaseId)).toEqual(['IN_SETTLEMENT', DEPOSIT]);
+    await expectLedgerConsistent(leaseId);
+  });
+
+  // Piece 30b.
+  it('refuses, preview too, while the deposit invoice is being paid online', async () => {
+    const { owner, leaseId, depositInvoice } = await setup();
+    await addPendingPayment(depositInvoice.id, 1_000_000);
+    const audits = await prisma.auditLog.count();
+    const refusal = {
+      code: 'PAYMENT_IN_PROGRESS',
+      message: `Priya Sharma's online payment of ₹10,000 on ${depositInvoice.number} is in progress. Back out once it has finished.`,
+    };
+    const preview = () => api(owner).get(`/leases/${leaseId}/back-out-preview`);
+
+    const shown = await preview();
+    expect([shown.status, shown.body.error]).toEqual([409, refusal]);
+    const refused = await backOut(owner, leaseId);
+    expect([refused.status, refused.body.error]).toEqual([409, refusal]);
+    const lease = await prisma.lease.findUniqueOrThrow({ where: { id: leaseId } });
+    expect(lease.status).toBe('ACTIVE');
+    expect(await depositOf(leaseId)).toEqual(['PENDING', 0]);
+    expect(await prisma.auditLog.count()).toBe(audits);
+
+    await prisma.payment.updateMany({ data: { status: 'FAILED' } });
+    expect((await preview()).status).toBe(200);
+    expect((await backOut(owner, leaseId)).status).toBe(200);
+    await expectLedgerConsistent(leaseId);
+  });
+
+  it('a pending rent payment doesn`t block: the credited rent waits in the deposit', async () => {
+    const { leaseId } = await setup({ depositPaid: DEPOSIT });
+    const owner = await ownerAt(START_DAY);
+    expect(await runMonthlyBilling(new Date())).toMatchObject({ created: 1 });
+    const december = await prisma.invoice.findFirstOrThrow({ where: { leaseId, type: 'RENT' } });
+    await addPendingPayment(december.id, RENT);
+
+    expect((await api(owner).get(`/leases/${leaseId}/back-out-preview`)).status).toBe(200);
+    expect((await backOut(owner, leaseId)).status).toBe(200);
+    expect(await depositOf(leaseId)).toEqual(['IN_SETTLEMENT', DEPOSIT + RENT]);
     await expectLedgerConsistent(leaseId);
   });
 

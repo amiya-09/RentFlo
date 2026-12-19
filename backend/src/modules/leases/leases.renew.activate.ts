@@ -14,6 +14,7 @@ import { writeTransfer, type DepositEntry } from '../deposits/deposits.ledger.js
 import { UNPAID_INVOICE_STATUSES } from '../invoices/invoices.rules.js';
 import { issueInvoice, type Actor } from '../invoices/invoices.issue.js';
 import { rentForMonth, type RentContext } from '../invoices/invoices.rent.js';
+import { checkNoPendingPayment } from '../payments/payments.pending.js';
 import { depositStatusFor, OPEN_DEPOSIT_STATUSES } from '../payments/payments.rules.js';
 import { readMoveOut, readUnpaidDepositInvoice, type MoveOutRead } from './leases.end.reads.js';
 import { planMoveOut, type MoveOutPlan } from './leases.moveOut.js';
@@ -401,8 +402,8 @@ async function readPayable(previousId: string) {
 // GET /leases/:id/activate-preview. Writes nothing. Activating a renewal ends the lease it
 // renews and issues numbered documents, so the form shows this first, as `end` does. Unlocked
 // reads: the activation plans again under its locks. It refuses what makes the preview
-// meaningless (not a draft, the old lease not live, too early); the roster and flat checks
-// come back from the activation itself.
+// meaningless (not a draft, the old lease not live, too early, the old deposit invoice being
+// paid online); the roster and flat checks come back from the activation itself.
 export async function previewActivation(leaseId: string): Promise<ActivatePreview> {
   const lease = await prisma.lease.findUnique({
     where: { id: leaseId },
@@ -448,6 +449,8 @@ export async function previewActivation(leaseId: string): Promise<ActivatePrevie
   }
   checkPreviousLive(previous);
   checkWindow(lease.startDate, today);
+  const depositInvoice = await readUnpaidDepositInvoice(prisma, previous.id);
+  checkNoPendingPayment(depositInvoice, 'Activate the renewal');
   const lastDay = addDays(lease.startDate, -1);
   const plan = planFor(previous, lastDay);
   const projected = projectCredit({
@@ -461,7 +464,7 @@ export async function previewActivation(leaseId: string): Promise<ActivatePrevie
     previousLease: {
       id: previous.id,
       lastDay: toDateOnly(lastDay),
-      ...previewMoveOut(plan, await readUnpaidDepositInvoice(prisma, previous.id)),
+      ...previewMoveOut(plan, depositInvoice),
     },
     deposit: splitDeposit(projected.heldPaise, lease.depositPaise),
     credit: { carriedOverPaise: projected.creditPaise },

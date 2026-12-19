@@ -8,7 +8,12 @@ import { fromDateOnly } from '../../lib/dates.js';
 import { signAccessToken } from '../../lib/jwt.js';
 import { prisma } from '../../lib/prisma.js';
 import { createUser } from '../../test/authHelpers.js';
-import { addCredit, addInvoice, expectLedgerConsistent } from '../../test/invoiceHelpers.js';
+import {
+  addCredit,
+  addInvoice,
+  addPendingPayment,
+  expectLedgerConsistent,
+} from '../../test/invoiceHelpers.js';
 import {
   addLeaseWithRoster,
   createLease,
@@ -528,6 +533,91 @@ describe('POST /leases/:id/end: the deposit and leftover credit', () => {
 });
 
 // ── Money on a lease in settlement ──
+
+// Piece 30b. The messages are in payments.pending.test.ts.
+describe('ending a lease while a tenant is paying online', () => {
+  it('refuses, preview too, while its deposit invoice is being paid; allows it once that failed', async () => {
+    const { owner, leaseId } = await setup('ACTIVE', { depositPaise: DEPOSIT });
+    const rahul = await newTenant(owner, 'Rahul Verma', 'rahul@example.com');
+    await paidMonths(leaseId);
+    const december = await rent(leaseId, 912, '2026-12-01', '2026-12-31');
+    const depositInvoice = await addInvoice(leaseId, 901, {
+      type: 'DEPOSIT',
+      status: 'PARTIALLY_PAID',
+      totalPaise: DEPOSIT,
+      paidPaise: 2_000_000,
+    });
+    const audits = await prisma.auditLog.count();
+    const refusal = (message: string) => ({ code: 'PAYMENT_IN_PROGRESS', message });
+
+    await addPendingPayment(depositInvoice, 1_000_000); // Priya, the primary tenant
+    const one = refusal(
+      "Priya Sharma's online payment of ₹10,000 on INV-2026-000901 is in progress. End the lease once it has finished.",
+    );
+    const shown = await preview(owner, leaseId, TODAY);
+    expect([shown.status, shown.body.error]).toEqual([409, one]);
+    const refused = await end(owner, leaseId, TODAY);
+    expect([refused.status, refused.body.error]).toEqual([409, one]);
+
+    // Two at once: both named, in the order they started.
+    await addPendingPayment(depositInvoice, 500_000, rahul);
+    expect((await end(owner, leaseId, TODAY)).body.error).toEqual(
+      refusal(
+        'Online payments are in progress on INV-2026-000901: ₹10,000 by Priya Sharma and ₹5,000 by Rahul Verma. End the lease once they have finished.',
+      ),
+    );
+    // A mistake in the form is reported first: the Owner can fix it now.
+    const future = await end(owner, leaseId, '2026-12-18');
+    expect([future.status, future.body.error.details[0].path]).toEqual([400, ['moveOutDate']]);
+
+    // Nothing was written: no end, no credit note for December, no number taken.
+    const lease = await prisma.lease.findUniqueOrThrow({ where: { id: leaseId } });
+    expect([lease.status, lease.moveOutDate, lease.creditBalancePaise]).toEqual([
+      'ACTIVE',
+      null,
+      0,
+    ]);
+    expect(await stateOf(depositInvoice)).toEqual(['PARTIALLY_PAID', 2_000_000]);
+    expect(await stateOf(december)).toEqual(['PAID', RENT]);
+    expect(await prisma.auditLog.count()).toBe(audits);
+    expect(await prisma.counter.count()).toBe(0);
+
+    // A failed payment protects nothing: if its money arrives after all, it becomes credit.
+    await prisma.payment.updateMany({ where: { status: 'PENDING' }, data: { status: 'FAILED' } });
+    expect((await preview(owner, leaseId, TODAY)).status).toBe(200);
+    const ended = await end(owner, leaseId, TODAY);
+    expect(ended.status, JSON.stringify(ended.body)).toBe(200);
+    // ₹14,000 credited for 18 to 31 December (already paid) goes to the freed deposit invoice.
+    expect(await stateOf(depositInvoice)).toEqual(['CLOSED', 3_400_000]);
+    await expectLedgerConsistent(leaseId);
+  });
+
+  it('a pending rent payment doesn`t block: that invoice stays payable after the end', async () => {
+    const { owner, leaseId } = await setup('ACTIVE', { depositPaise: DEPOSIT });
+    await paidMonths(leaseId);
+    await addInvoice(leaseId, 901, { type: 'DEPOSIT', status: 'PAID', totalPaise: DEPOSIT });
+    const december = await rent(leaseId, 912, '2026-12-01', '2026-12-31', { status: 'ISSUED' });
+    const paymentId = await addPendingPayment(december, RENT);
+
+    expect((await preview(owner, leaseId, '2026-12-05')).status).toBe(200);
+    const res = await end(owner, leaseId, '2026-12-05');
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    // 6 to 31 December: ₹26,000. December is reserved by the payment, so the credit can't go
+    // there. It joins the deposit, which covers December if the payment fails.
+    expect(res.body.moveOut).toMatchObject({
+      creditNotes: [{ amountPaise: 2_600_000 }],
+      sweptPaise: 2_600_000,
+    });
+    expect(res.body.lease.deposit).toMatchObject({
+      status: 'IN_SETTLEMENT',
+      balancePaise: 8_600_000,
+    });
+    expect(await stateOf(december)).toEqual(['ISSUED', 0]);
+    const payment = await prisma.payment.findUniqueOrThrow({ where: { id: paymentId } });
+    expect(payment.status).toBe('PENDING');
+    await expectLedgerConsistent(leaseId);
+  });
+});
 
 describe('a lease whose deposit is being settled', () => {
   async function ended() {

@@ -66,7 +66,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 ## 3. Status
 
-**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 781 (75 files).**
+**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 791 (76 files).**
 
 **Phase 1:**
 
@@ -166,11 +166,12 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 | Piece | What | Commit | Tests after |
 |---|---|---|---|
-| 30a (db) | Online payment CHECKs and `captureProblem` | the commit that added this row | 781 |
+| 30a (db) | Online payment CHECKs and `captureProblem` | `e0405cf` | 781 |
+| 30b | The four actions refuse while their deposit invoice is being paid online | the commit that added this row | 791 |
 
 **Next:**
-- **30b:** `end`, back-out, renewal activation and a deposit change refuse (409 `PAYMENT_IN_PROGRESS`) while the deposit invoice they would stop is being paid online.
-- **Then 31–38:** 31 the capture and fail functions; 32 the Razorpay client and the webhook; 33 portal reads; 34 the poll and the Owner's check; 35 checkout; 36 receipts; 37 portal deposit and credit; 38 refunds. Every obligation in section 9 "Phase 5 obligations" belongs to one of them.
+- **31:** the capture and fail functions, `applyCapturedPayment` and `failPendingPayment`. It also tests how a rent payment pending at the end of a lease turns out (succeeds or fails), which 30b left to it.
+- **Then 32–38:** 32 the Razorpay client and the webhook; 33 portal reads; 34 the poll and the Owner's check; 35 checkout; 36 receipts; 37 portal deposit and credit; 38 refunds. Every obligation in section 9 "Phase 5 obligations" belongs to one of them.
 - **Then the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
 - Tenant email change is a later piece.
 
@@ -483,7 +484,7 @@ Every promise listed here at the end of Phase 3 was kept in pieces 19–28: the 
 Sources: ARCHITECTURE §6 items 16, 19 and 20.
 - **Checkout, webhook and poll** insert a payment with a payer, so they lock that Tenant `FOR SHARE`, then the Lease (section 5). A capture pays its invoice through `payInvoice`, never by writing the invoice itself, and must be idempotent.
 - **A pending payment that fails** releases its reservation: call `applyLeaseCredit` then, so credit that had to wait is used.
-- **An online payment in progress** must be refused, or failed first, before an action stops its invoice: `end` and back-out (close the deposit invoice), renewal activation (closes the old lease's), a deposit change (voids or closes the open one; this one already refuses with 409 while an order is pending).
+- **An online payment in progress** on the deposit invoice an action would stop. **Done in piece 30b:** `end`, back-out, renewal activation and a deposit change refuse with 409 `PAYMENT_IN_PROGRESS` (`checkNoPendingPayment`). *Left for 35:* the race of a real checkout against each of them.
 - **A late capture on a CLOSED invoice** has to become credit, not be refused: the money arrived.
 - **A capture on a lease with an archived member** can't be refused either. Accept it and leave a way out: unarchive the tenant and refund the credit, with a dashboard warning.
 - **A capture that doesn't match its payment** (amount, currency or order id) is never applied, by any path (ARCHITECTURE §3.3):

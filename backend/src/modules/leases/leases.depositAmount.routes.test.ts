@@ -285,8 +285,33 @@ describe('POST /leases/:id/deposit-amount', () => {
     await expectLedgerConsistent(leaseId);
   });
 
-  it('refuses a draft, an ended lease, the same amount, a bad body and an order in progress', async () => {
-    const { owner, priya, leaseId, depositInvoice, change } = await setup();
+  // Piece 30b.
+  it('refuses while the deposit invoice is being paid online, but not for a pending rent payment', async () => {
+    const { leaseId, depositInvoice, november, change } = await setup();
+    await addPendingPayment(november.id, RENT);
+    const paymentId = await addPendingPayment(depositInvoice!.id, 1_000_000);
+    const audits = await prisma.auditLog.count();
+
+    const res = await change(5_000_000);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({
+      code: 'PAYMENT_IN_PROGRESS',
+      message: `Priya Sharma's online payment of ₹10,000 on ${depositInvoice!.number} is in progress. Change the deposit once it has finished.`,
+    });
+    expect(await stateOf(depositInvoice!.id)).toEqual(['ISSUED', 0]);
+    const lease = await prisma.lease.findUniqueOrThrow({ where: { id: leaseId } });
+    expect(lease.depositPaise).toBe(DEPOSIT);
+    expect(await prisma.auditLog.count()).toBe(audits);
+
+    // Once it has failed the change goes through, with November still being paid.
+    await prisma.payment.update({ where: { id: paymentId }, data: { status: 'FAILED' } });
+    const changed = await change(5_000_000);
+    expect(changed.status, JSON.stringify(changed.body)).toBe(200);
+    await expectLedgerConsistent(leaseId);
+  });
+
+  it('refuses a draft, an ended lease, the same amount and a bad body', async () => {
+    const { owner, priya, leaseId, change } = await setup();
     const [otherFlat] = await flatsOnOneFloor(owner, 1);
 
     // The same amount, at its field.
@@ -300,14 +325,6 @@ describe('POST /leases/:id/deposit-amount', () => {
       const bad = await api(owner).post(`/leases/${leaseId}/deposit-amount`, body);
       expect(bad.status, JSON.stringify(body)).toBe(400);
     }
-    // An online order in progress on the open invoice (none can exist until Phase 5).
-    await addPendingPayment(depositInvoice!.id, 1_000_000);
-    const pending = await change(5_000_000);
-    expect(pending.status).toBe(409);
-    expect(pending.body.error.message).toBe(
-      `A payment of ₹10,000 is in progress on ${depositInvoice!.number}. Change the deposit once it has finished.`,
-    );
-    expect(await stateOf(depositInvoice!.id)).toEqual(['ISSUED', 0]); // rolled back
 
     // A draft is edited instead.
     const draft = await createLease(owner, leaseBody(otherFlat!, priya, { depositPaise: DEPOSIT }));
@@ -321,7 +338,6 @@ describe('POST /leases/:id/deposit-amount', () => {
     );
 
     // Once ended, settlement uses what was collected.
-    await prisma.payment.updateMany({ where: { status: 'PENDING' }, data: { status: 'FAILED' } });
     const ended = await api(owner).post(`/leases/${leaseId}/end`, { moveOutDate: '2026-11-20' });
     expect(ended.status, JSON.stringify(ended.body)).toBe(200);
     expect(ended.body.lease.allowedActions).not.toContain('CHANGE_DEPOSIT');

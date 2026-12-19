@@ -1,4 +1,5 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
+import { pendingPayments } from '../payments/payments.pending.js';
 import type { BilledRent } from './leases.moveOut.js';
 
 // Everything that decides what ending a lease does, in one read. In its own module so the race
@@ -65,10 +66,18 @@ export async function readMoveOut(tx: Prisma.TransactionClient, leaseId: string)
 
 export type MoveOutRead = NonNullable<Awaited<ReturnType<typeof readMoveOut>>>;
 
-// The lease's deposit invoice if any of it is still unpaid.
+// The lease's deposit invoice if any of it is still unpaid, with the online payments in
+// progress on it (checkNoPendingPayment).
 export async function readUnpaidDepositInvoice(tx: Prisma.TransactionClient, leaseId: string) {
   return tx.invoice.findFirst({
     where: { leaseId, type: 'DEPOSIT', status: { in: ['ISSUED', 'PARTIALLY_PAID'] } },
-    select: { id: true, number: true, status: true, totalPaise: true, paidPaise: true },
+    select: {
+      id: true,
+      number: true,
+      status: true,
+      totalPaise: true,
+      paidPaise: true,
+      payments: pendingPayments,
+    },
   });
 }

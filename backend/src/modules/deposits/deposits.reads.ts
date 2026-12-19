@@ -1,6 +1,7 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { UNPAID_INVOICE_STATUSES } from '../invoices/invoices.rules.js';
 import type { ChainLease } from '../leases/leases.chain.js';
+import { pendingPayments } from '../payments/payments.pending.js';
 
 // The reads that decide what a deduction or a settle may do. In their own module so the race
 // tests can pause a request right after one (vi.mock only intercepts calls between modules).
@@ -60,7 +61,7 @@ export async function readUnpaid(db: Prisma.TransactionClient, chain: readonly C
 }
 
 // What a deposit change decides from (piece 28e): the lease, its deposit and the DEPOSIT
-// invoice still being collected, with any online order in progress on it. At most one is
+// invoice still being collected, with any online payment in progress on it. At most one is
 // open: every path that issues a DEPOSIT invoice (activation, a renewal's top-up, a change)
 // first closes or voids the one before it, or there was none. PRECONDITION: the caller holds
 // the Lease FOR UPDATE.
@@ -79,7 +80,7 @@ export async function readDepositChange(tx: Prisma.TransactionClient, leaseId: s
           number: true,
           totalPaise: true,
           paidPaise: true,
-          payments: { where: { status: 'PENDING' }, select: { amountPaise: true } },
+          payments: pendingPayments,
         },
         orderBy: { id: 'asc' },
       },

@@ -1,6 +1,7 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { AppError, notFound } from '../../lib/AppError.js';
 import { toDateOnly } from '../../lib/dates.js';
+import { joinList } from '../../lib/joinList.js';
 import { isLiveStatus, liveLeaseWhere, occupancyWhere } from '../../lib/occupancy.js';
 import { pageWhere, toPage, type Page } from '../../lib/pagination.js';
 import { prisma } from '../../lib/prisma.js';
@@ -128,13 +129,6 @@ async function numberWarnings(
       message: `Flat ${flat.number} also exists on ${where} of this building.`,
     },
   ];
-}
-
-// ["1", "2", "3"] → "1, 2 and 3"
-function joinList(items: string[]): string {
-  return items.length <= 1
-    ? items.join('')
-    : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
 }
 
 // Oldest first (id ascending, the cursor order). Each filter is its own object inside an

@@ -6,6 +6,7 @@ import { isLiveStatus } from '../../lib/occupancy.js';
 import { prisma } from '../../lib/prisma.js';
 import { ownerToday } from '../../lib/today.js';
 import type { Actor } from '../invoices/invoices.issue.js';
+import { checkNoPendingPayment } from '../payments/payments.pending.js';
 import {
   checkNoRenewalDraft,
   closeLease,
@@ -13,7 +14,7 @@ import {
   type EndPreview,
   type EndResult,
 } from './leases.end.js';
-import { readMoveOut, type MoveOutRead } from './leases.end.reads.js';
+import { readMoveOut, readUnpaidDepositInvoice, type MoveOutRead } from './leases.end.reads.js';
 import { lockLeaseForUpdate } from './leases.locks.js';
 import type { BackOutBody } from './leases.schemas.js';
 import { getLease } from './leases.service.js';
@@ -70,8 +71,10 @@ export async function previewBackOut(leaseId: string): Promise<BackOutPreview> {
     throw notFound('Lease');
   }
   checkBackOut(lease, await ownerToday(prisma));
+  const depositInvoice = await readUnpaidDepositInvoice(prisma, leaseId);
+  checkNoPendingPayment(depositInvoice, 'Back out');
   const lastDay = lastDayOf(lease);
-  return { lastDay: toDateOnly(lastDay), ...(await previewClose(lease, lastDay)) };
+  return { lastDay: toDateOnly(lastDay), ...previewClose(lease, lastDay, depositInvoice) };
 }
 
 export async function backOutLease(
@@ -91,6 +94,7 @@ export async function backOutLease(
     const now = new Date(); // after the lock (§1 "Today")
     const today = todayIn(settings.timezone, now);
     checkBackOut(lease, today);
+    checkNoPendingPayment(await readUnpaidDepositInvoice(tx, leaseId), 'Back out');
     return closeLease(tx, lease, {
       lastDay: lastDayOf(lease),
       endReason: 'BACKED_OUT',

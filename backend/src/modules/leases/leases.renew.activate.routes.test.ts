@@ -5,7 +5,9 @@ import { fromDateOnly } from '../../lib/dates.js';
 import { prisma } from '../../lib/prisma.js';
 import { fakeMailer } from '../../test/fakeMailer.js';
 import {
+  addCredit,
   addInvoice,
+  addPendingPayment,
   expectLedgerConsistent,
   expectTransferConsistent,
 } from '../../test/invoiceHelpers.js';
@@ -693,6 +695,51 @@ describe('when a renewal can be activated', () => {
         "The lease this renews ended on 2026-11-30, so there's nothing to renew. Cancel this draft and create a new lease.",
     });
     expect((await preview(owner, renewalId)).body.error.code).toBe('INVALID_STATUS');
+  });
+});
+
+// Piece 30b.
+describe('activating a renewal while a tenant is paying online', () => {
+  it('refuses, preview too, while the old lease`s deposit invoice is being paid', async () => {
+    const { owner, oldId, renewalId, depositInvoice } = await setup({ held: 2_000_000 });
+    await addPendingPayment(depositInvoice!, 1_000_000);
+    const audits = await prisma.auditLog.count();
+    const refusal = {
+      code: 'PAYMENT_IN_PROGRESS',
+      message:
+        "Priya Sharma's online payment of ₹10,000 on INV-2026-000901 is in progress. Activate the renewal once it has finished.",
+    };
+
+    const shown = await preview(owner, renewalId);
+    expect([shown.status, shown.body.error]).toEqual([409, refusal]);
+    const refused = await activate(owner, renewalId);
+    expect([refused.status, refused.body.error]).toEqual([409, refusal]);
+    const statusOf = async (id: string) =>
+      (await prisma.lease.findUniqueOrThrow({ where: { id } })).status;
+    expect([await statusOf(oldId), await statusOf(renewalId)]).toEqual(['ACTIVE', 'DRAFT']);
+    expect(await depositOf(oldId)).toMatchObject({ status: 'PENDING', balancePaise: 2_000_000 });
+    expect(await prisma.auditLog.count()).toBe(audits);
+
+    await prisma.payment.updateMany({ where: { status: 'PENDING' }, data: { status: 'FAILED' } });
+    expect((await preview(owner, renewalId)).status).toBe(200);
+    expect((await activate(owner, renewalId)).status).toBe(200);
+    expect(await depositOf(oldId)).toMatchObject({ status: 'SETTLED', balancePaise: 0 });
+    await expectConsistent(oldId, renewalId);
+  });
+
+  it('a pending rent payment doesn`t block: waiting credit moves, the rent stays payable', async () => {
+    const { owner, oldId, renewalId, novemberId } = await setup({ november: 'ISSUED' });
+    await addPendingPayment(novemberId!, RENT);
+    await addCredit(oldId, 400_000); // all of November is reserved, so it waits
+
+    const shown = await preview(owner, renewalId);
+    expect([shown.status, shown.body.credit]).toEqual([200, { carriedOverPaise: 400_000 }]);
+    const res = await activate(owner, renewalId);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.transfer.credit).toEqual({ carriedOverPaise: 400_000 });
+    const november = await prisma.invoice.findUniqueOrThrow({ where: { id: novemberId! } });
+    expect([november.status, november.paidPaise]).toEqual(['ISSUED', 0]);
+    await expectConsistent(oldId, renewalId);
   });
 });
 

@@ -11,6 +11,7 @@ import { lockTenantsForShare } from '../../lib/tenantLocks.js';
 import type { Warning } from '../../lib/warnings.js';
 import { issueInvoice, type Actor } from '../invoices/invoices.issue.js';
 import { ensureRentInvoice, type EnsureRentResult } from '../invoices/invoices.rent.js';
+import { checkNoPendingPayment } from '../payments/payments.pending.js';
 import { lockFlatForUpdate } from '../property/property.locks.js';
 import {
   inviteTenant,
@@ -18,7 +19,7 @@ import {
   type InviteSkipReason,
 } from '../tenants/tenantInvites.js';
 import { lockRenewalPair } from './leases.chain.js';
-import { readMoveOut } from './leases.end.reads.js';
+import { readMoveOut, readUnpaidDepositInvoice } from './leases.end.reads.js';
 import { lockLeaseForUpdate, type LockedLease } from './leases.locks.js';
 import { assertNoArchivedMember } from './leases.members.js';
 import {
@@ -287,6 +288,11 @@ export async function activateLease(
         // layer (Lease_dates the third).
         await checkRenewalStart(tx, lease.startDate, previous.id);
         checkWindow(lease.startDate, today);
+        // Activating stops the *old* lease's deposit invoice; this lease has none yet.
+        checkNoPendingPayment(
+          await readUnpaidDepositInvoice(tx, previous.id),
+          'Activate the renewal',
+        );
       }
 
       // Writes. The Leases are held, so the money rows follow §1's rule; each issueInvoice

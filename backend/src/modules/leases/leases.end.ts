@@ -16,6 +16,7 @@ import type { Warning } from '../../lib/warnings.js';
 import { applyLeaseCredit } from '../credit/credit.apply.js';
 import { sweepCredit, type CreditSweep } from '../credit/credit.sweep.js';
 import type { Actor } from '../invoices/invoices.issue.js';
+import { checkNoPendingPayment } from '../payments/payments.pending.js';
 import { readMoveOut, readUnpaidDepositInvoice, type MoveOutRead } from './leases.end.reads.js';
 import { lockLeaseForUpdate } from './leases.locks.js';
 import { planMoveOut, type MoveOutPlan } from './leases.moveOut.js';
@@ -117,16 +118,23 @@ export async function previewEnd(leaseId: string, lastDay: Date): Promise<EndPre
     throw notFound('Lease');
   }
   checkEnd(lease, lastDay, await ownerToday(prisma));
-  return previewClose(lease, lastDay);
+  const depositInvoice = await readUnpaidDepositInvoice(prisma, leaseId);
+  checkNoPendingPayment(depositInvoice, 'End the lease');
+  return previewClose(lease, lastDay, depositInvoice);
 }
+
+export type UnpaidDepositInvoice = Awaited<ReturnType<typeof readUnpaidDepositInvoice>>;
 
 // What closeLease would do to this lease, already checked, with this last day. Shared with
 // back-out's preview.
-export async function previewClose(lease: MoveOutRead, lastDay: Date): Promise<EndPreview> {
-  const leaseId = lease.id;
+export function previewClose(
+  lease: MoveOutRead,
+  lastDay: Date,
+  depositInvoice: UnpaidDepositInvoice,
+): EndPreview {
   const plan = planFor(lease, lastDay);
   return {
-    ...previewMoveOut(plan, await readUnpaidDepositInvoice(prisma, leaseId)),
+    ...previewMoveOut(plan, depositInvoice),
     deposit:
       lease.deposit === null
         ? null
@@ -214,6 +222,7 @@ export async function endLease(
     const now = new Date(); // after the lock (§1 "Today")
     const today = todayIn(settings.timezone, now);
     checkEnd(lease, lastDay, today);
+    checkNoPendingPayment(await readUnpaidDepositInvoice(tx, leaseId), 'End the lease');
     return closeLease(tx, lease, {
       lastDay,
       endReason: 'MOVED_OUT',
@@ -234,7 +243,8 @@ export interface Closing {
 }
 
 // The steps of ending a lease, once its checks have passed. PRECONDITION: the caller holds
-// the Lease FOR UPDATE, read `lease` under it, and checked it (checkEnd, checkBackOut).
+// the Lease FOR UPDATE, read `lease` under it, and checked it (checkEnd or checkBackOut, then
+// checkNoPendingPayment).
 export async function closeLease(
   tx: Prisma.TransactionClient,
   lease: MoveOutRead,

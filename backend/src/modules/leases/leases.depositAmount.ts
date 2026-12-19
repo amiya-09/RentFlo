@@ -13,6 +13,7 @@ import { writeRelease, type DepositEntry } from '../deposits/deposits.ledger.js'
 import { readDepositChange } from '../deposits/deposits.reads.js';
 import { writeVoid } from '../invoices/invoices.corrections.js';
 import { issueInvoice, type Actor } from '../invoices/invoices.issue.js';
+import { checkNoPendingPayment } from '../payments/payments.pending.js';
 import { depositStatusFor } from '../payments/payments.rules.js';
 import { lockLeaseForUpdate } from './leases.locks.js';
 import type { ChangeDepositBody } from './leases.schemas.js';
@@ -69,20 +70,6 @@ export function checkDepositChange(
 type DepositChangeRead = NonNullable<Awaited<ReturnType<typeof readDepositChange>>>;
 type OpenInvoice = DepositChangeRead['invoices'][number];
 
-// A Razorpay order in progress has reserved part of the invoice, and its capture would land
-// on a closed or voided one. None can exist until Phase 5, which must let it finish (or fail)
-// first, as `end` will.
-function checkNoPendingPayment(invoice: OpenInvoice): void {
-  const pendingPaise = invoice.payments.reduce((sum, payment) => sum + payment.amountPaise, 0);
-  if (pendingPaise > 0) {
-    throw new AppError(
-      409,
-      `A payment of ${formatRupees(pendingPaise)} is in progress on ${invoice.number}. Change the deposit once it has finished.`,
-      'INVALID_STATUS',
-    );
-  }
-}
-
 // Types, not interfaces, because they go in the audit row's JSON (credit.apply.ts says why).
 type StoppedInvoice = {
   id: string;
@@ -116,7 +103,7 @@ async function stopOpenInvoice(
   reason: string,
   now: Date,
 ): Promise<StoppedInvoice> {
-  checkNoPendingPayment(invoice);
+  checkNoPendingPayment(invoice, 'Change the deposit');
   const unpaidPaise = invoice.totalPaise - invoice.paidPaise;
   if (invoice.paidPaise === 0) {
     await writeVoid(tx, invoice.id, invoice.totalPaise, reason);
