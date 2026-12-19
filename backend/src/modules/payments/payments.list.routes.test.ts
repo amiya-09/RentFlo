@@ -115,6 +115,8 @@ describe('GET /payments', () => {
       payer: null,
       reversedAt: null,
       reversalReason: null,
+      failureReason: null,
+      captureProblem: null,
       allowedActions: ['REVERSE'],
       createdAt: expect.any(String),
       invoice: { id: second, number: invoiceNumber(902), type: 'CHARGE', status: 'PARTIALLY_PAID' },
@@ -155,6 +157,29 @@ describe('GET /payments', () => {
     }
   });
 
+  it('shows why an online payment failed, and lists the ones Razorpay captured differently', async () => {
+    const { owner, ids } = await setup();
+    const problem = 'Razorpay reports ₹400 captured as pay_1, but this payment is for ₹500.';
+    await prisma.payment.update({
+      where: { id: ids.pending },
+      data: { status: 'FAILED', failureReason: 'Card declined', captureProblem: problem },
+    });
+    const res = await api(owner).get('/payments?captureProblem=true');
+    expect(res.body.items).toHaveLength(1);
+    expect(res.body.items[0]).toMatchObject({
+      id: ids.pending,
+      status: 'FAILED',
+      creditedPaise: 0,
+      failureReason: 'Card declined',
+      captureProblem: problem,
+    });
+    const { cash, upi, credit, bank } = ids;
+    expect(await listIds(owner, '?captureProblem=false')).toEqual([bank, credit, upi, cash]);
+    // The invoice page's rows have it too.
+    const page = await api(owner).get(`/invoices/${res.body.items[0].invoice.id}`);
+    expect(page.body.invoice.payments.at(-1)).toMatchObject({ captureProblem: problem });
+  });
+
   it('refuses bad filters, and everyone but the Owner', async () => {
     const owner = await ownerToken();
     for (const [query, field] of [
@@ -164,6 +189,7 @@ describe('GET /payments', () => {
       ['?status=DONE', 'status'],
       ['?leaseId=nope', 'leaseId'],
       ['?internal=maybe', 'internal'],
+      ['?captureProblem=maybe', 'captureProblem'],
     ]) {
       const res = await api(owner).get(`/payments${query}`);
       expect(res.status, query).toBe(400);

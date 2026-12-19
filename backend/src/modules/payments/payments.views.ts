@@ -24,6 +24,8 @@ export const paymentSelect = {
   reference: true,
   reversedAt: true,
   reversalReason: true,
+  failureReason: true,
+  captureProblem: true,
   createdAt: true,
   paidBy: { select: { id: true, user: { select: { name: true } } } },
   // The deposit a deduction or a collection touched, to know whether it can still be undone.
@@ -70,6 +72,10 @@ export interface PaymentView {
   payer: { id: string; name: string } | null; // null on internal payments
   reversedAt: Date | null;
   reversalReason: string | null;
+  failureReason: string | null; // an online payment that didn't go through: why
+  // Razorpay captured money that doesn't match this payment, so none of it was applied. The
+  // Owner checks it in the Razorpay dashboard. Owner only: the portal must not show it.
+  captureProblem: string | null;
   allowedActions: PaymentAction[];
   createdAt: Date;
 }
@@ -118,6 +124,8 @@ export function toPaymentView(row: PaymentRow): PaymentView {
     payer: row.paidBy === null ? null : { id: row.paidBy.id, name: row.paidBy.user.name },
     reversedAt: row.reversedAt,
     reversalReason: row.reversalReason,
+    failureReason: row.failureReason,
+    captureProblem: row.captureProblem,
     allowedActions: reversible(row) ? ['REVERSE'] : [],
     createdAt: row.createdAt,
   };

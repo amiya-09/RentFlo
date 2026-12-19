@@ -30,6 +30,9 @@ export async function listPayments(query: ListPaymentsQuery): Promise<Page<Payme
           ? {}
           : { invoice: { lease: { flat: { floor: { buildingId: query.buildingId } } } } },
         query.internal === undefined ? {} : internalWhere(query.internal),
+        query.captureProblem === undefined
+          ? {}
+          : { captureProblem: query.captureProblem ? { not: null } : null },
         pageWhere(query.cursor, 'desc'),
       ],
     },

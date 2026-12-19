@@ -44,6 +44,8 @@ export const listPaymentsQuerySchema = pageQuerySchema
     buildingId: z.uuid().optional(),
     // false: only money received. true: only credit and deposit entries. Left out: both.
     internal: queryFlagValueSchema.optional(),
+    // true: only online payments Razorpay captured differently, which need the Owner.
+    captureProblem: queryFlagValueSchema.optional(),
   })
   .refine(({ from, to }) => from === undefined || to === undefined || from <= to, {
     path: ['to'],

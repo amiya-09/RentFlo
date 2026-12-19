@@ -44,7 +44,8 @@ export function formatNumber(kind: CounterKind, year: number, value: number): st
 // holding it must never wait for any other lock but a later Counter row: after it, only rows
 // of the lease the caller already holds FOR UPDATE are written (the new invoice, credit note
 // or payment, and the credit applied to that lease's invoices). Its callers are issueInvoice,
-// writeCreditNote, recordPayment and the two refunds (refundFromDeposit, refundCredit).
+// writeCreditNote, recordPayment, applyCapturedPayment and the two refunds (refundFromDeposit,
+// refundCredit).
 //
 // Two kinds in one transaction are taken in key order (CREDIT_NOTE, INVOICE, RECEIPT, REFUND),
 // so two transactions can't each hold what the other wants. endLease is the one that takes

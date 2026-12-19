@@ -66,7 +66,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 ## 3. Status
 
-**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 791 (76 files).**
+**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 829 (80 files).**
 
 **Phase 1:**
 
@@ -168,11 +168,12 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 |---|---|---|---|
 | 30a (db) | Online payment CHECKs and `captureProblem` | `e0405cf` | 781 |
 | 30b | The four actions refuse while their deposit invoice is being paid online | `f480a48` | 791 |
-| 31a (refactor) | What a successful payment does, shared (`distributePayment`) | the commit that added this row | 791 |
+| 31a (refactor) | What a successful payment does, shared (`distributePayment`) | `87400c4` | 791 |
+| 31b | Capture and fail an online payment; the Owner sees `captureProblem` and `failureReason` | the commit that added this row | 829 |
 
 **Next:**
-- **31b:** the capture and fail functions, `applyCapturedPayment` and `failPendingPayment`. It also tests how a rent payment pending at the end of a lease turns out (succeeds or fails), which 30b left to it.
-- **Then 32–38:** 32 the Razorpay client and the webhook; 33 portal reads; 34 the poll and the Owner's check; 35 checkout; 36 receipts; 37 portal deposit and credit; 38 refunds. Every obligation in section 9 "Phase 5 obligations" belongs to one of them.
+- **32a:** the Razorpay client behind an interface, signature checks, env. It must settle which Razorpay field gives `capturedAt`.
+- **Then 32b–38:** 32b the webhook; 33 portal reads; 34 the poll and the Owner's check; 35 checkout; 36 receipts; 37 portal deposit and credit; 38 refunds. Every obligation in section 9 "Phase 5 obligations" belongs to one of them.
 - **Then the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
 - Tenant email change is a later piece.
 
@@ -483,14 +484,16 @@ Every promise listed here at the end of Phase 3 was kept in pieces 19–28: the 
 
 ### Phase 5 obligations (all in one place)
 Sources: ARCHITECTURE §6 items 16, 19 and 20.
-- **Checkout, webhook and poll** insert a payment with a payer, so they lock that Tenant `FOR SHARE`, then the Lease (section 5). A capture pays its invoice through `payInvoice`, never by writing the invoice itself, and must be idempotent.
-- **A pending payment that fails** releases its reservation: call `applyLeaseCredit` then, so credit that had to wait is used.
+- **Checkout (35)** inserts a payment with a payer, so it locks that Tenant `FOR SHARE`, then the Lease (section 5). *Corrected in 31b:* the webhook and the poll only update a payment, so they lock the Lease alone, and must **not** lock the Tenant after it (that deadlocks against tenant archive: race R-caparch).
+- **A capture** pays through `payInvoice` and is idempotent. **Done in piece 31b:** every caller uses `applyCapturedPayment`. *Left for 32b:* log an `OTHER_CAPTURE`.
+- **A pending payment that fails** releases its reservation: call `applyLeaseCredit` then, so credit that had to wait is used. **Done in piece 31b** (`failPendingPayment`).
 - **An online payment in progress** on the deposit invoice an action would stop. **Done in piece 30b:** `end`, back-out, renewal activation and a deposit change refuse with 409 `PAYMENT_IN_PROGRESS` (`checkNoPendingPayment`). *Left for 35:* the race of a real checkout against each of them.
-- **A late capture on a CLOSED invoice** has to become credit, not be refused: the money arrived.
-- **A capture on a lease with an archived member** can't be refused either. Accept it and leave a way out: unarchive the tenant and refund the credit, with a dashboard warning.
+- **A late capture on a CLOSED invoice** has to become credit, not be refused: the money arrived. **Done in piece 31b**, on a VOID one too.
+- **A capture on a lease with an archived member** can't be refused either. **Accepted since piece 31b.** The way out is refunding the credit; no unarchive is needed, because 27c lets a refund go to an archived member. *Left for 34:* the warning, `GET /leases?creditToRefund=true`, and a "late" label for an online payment with `creditedPaise > 0`.
 - **A capture that doesn't match its payment** (amount, currency or order id) is never applied, by any path (ARCHITECTURE §3.3):
-  - **31:** `applyCapturedPayment` compares on every attempt, not only the first, and leaves a payment that already has a `captureProblem` as it is, even if a later report matches. The CHECK `Payment_capture_problem` (30a) is the safety net, not the check itself: hitting it would be a 500, and the webhook must answer 200.
-  - **Tests:** the same mismatched capture sent again stays unapplied, through `applyCapturedPayment` (31), the webhook (32b) and the daily re-check of FAILED orders (34).
+  - **31:** `applyCapturedPayment` compares on every attempt, not only the first, and leaves a payment that already has a `captureProblem` as it is, even if a later report matches. The CHECK `Payment_capture_problem` (30a) is the safety net, not the check itself: hitting it would be a 500, and the webhook must answer 200. **Done in piece 31b.**
+  - **Tests:** the same mismatched capture sent again stays unapplied, through `applyCapturedPayment` (31), the webhook (32b) and the daily re-check of FAILED orders (34). *31's test is done.* 34's re-check must not skip flagged payments, or its test would prove nothing.
+  - **33:** the portal must not show `captureProblem`.
   - **The Owner's way out until 38:** check it in the Razorpay dashboard, and if the money belongs to the lease, record it by hand as an offline payment with the `pay_…` id as the reference.
   - **38 adds refunding it.** Its plan must also handle one the Owner has already recorded by hand, which must not be refunded as well: nothing links the two rows except that reference.
 
