@@ -173,11 +173,21 @@ describe('POST /payments/:id/reverse', () => {
   });
 
   it('refuses an online payment: the money arrived, so it is refunded instead', async () => {
-    const { owner, leaseId } = await setup();
+    const { owner, priya, leaseId } = await setup();
     const invoiceId = await addInvoice(leaseId, 901, { status: 'PAID' });
     const { id } = await prisma.payment.findFirstOrThrow({ where: { invoiceId } });
-    // No endpoint makes one yet, so the payment's method is written directly.
-    await prisma.payment.update({ where: { id }, data: { method: 'RAZORPAY' } });
+    // No endpoint makes one yet, so the cash payment is turned into a captured online one.
+    await prisma.payment.update({
+      where: { id },
+      data: {
+        method: 'RAZORPAY',
+        razorpayOrderId: 'order_test_1',
+        razorpayPaymentId: 'pay_test_1',
+        paidByTenantId: priya,
+        receiptNumber: 'RCPT-2026-000901',
+        paidAt: new Date(),
+      },
+    });
     const res = await reverse(owner, id);
     expect(res.status).toBe(409);
     expect(res.body.error).toEqual({

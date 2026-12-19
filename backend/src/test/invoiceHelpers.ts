@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
 import type { InvoiceStatus, InvoiceType } from '../../generated/prisma/enums.js';
 import { fromDateOnly } from '../lib/dates.js';
@@ -100,12 +101,43 @@ async function addDepositFor(leaseId: string, invoiceId: string, paidPaise: numb
   });
 }
 
-// A Razorpay order in progress: its amount is reserved on the invoice (§2.7).
-export async function addPendingPayment(invoiceId: string, amountPaise: number): Promise<string> {
+// A Razorpay order in progress: its amount is reserved on the invoice (§2.7). The payer is the
+// lease's primary tenant unless the test names another.
+export async function addPendingPayment(
+  invoiceId: string,
+  amountPaise: number,
+  payerTenantId?: string,
+): Promise<string> {
   const payment = await prisma.payment.create({
-    data: { invoiceId, method: 'RAZORPAY', amountPaise, appliedPaise: 0 }, // PENDING by default
+    data: {
+      invoiceId,
+      method: 'RAZORPAY', // PENDING by default
+      amountPaise,
+      appliedPaise: 0,
+      razorpayOrderId: `order_test_${randomUUID()}`,
+      paidByTenantId: payerTenantId ?? (await primaryTenantOf(invoiceId)),
+    },
   });
   return payment.id;
+}
+
+// Some fixture leases have no roster, but an online payment needs a payer (Payment_order), so
+// those get a tenant who isn't on the lease.
+async function primaryTenantOf(invoiceId: string): Promise<string> {
+  const primary = await prisma.leaseTenant.findFirst({
+    where: { role: 'PRIMARY', lease: { invoices: { some: { id: invoiceId } } } },
+  });
+  if (primary !== null) {
+    return primary.tenantId;
+  }
+  const tenant = await prisma.tenant.create({
+    data: {
+      user: {
+        create: { role: 'TENANT', name: 'Online Payer', email: `${randomUUID()}@example.com` },
+      },
+    },
+  });
+  return tenant.id;
 }
 
 // Credit on a lease, with its ledger row (as a renewal's TRANSFER_IN will write it).

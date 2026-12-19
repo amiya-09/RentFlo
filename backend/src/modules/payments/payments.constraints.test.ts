@@ -5,11 +5,11 @@ import { fromDateOnly } from '../../lib/dates.js';
 import { prisma } from '../../lib/prisma.js';
 import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
 import { addInvoice } from '../../test/invoiceHelpers.js';
-import { addLeaseWithRoster, flatsOnOneFloor } from '../../test/leaseHelpers.js';
+import { addLeaseWithRoster, flatsOnOneFloor, newTenant } from '../../test/leaseHelpers.js';
 import { ownerToken } from '../../test/propertyHelpers.js';
 
-// What the database itself refuses on payments, voids and the deposit ledger (piece 25a,
-// ARCHITECTURE §2.5), checked with direct writes so it holds even if a service check is
+// What the database itself refuses on payments, voids and the deposit ledger (pieces 25a and
+// 30a, ARCHITECTURE §2.5), checked with direct writes so it holds even if a service check is
 // ever missed. The credit ledger's rules are in credit.constraints.test.ts.
 
 type PaymentRow = Prisma.PaymentUncheckedCreateInput;
@@ -18,9 +18,12 @@ type DepositRow = Prisma.DepositTransactionUncheckedCreateInput;
 const day = fromDateOnly('2026-12-17');
 let leaseId: string;
 let invoiceId: string;
+let payerId: string;
 
 beforeEach(async () => {
-  const [flatId] = await flatsOnOneFloor(await ownerToken(), 1);
+  const owner = await ownerToken();
+  const [flatId] = await flatsOnOneFloor(owner, 1);
+  payerId = await newTenant(owner, 'Priya Sharma', 'priya@example.com');
   leaseId = await addLeaseWithRoster(flatId!, 'ACTIVE', []);
   invoiceId = await addInvoice(leaseId, 1);
 });
@@ -39,6 +42,31 @@ function pay(row: Partial<PaymentRow> = {}) {
   });
 }
 
+// An online payment as checkout will create it: PENDING, with its order and its payer.
+function online(row: Partial<PaymentRow> = {}) {
+  return pay({
+    method: 'RAZORPAY',
+    status: 'PENDING',
+    appliedPaise: 0,
+    paidOn: null,
+    razorpayOrderId: `order_test_${randomUUID()}`,
+    paidByTenantId: payerId,
+    ...row,
+  });
+}
+
+// What a capture adds to an online payment. A function, because the ids are unique.
+function capture() {
+  return {
+    status: 'SUCCEEDED',
+    appliedPaise: 500,
+    paidOn: day,
+    paidAt: new Date(),
+    razorpayPaymentId: `pay_test_${randomUUID()}`,
+    receiptNumber: `RCPT-${randomUUID()}`,
+  } as const;
+}
+
 describe('Payment_dates', () => {
   it('a payment that succeeded has the day it arrived; one that hasn`t needn`t', async () => {
     const reversal = { reversedAt: new Date(), reversalReason: 'Wrong amount' };
@@ -47,8 +75,8 @@ describe('Payment_dates', () => {
     await expect(pay({ status: 'REVERSED', paidOn: null, ...reversal })).rejects.toThrow(
       'Payment_dates',
     );
-    await pay({ status: 'PENDING', paidOn: null });
-    await pay({ status: 'FAILED', paidOn: null });
+    await online({ status: 'PENDING', paidOn: null });
+    await online({ status: 'FAILED', paidOn: null });
     // paidAt, the exact moment, stays optional: the Owner only knows the day.
     expect(await pay()).toMatchObject({ paidOn: day, paidAt: null });
   });
@@ -62,6 +90,115 @@ describe('Payment_dates', () => {
     await expect(pay({ ...reversed, reversedAt: null })).rejects.toThrow('Payment_dates');
     await expect(pay({ ...reversed, reversalReason: null })).rejects.toThrow('Payment_dates');
     await pay(reversed);
+  });
+});
+
+describe('Payment_order', () => {
+  it('an online payment has its order id, and no other method has one', async () => {
+    await expect(online({ razorpayOrderId: null })).rejects.toThrow('Payment_order');
+    await expect(pay({ razorpayOrderId: 'order_test_1' })).rejects.toThrow('Payment_order');
+    await online({ razorpayOrderId: 'order_test_1' });
+    await pay({ razorpayOrderId: null });
+  });
+
+  it('an online payment has a payer; other methods may have none', async () => {
+    await expect(online({ paidByTenantId: null })).rejects.toThrow('Payment_order');
+    await online({ paidByTenantId: payerId });
+    await pay({ paidByTenantId: null });
+  });
+});
+
+describe('Payment_unfinished', () => {
+  const unfinished = ['PENDING', 'FAILED'] as const;
+
+  it.each(unfinished)('only an online payment can be %s', async (status) => {
+    await expect(pay({ status, appliedPaise: 0, paidOn: null })).rejects.toThrow(
+      'Payment_unfinished',
+    );
+    await online({ status });
+  });
+
+  it.each(unfinished)('a %s payment has paid nothing and has no receipt', async (status) => {
+    const finishedFields: Partial<PaymentRow>[] = [
+      { appliedPaise: 1 },
+      { receiptNumber: 'RCPT-2026-000001' },
+      { paidOn: day },
+      { paidAt: new Date() },
+    ];
+    for (const field of finishedFields) {
+      await expect(online({ status, ...field }), Object.keys(field)[0]).rejects.toThrow(
+        'Payment_unfinished',
+      );
+    }
+  });
+});
+
+describe('Payment_captured', () => {
+  it('a captured payment has its payment id, receipt number and exact time', async () => {
+    for (const status of ['SUCCEEDED', 'REFUNDED'] as const) {
+      const captured = { ...capture(), status };
+      for (const field of ['razorpayPaymentId', 'receiptNumber', 'paidAt']) {
+        await expect(online({ ...captured, [field]: null }), `${status} ${field}`).rejects.toThrow(
+          'Payment_captured',
+        );
+      }
+      await online(captured);
+    }
+  });
+
+  it('nothing else has a payment id', async () => {
+    const { razorpayPaymentId, receiptNumber, paidAt } = capture();
+    const proof = { razorpayPaymentId, receiptNumber, paidAt };
+    await expect(pay(proof)).rejects.toThrow('Payment_captured');
+    await expect(online({ status: 'PENDING', ...proof })).rejects.toThrow('Payment_captured');
+    await expect(online({ status: 'FAILED', ...proof })).rejects.toThrow('Payment_captured');
+    await pay({ receiptNumber, paidAt });
+  });
+});
+
+describe('Payment_ending', () => {
+  it('online money is refunded, any other payment is reversed', async () => {
+    const reversed = {
+      status: 'REVERSED',
+      paidOn: day,
+      reversedAt: new Date(),
+      reversalReason: 'Typo',
+    } as const;
+    await expect(pay({ status: 'REFUNDED' })).rejects.toThrow('Payment_ending');
+    await expect(online(reversed)).rejects.toThrow('Payment_ending');
+    await online({ ...capture(), status: 'REFUNDED' });
+    await pay(reversed);
+  });
+});
+
+describe('Payment_capture_problem', () => {
+  const captureProblem = 'Razorpay reports ₹4 captured as pay_test_1, but this order is for ₹5';
+
+  it('only a FAILED payment has one', async () => {
+    await expect(pay({ captureProblem })).rejects.toThrow('Payment_capture_problem');
+    await expect(online({ captureProblem })).rejects.toThrow('Payment_capture_problem');
+    await expect(online({ ...capture(), status: 'REFUNDED', captureProblem })).rejects.toThrow(
+      'Payment_capture_problem',
+    );
+    await online({ status: 'FAILED', captureProblem });
+  });
+
+  it('a payment that has one can never become paid', async () => {
+    const { id } = await online({ status: 'FAILED', captureProblem });
+    await expect(prisma.payment.update({ where: { id }, data: capture() })).rejects.toThrow(
+      'Payment_capture_problem',
+    );
+  });
+});
+
+describe('an online payment`s whole life', () => {
+  it('goes PENDING, FAILED, then SUCCEEDED when the money arrives late, then REFUNDED', async () => {
+    const { id } = await online();
+    const change = (data: Prisma.PaymentUpdateInput) =>
+      prisma.payment.update({ where: { id }, data });
+    await change({ status: 'FAILED', failureReason: 'Expired' });
+    await change(capture());
+    expect(await change({ status: 'REFUNDED' })).toMatchObject({ amountPaise: 500, paidOn: day });
   });
 });
 

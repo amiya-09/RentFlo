@@ -520,16 +520,17 @@ model InvoiceLine {
 model Payment {
   id                String        @id @default(uuid(7)) @db.Uuid
   invoiceId         String        @db.Uuid
-  paidByTenantId    String?       @db.Uuid // which lease member paid; null for internal methods (CREDIT, DEPOSIT_ADJUSTMENT)
+  paidByTenantId    String?       @db.Uuid // which lease member paid; required on RAZORPAY (CHECK); null for internal methods (CREDIT, DEPOSIT_ADJUSTMENT)
   method            PaymentMethod
   status            PaymentStatus @default(PENDING)
   amountPaise       Int // money received
   appliedPaise      Int // part applied to the invoice; amountPaise − appliedPaise became lease credit. Set once.
   receiptNumber     String?       @unique // "RCPT-2026-000045", assigned on SUCCEEDED for real money only, no gaps
-  razorpayOrderId   String?       @unique // one order per Payment row
-  razorpayPaymentId String?       @unique // the captured payment; unique → a replayed webhook cannot apply twice
+  razorpayOrderId   String?       @unique // one order per Payment row; set exactly on RAZORPAY (CHECK)
+  razorpayPaymentId String?       @unique // the captured payment; set exactly once it succeeded (CHECK); unique → a replayed webhook cannot apply twice
   reference         String? // offline: UTR / cheque number
   failureReason     String?
+  captureProblem    String? // Razorpay's capture doesn't match this payment, so it was never applied; the Owner must look. Only on FAILED (CHECK)
   reversalReason    String? // required on REVERSED (CHECK)
   reversedAt        DateTime? // required on REVERSED (CHECK)
   requestId         String?       @unique @db.Uuid // offline: made by the form, so a double click or a retry records one payment

@@ -66,7 +66,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 ## 3. Status
 
-**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Tests: 769 (75 files).**
+**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 781 (75 files).**
 
 **Phase 1:**
 
@@ -156,14 +156,21 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 28b | Activate a renewal | `06a70f0` | 732 |
 | 28c | Settle a renewed lease's deposit across the chain | `67976f9` | 743 |
 | 28d | End a lease the tenants backed out of | `af720c8` | 757 |
-| 28e | Change a live lease's deposit | the commit before this handoff | 769 |
+| 28e | Change a live lease's deposit | `fa898a0` | 769 |
 
 **Phase 4 complete.**
 
 **The rental agreement PDF isn't dropped: it moved from Phase 4 (old piece 29) to Phase 8.** Only the number 29 is retired, so Phase 5 starts at piece 30. ARCHITECTURE §2.4 freezes the agreement at activation, so Phase 8 must also decide what leases activated before it get.
 
+**Phase 5 (online payments, in progress).** Overview approved 2026-12-19, pieces 30–38:
+
+| Piece | What | Commit | Tests after |
+|---|---|---|---|
+| 30a (db) | Online payment CHECKs and `captureProblem` | the commit that added this row | 781 |
+
 **Next:**
-- **Phase 5 (online payments):** Razorpay checkout, the webhook and the poll, idempotent captures through `payInvoice`, and every obligation in section 9 "Phase 5 obligations". Plan it piece by piece, as before.
+- **30b:** `end`, back-out, renewal activation and a deposit change refuse (409 `PAYMENT_IN_PROGRESS`) while the deposit invoice they would stop is being paid online.
+- **Then 31–38:** 31 the capture and fail functions; 32 the Razorpay client and the webhook; 33 portal reads; 34 the poll and the Owner's check; 35 checkout; 36 receipts; 37 portal deposit and credit; 38 refunds. Every obligation in section 9 "Phase 5 obligations" belongs to one of them.
 - **Then the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
 - Tenant email change is a later piece.
 
@@ -479,6 +486,11 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
 - **An online payment in progress** must be refused, or failed first, before an action stops its invoice: `end` and back-out (close the deposit invoice), renewal activation (closes the old lease's), a deposit change (voids or closes the open one; this one already refuses with 409 while an order is pending).
 - **A late capture on a CLOSED invoice** has to become credit, not be refused: the money arrived.
 - **A capture on a lease with an archived member** can't be refused either. Accept it and leave a way out: unarchive the tenant and refund the credit, with a dashboard warning.
+- **A capture that doesn't match its payment** (amount, currency or order id) is never applied, by any path (ARCHITECTURE §3.3):
+  - **31:** `applyCapturedPayment` compares on every attempt, not only the first, and leaves a payment that already has a `captureProblem` as it is, even if a later report matches. The CHECK `Payment_capture_problem` (30a) is the safety net, not the check itself: hitting it would be a 500, and the webhook must answer 200.
+  - **Tests:** the same mismatched capture sent again stays unapplied, through `applyCapturedPayment` (31), the webhook (32b) and the daily re-check of FAILED orders (34).
+  - **The Owner's way out until 38:** check it in the Razorpay dashboard, and if the money belongs to the lease, record it by hand as an offline payment with the `pay_…` id as the reference.
+  - **38 adds refunding it.** Its plan must also handle one the Owner has already recorded by hand, which must not be refunded as well: nothing links the two rows except that reference.
 
 ### Dashboard items (Phase 6)
 - Missed whole months: the job logs `previousMonthUnbilled` (ARCHITECTURE §6 item 15).

@@ -271,6 +271,22 @@ ALTER TABLE "Payment" ADD CONSTRAINT "Payment_money" CHECK (
 ALTER TABLE "Payment" ADD CONSTRAINT "Payment_dates" CHECK (
   ("status" IN ('PENDING','FAILED') OR "paidOn" IS NOT NULL)
   AND ("status" <> 'REVERSED' OR ("reversedAt" IS NOT NULL AND "reversalReason" IS NOT NULL)));
+-- Added by migration 20261219120000_online_payment_checks (piece 30a):
+ALTER TABLE "Payment" ADD CONSTRAINT "Payment_order" CHECK (
+  ("method" = 'RAZORPAY') = ("razorpayOrderId" IS NOT NULL)
+  AND ("method" <> 'RAZORPAY' OR "paidByTenantId" IS NOT NULL));
+ALTER TABLE "Payment" ADD CONSTRAINT "Payment_unfinished" CHECK (
+  "status" NOT IN ('PENDING','FAILED')
+  OR ("method" = 'RAZORPAY' AND "appliedPaise" = 0 AND "receiptNumber" IS NULL
+      AND "paidOn" IS NULL AND "paidAt" IS NULL));
+ALTER TABLE "Payment" ADD CONSTRAINT "Payment_captured" CHECK (
+  ("method" = 'RAZORPAY' AND "status" IN ('SUCCEEDED','REFUNDED')) = ("razorpayPaymentId" IS NOT NULL)
+  AND ("razorpayPaymentId" IS NULL OR ("receiptNumber" IS NOT NULL AND "paidAt" IS NOT NULL)));
+ALTER TABLE "Payment" ADD CONSTRAINT "Payment_ending" CHECK (
+  ("status" <> 'REFUNDED' OR "method" = 'RAZORPAY')
+  AND ("status" <> 'REVERSED' OR "method" <> 'RAZORPAY'));
+ALTER TABLE "Payment" ADD CONSTRAINT "Payment_capture_problem" CHECK (
+  "captureProblem" IS NULL OR "status" = 'FAILED');
 ALTER TABLE "Invoice" ADD CONSTRAINT "Invoice_void" CHECK (
   ("status" = 'VOID') = ("voidedAt" IS NOT NULL)
   AND ("status" <> 'VOID' OR "paidPaise" = 0));
@@ -370,6 +386,11 @@ A trigger could enforce these in the database, but it would hide business logic 
   - **`RELEASE` (−, deposit) and `DEPOSIT_RELEASE` (+, credit)** are the two halves of lowering a deposit below what it holds (piece 28e). Both need the reason the Owner gave. They are their own types, not a negative `CREDIT_TRANSFER` or a `TRANSFER_OUT`, so a release is never mistaken for a renewal transfer or a sweep. The deposit view's `totals` gains `released`.
   - **The sign tests cover every type.** `allowedSigns` (`src/test/constraintHelpers.ts`) evaluates the live sign CHECK for each enum value and both signs; the deposit test compares it with `DEPOSIT_SIGN`, and the credit test with a full table in the test (`TRANSFER_IN` +, `TRANSFER_OUT` −). A new type that isn't added to the table doesn't compile (`satisfies Record<…>`).
   - **No pre-check was needed:** no row used the new values, the new `Lease_dates` only relaxes the old one, and the other changes only concern the new types.
+- Migration `20261219120000_online_payment_checks` (piece 30a) is hand-written: the `captureProblem` column and five CHECKs on Payment. One file, because it adds no enum value. Tests: `payments.constraints.test.ts`.
+  - **Built before anything can create an online payment,** so checkout, the webhook and the poll are written against rules that already hold. Unlike 28a it tightens what old rows could contain, so a pre-check counts the rows that would break each rule.
+  - **`Payment_captured` works in both directions:** a SUCCEEDED online payment without Razorpay's payment id has no proof, and an id on a payment that isn't marked paid is money we forgot to apply.
+  - **`Payment_ending`:** online money really arrived, so it's refunded; an entry the Owner or the app made is reversed.
+  - **`Payment_capture_problem`** allows a problem only on a FAILED payment. So whichever path tries again, the database refuses to mark it paid (§3.3).
 - **Use `migrate diff` for this check.** `migrate dev --create-only --name x` *always* writes a migration file, even an empty one, so an empty file is not a sign of drift.
 
 ### 2.6 Roommates (LeaseTenant)
@@ -612,6 +633,11 @@ stateDiagram-v2
 | — → SUCCEEDED (internal) | `applyLeaseCredit` (CREDIT) or a deposit DEDUCTION (DEPOSIT_ADJUSTMENT) | `amount = applied`. No receipt number. |
 | SUCCEEDED → REFUNDED | Owner refunds a Razorpay payment in full (e.g. the wrong lease was paid) | Invoice recomputed. Deposit or credit REVERSAL row where relevant. Partial refunds aren't needed, because excess never stays on an invoice. |
 | SUCCEEDED → REVERSED | Owner `reverse` with reason. **Built (piece 25c); DEPOSIT_ADJUSTMENT since piece 27b** | **Offline, CREDIT and DEPOSIT_ADJUSTMENT payments** (409 `NOT_REVERSIBLE` for Razorpay: that money must be refunded). A DEPOSIT_ADJUSTMENT only while its deposit is IN_SETTLEMENT; it writes `DEDUCTION_REVERSAL +x`, so the money is back in the deposit and the invoice is owed again. Invoice recomputed, plus a REVERSAL row in the deposit ledger and a REVERSAL or APPLIED_REVERSAL row in the credit ledger. Blocked (409 `CREDIT_SPENT`) if the credit it created has already been spent. **Since piece 27d, while the deposit is IN_SETTLEMENT:** a deposit collection can be reversed (the DEPOSIT invoice becomes CLOSED, not owed), and swept credit is taken back from the deposit (`CREDIT_RETURN`); 409 `DEPOSIT_SPENT` if the deposit no longer holds it. Terminal: a corrected entry is a new payment. |
+
+**A capture that doesn't match the payment (the rule; built in pieces 31–34).** `applyCapturedPayment` compares Razorpay's amount, currency (INR) and order id with the stored payment.
+- **On a mismatch nothing is applied.** The payment becomes FAILED, which frees the invoice, and `captureProblem` says what differs, with Razorpay's payment id. Audit PAYMENT_FAILED. The webhook still answers 200.
+- **No later path applies it either.** The comparison runs on every attempt (webhook, verify, poll, the Owner's check, the daily re-check of FAILED orders), and a payment that already has a `captureProblem` is left as it is, even if a later report does match. `Payment_capture_problem` backs this up in the database.
+- **The Owner's way out until piece 38:** look the payment up in the Razorpay dashboard. If the money belongs to the lease, record it by hand as an offline payment, with Razorpay's payment id as the reference. The flagged payment stays FAILED, as the history of what happened. Piece 38 adds refunding it.
 
 ### 3.4 Deposit
 
