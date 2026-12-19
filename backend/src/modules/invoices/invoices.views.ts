@@ -9,7 +9,7 @@ import type {
 import { toDateOnly } from '../../lib/dates.js';
 import { flatSelect, toLeaseMembers, type LeaseMember } from '../leases/leases.views.js';
 import { paymentSelect, toPaymentView, type PaymentView } from '../payments/payments.views.js';
-import { isOverdue, isOver } from './invoices.rules.js';
+import { availableToPay, isOverdue, isOver, pendingTotal } from './invoices.rules.js';
 
 // What the invoice list, the invoice page and the lease page show. A list row carries
 // everything a row needs to display and link (place names with ids, who it's billed to,
@@ -164,9 +164,7 @@ export function toInvoiceDetail(row: InvoiceDetailRow, today: Date): InvoiceDeta
   // refused only if something changed since the page loaded. DEPOSIT invoices have neither.
   const correctable = row.type !== 'DEPOSIT' && !isOver(row.status);
   const creditablePaise = correctable ? row.totalPaise - creditedPaise : 0;
-  const pendingPaise = row.payments
-    .filter((payment) => payment.status === 'PENDING')
-    .reduce((sum, payment) => sum + payment.amountPaise, 0);
+  const pendingPaise = pendingTotal(row.payments);
   const untouched = row.paidPaise === 0 && row.creditNotes.length === 0 && pendingPaise === 0;
   const { deposit, depositPaise } = row.lease;
   const allowedActions: InvoiceAction[] = [];
@@ -191,7 +189,7 @@ export function toInvoiceDetail(row: InvoiceDetailRow, today: Date): InvoiceDeta
     creditablePaise,
     payments: row.payments.map(toPaymentView),
     pendingPaise,
-    availablePaise: isOver(row.status) ? 0 : row.totalPaise - row.paidPaise - pendingPaise,
+    availablePaise: availableToPay(row, pendingPaise),
     members: toLeaseMembers(row.lease.tenants),
     deposit:
       row.type === 'DEPOSIT' && deposit !== null

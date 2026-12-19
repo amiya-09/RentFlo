@@ -1,10 +1,13 @@
 import type { Request, Response } from 'express';
 import { clientIp } from '../../lib/clientIp.js';
 import { parseIdParam } from '../../lib/validation.js';
+import { getTenantId } from '../../middleware/requireActiveTenant.js';
 import { getAuth } from '../../middleware/requireAuth.js';
+import { getMyPayment, listMyPayments } from './myPayments.service.js';
 import { recordPayment } from './payments.record.js';
 import { reversePayment } from './payments.reverse.js';
 import {
+  listMyPaymentsQuerySchema,
   listPaymentsQuerySchema,
   recordPaymentBodySchema,
   reversePaymentBodySchema,
@@ -33,4 +36,18 @@ export async function reversePaymentHandler(req: Request, res: Response): Promis
 export async function listPaymentsHandler(req: Request, res: Response): Promise<void> {
   const query = listPaymentsQuerySchema.parse(req.query);
   res.status(200).json(await listPayments(query));
+}
+
+// ── The tenant portal (/me/payments) ──
+
+// 200 { items, nextCursor }, newest first: every payment on the tenant's own leases.
+export async function listMyPaymentsHandler(req: Request, res: Response): Promise<void> {
+  const query = listMyPaymentsQuerySchema.parse(req.query);
+  res.status(200).json(await listMyPayments(getTenantId(req), query));
+}
+
+// 200 { payment }. A malformed id is a 404, like any payment the tenant can't see.
+export async function getMyPaymentHandler(req: Request, res: Response): Promise<void> {
+  const paymentId = parseIdParam(req.params, 'Payment');
+  res.status(200).json({ payment: await getMyPayment(getTenantId(req), paymentId) });
 }

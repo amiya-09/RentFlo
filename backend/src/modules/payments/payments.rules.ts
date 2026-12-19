@@ -14,6 +14,9 @@ export const OFFLINE_METHODS = [
   'BANK_TRANSFER',
 ] as const satisfies readonly OfflineMethod[];
 
+// The least Razorpay accepts: ₹1. The portal offers "Pay" only from here on.
+export const MIN_ONLINE_PAYMENT_PAISE = 100;
+
 // Entries that move money between our own ledgers: nothing arrived, so no receipt, and
 // "money received" leaves them out.
 export const INTERNAL_METHODS = [

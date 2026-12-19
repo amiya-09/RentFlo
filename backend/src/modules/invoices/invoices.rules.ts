@@ -2,6 +2,7 @@ import type {
   InvoiceLineKind,
   InvoiceStatus,
   InvoiceType,
+  PaymentStatus,
 } from '../../../generated/prisma/enums.js';
 import type { BillingSettings } from '../../lib/billingSettings.js';
 import { addDays } from '../../lib/dates.js';
@@ -99,6 +100,25 @@ export function computeInvoiceStatus(
 export function isOverdue(status: InvoiceStatus, dueDate: Date, today: Date): boolean {
   const unpaid: readonly InvoiceStatus[] = UNPAID_INVOICE_STATUSES;
   return unpaid.includes(status) && dueDate < today;
+}
+
+// ── What can still be paid ──
+
+// Razorpay orders in progress: their money is promised to the invoice (§2.7).
+export function pendingTotal(
+  payments: readonly { status: PaymentStatus; amountPaise: number }[],
+): number {
+  return payments
+    .filter((payment) => payment.status === 'PENDING')
+    .reduce((sum, payment) => sum + payment.amountPaise, 0);
+}
+
+// What a payment can still put on the invoice: the Owner's page and the portal show it.
+export function availableToPay(
+  invoice: { status: InvoiceStatus; totalPaise: number; paidPaise: number },
+  pendingPaise: number,
+): number {
+  return isOver(invoice.status) ? 0 : invoice.totalPaise - invoice.paidPaise - pendingPaise;
 }
 
 // ── Due date ──

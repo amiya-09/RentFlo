@@ -55,6 +55,34 @@ const myLeaseInclude = {
   },
 } satisfies Prisma.LeaseInclude;
 
+// The lease and place every portal row shows: an invoice's or a payment's (piece 33).
+export const myLeaseRefSelect = {
+  select: {
+    id: true,
+    status: true,
+    flat: {
+      select: {
+        number: true,
+        floor: {
+          select: { number: true, label: true, building: { select: { name: true } } },
+        },
+      },
+    },
+  },
+} satisfies Prisma.LeaseDefaultArgs;
+
+type MyLeaseRefRow = Prisma.LeaseGetPayload<typeof myLeaseRefSelect>;
+
+export interface MyPlace {
+  flat: { number: string };
+  floor: { number: number; label: string | null };
+  building: { name: string };
+}
+
+export interface MyLeaseRef extends MyPlace {
+  lease: { id: string; status: TenantVisibleLeaseStatus };
+}
+
 type MyLeaseRow = Prisma.LeaseGetPayload<{ include: typeof myLeaseInclude }>;
 
 export interface MyRoommate {
@@ -63,7 +91,7 @@ export interface MyRoommate {
   isMe: boolean; // lets the UI label "You"
 }
 
-export interface MyLeaseView {
+export interface MyLeaseView extends MyPlace {
   id: string;
   status: TenantVisibleLeaseStatus;
   startDate: string; // YYYY-MM-DD
@@ -71,9 +99,6 @@ export interface MyLeaseView {
   moveOutDate: string | null;
   monthlyRentPaise: number;
   depositPaise: number;
-  flat: { number: string };
-  floor: { number: number; label: string | null };
-  building: { name: string };
   roommates: MyRoommate[]; // primary first, then by name
 }
 
@@ -101,26 +126,40 @@ function isTenantVisible(status: LeaseStatus): status is TenantVisibleLeaseStatu
   return TENANT_VISIBLE_LEASE_STATUSES.some((visible) => visible === status);
 }
 
+function visibleStatus({ id, status }: { id: string; status: LeaseStatus }) {
+  if (!isTenantVisible(status)) {
+    throw new Error(`Lease ${id} is ${status}, which tenants don't see`);
+  }
+  return status;
+}
+
+function toMyPlace({ number, floor }: MyLeaseRefRow['flat']): MyPlace {
+  return {
+    flat: { number },
+    floor: { number: floor.number, label: floor.label },
+    building: { name: floor.building.name },
+  };
+}
+
+export function toMyLeaseRef(lease: MyLeaseRefRow): MyLeaseRef {
+  return { lease: { id: lease.id, status: visibleStatus(lease) }, ...toMyPlace(lease.flat) };
+}
+
 // Explicit copies, like the other views, so a new column never leaks by accident.
 function toMyLeaseView(row: MyLeaseRow, tenantId: string): MyLeaseView {
-  if (!isTenantVisible(row.status)) {
-    throw new Error(`Lease ${row.id} is ${row.status}, which tenants don't see`);
-  }
   const roommates = row.tenants
     .map((m) => ({ id: m.tenantId, name: m.tenant.user.name, role: m.role }))
     .sort(rosterOrder)
     .map(({ id, name, role }) => ({ name, role, isMe: id === tenantId }));
   return {
     id: row.id,
-    status: row.status,
+    status: visibleStatus(row),
     startDate: toDateOnly(row.startDate),
     endDate: toDateOnly(row.endDate),
     moveOutDate: row.moveOutDate === null ? null : toDateOnly(row.moveOutDate),
     monthlyRentPaise: row.monthlyRentPaise,
     depositPaise: row.depositPaise,
-    flat: { number: row.flat.number },
-    floor: { number: row.flat.floor.number, label: row.flat.floor.label },
-    building: { name: row.flat.floor.building.name },
+    ...toMyPlace(row.flat),
     roommates,
   };
 }

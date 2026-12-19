@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
-import type { LeaseTenantRole } from '../../../generated/prisma/enums.js';
 import { app } from '../../app.js';
-import { signAccessToken } from '../../lib/jwt.js';
 import { prisma } from '../../lib/prisma.js';
 import { addLeaseWithRoster, flatsOnOneFloor, newTenant } from '../../test/leaseHelpers.js';
+import { coTenant, me, primary, tokenOf } from '../../test/portalHelpers.js';
 import { api, ownerToken } from '../../test/propertyHelpers.js';
 
 // Piece 17b: the tenant portal's leases (GET /me/leases, /me/leases/:id), against the real
@@ -16,24 +15,6 @@ vi.mock('../../lib/mailer.js', async () => {
   const { fakeMailer: fake } = await import('../../test/fakeMailer.js');
   return { mailer: fake };
 });
-
-function primary(tenantId: string) {
-  return { tenantId, role: 'PRIMARY' as LeaseTenantRole };
-}
-
-function coTenant(tenantId: string) {
-  return { tenantId, role: 'CO_TENANT' as LeaseTenantRole };
-}
-
-// An access token for the tenant's own user, as login would issue it.
-async function tokenOf(tenantId: string): Promise<string> {
-  const { userId } = await prisma.tenant.findUniqueOrThrow({ where: { id: tenantId } });
-  return signAccessToken({ userId, role: 'TENANT' });
-}
-
-function me(token: string, path: string) {
-  return request(app).get(`/api/v1/me${path}`).set('Authorization', `Bearer ${token}`);
-}
 
 const NOT_FOUND = { code: 'NOT_FOUND', message: 'Lease not found' };
 const UNAUTHENTICATED = { code: 'UNAUTHENTICATED', message: 'Authentication required' };

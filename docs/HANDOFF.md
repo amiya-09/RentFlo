@@ -66,7 +66,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 ## 3. Status
 
-**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 917 (87 files).**
+**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 948 (89 files).**
 
 **Phase 1:**
 
@@ -171,11 +171,12 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 31a (refactor) | What a successful payment does, shared (`distributePayment`) | `87400c4` | 791 |
 | 31b | Capture and fail an online payment; the Owner sees `captureProblem` and `failureReason` | `68a33d6` | 829 |
 | 32a | The Razorpay client, signature checks, test-keys-only config, the fake | `e627a07` | 873 |
-| 32b | The webhook, `POST /webhooks/razorpay` | the commit that added this row | 917 |
+| 32b | The webhook, `POST /webhooks/razorpay` | `203a5b6` | 917 |
+| 33 | Portal reads: `/me/invoices`, `/me/payments` and their details | the commit that added this row | 948 |
 
 **Next:**
-- **33:** portal reads, `GET /me/invoices` and `GET /me/payments`.
-- **Then 34–38:** 34 the poll and the Owner's check; 35 checkout; 36 receipts; 37 portal deposit and credit; 38 refunds. Every obligation in section 9 "Phase 5 obligations" belongs to one of them.
+- **34:** `syncOrder`, the reconciliation poll and the Owner's "Check payment".
+- **Then 35–38:** 35 checkout; 36 receipts; 37 portal deposit and credit; 38 refunds. Every obligation in section 9 "Phase 5 obligations" belongs to one of them.
 - **Then the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
 - Tenant email change is a later piece.
 
@@ -385,6 +386,7 @@ Details and reasons are in ARCHITECTURE §1 (lock order, "today", warnings, erro
 - **Fields are copied by hand** (`toMyLeaseView`), so a new column can't leak.
   - Roommates are name, role and `isMe` only.
   - No ids, `allowedActions`, `endNote`, `cancelledAt` or renewal links.
+- **Invoices and payments (33)** go through the same `myLeaseWhere`. The shared test world and `countStatements` (no N+1) are in `src/test/portalHelpers.ts`.
 
 ### Testing
 - **Claude never runs tests on `rentflo_test`** (the user's `npm test`) or the dev database: two runs on one database empty each other's tables. It uses a throwaway `*_test` database with `prisma migrate deploy` and Redis db 2, and drops the database afterwards (section 1, CLAUDE.md "Testing").
@@ -495,7 +497,8 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
 - **A capture that doesn't match its payment** (amount, currency or order id) is never applied, by any path (ARCHITECTURE §3.3):
   - **31:** `applyCapturedPayment` compares on every attempt, not only the first, and leaves a payment that already has a `captureProblem` as it is, even if a later report matches. The CHECK `Payment_capture_problem` (30a) is the safety net, not the check itself: hitting it would be a 500, and the webhook must answer 200. **Done in piece 31b.**
   - **Tests:** the same mismatched capture sent again stays unapplied, through `applyCapturedPayment` (31), the webhook (32b) and the daily re-check of FAILED orders (34). *31's and 32b's tests are done.* 34's re-check must not skip flagged payments, or its test would prove nothing.
-  - **33:** the portal must not show `captureProblem`.
+  - **33:** the portal must not show `captureProblem`. **Done in piece 33:** it shows the status `NEEDS_CHECK` instead, without a reason (ARCHITECTURE §5 "Tenant portal invoices and payments").
+  - **`NEEDS_CHECK` doesn't go away yet,** even after the Owner has recorded the money by hand, because nothing clears the flag before 38. `canPay` stays true on that invoice meanwhile, or the rest of it could never be paid online. 35 decides whether checkout warns or refuses; 38 settles the flag.
   - **The Owner's way out until 38:** check it in the Razorpay dashboard, and if the money belongs to the lease, record it by hand as an offline payment with the `pay_…` id as the reference.
   - **38 adds refunding it.** Its plan must also handle one the Owner has already recorded by hand, which must not be refunded as well: nothing links the two rows except that reference.
 
@@ -535,7 +538,9 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
   - show a renewal draft's `activatableFrom` instead of an ACTIVATE button before its window;
   - show the previews (`end-preview`, `back-out-preview`, `activate-preview`) before the write: each issues numbered documents;
   - on the tenant page, keep `leases` from the GET; writes return only `tenant`;
-  - in the portal, a 401 on `/me` means "log in again"; the first ACTIVE or NOTICE item of `/me/leases` is "my home".
+  - in the portal, a 401 on `/me` means "log in again"; the first ACTIVE or NOTICE item of `/me/leases` is "my home";
+  - in the portal, a payment with status `NEEDS_CHECK` shows "Your payment reached the gateway but needs a manual check. Please don't pay again; the Owner will contact you." Only there: an ordinary `FAILED` payment gets no such warning. For a roommate (`payer.isMe` false), name the payer instead of "your";
+  - in the portal, `canPay` false with a balance left means `pendingPaise` is being paid by someone: the invoice's `payments` say who.
 - **Smaller accepted risks:**
   - access tokens outlive logout or a ban by up to 15 minutes;
   - a lost refresh response forces a re-login;

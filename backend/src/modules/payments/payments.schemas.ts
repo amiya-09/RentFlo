@@ -2,7 +2,12 @@ import { z } from 'zod';
 import { PaymentMethod, PaymentStatus } from '../../../generated/prisma/enums.js';
 import { dateOnlySchema } from '../../lib/dates.js';
 import { pageQuerySchema } from '../../lib/pagination.js';
-import { positivePaiseSchema, queryFlagValueSchema, reasonSchema } from '../../lib/validation.js';
+import {
+  positivePaiseSchema,
+  queryFlagSchema,
+  queryFlagValueSchema,
+  reasonSchema,
+} from '../../lib/validation.js';
 import { OFFLINE_METHODS } from './payments.rules.js';
 
 // Lowercased, as in leases.schemas.ts: Postgres returns uuids lowercase.
@@ -53,3 +58,11 @@ export const listPaymentsQuerySchema = pageQuerySchema
   });
 
 export type ListPaymentsQuery = z.infer<typeof listPaymentsQuerySchema>;
+
+// GET /me/payments (the tenant portal). No tenantId: whose payments comes from the token.
+export const listMyPaymentsQuerySchema = pageQuerySchema.extend({
+  leaseId: z.uuid().optional(),
+  mine: queryFlagSchema, // true: only the ones I made; otherwise everyone's on my leases
+});
+
+export type ListMyPaymentsQuery = z.infer<typeof listMyPaymentsQuerySchema>;

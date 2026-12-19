@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { clientIp } from '../../lib/clientIp.js';
 import { parseIdParam } from '../../lib/validation.js';
+import { getTenantId } from '../../middleware/requireActiveTenant.js';
 import { getAuth } from '../../middleware/requireAuth.js';
 import { issueCreditNote } from './invoices.creditNotes.js';
 import {
@@ -8,6 +9,7 @@ import {
   createCreditNoteBodySchema,
   generateRentBodySchema,
   listInvoicesQuerySchema,
+  listMyInvoicesQuerySchema,
   voidInvoiceBodySchema,
 } from './invoices.schemas.js';
 import {
@@ -17,6 +19,7 @@ import {
   listInvoices,
 } from './invoices.service.js';
 import { voidInvoice } from './invoices.void.js';
+import { getMyInvoice, listMyInvoices } from './myInvoices.service.js';
 
 // ZodErrors from .parse() become 400 "Validation failed" with details (errorHandler).
 
@@ -60,4 +63,18 @@ export async function listInvoicesHandler(req: Request, res: Response): Promise<
 export async function getInvoiceHandler(req: Request, res: Response): Promise<void> {
   const invoiceId = parseIdParam(req.params, 'Invoice'); // malformed or unknown → 404
   res.status(200).json({ invoice: await getInvoice(invoiceId) });
+}
+
+// ── The tenant portal (/me/invoices) ──
+
+// 200 { items, nextCursor }, newest first: the invoices of the tenant's own leases.
+export async function listMyInvoicesHandler(req: Request, res: Response): Promise<void> {
+  const query = listMyInvoicesQuerySchema.parse(req.query);
+  res.status(200).json(await listMyInvoices(getTenantId(req), query));
+}
+
+// 200 { invoice }. A malformed id is a 404, like any invoice the tenant can't see.
+export async function getMyInvoiceHandler(req: Request, res: Response): Promise<void> {
+  const invoiceId = parseIdParam(req.params, 'Invoice');
+  res.status(200).json({ invoice: await getMyInvoice(getTenantId(req), invoiceId) });
 }

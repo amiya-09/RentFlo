@@ -412,6 +412,21 @@ describe('a capture that doesn`t match', () => {
   });
 });
 
+// The webhook is mounted before express.json(), so its raw body must stay its own.
+it('other routes still read JSON, and refuse broken JSON', async () => {
+  const login = (body: string) =>
+    request(app).post('/api/v1/auth/login').set('Content-Type', 'application/json').send(body);
+
+  // The email was read: only the password is missing.
+  const parsed = await login('{"email":"priya@example.com"}');
+  expect(parsed.status).toBe(400);
+  expect(parsed.body.error.details.map((d: { path: string[] }) => d.path)).toEqual([['password']]);
+
+  const broken = await login('{"email":');
+  expect(broken.status).toBe(400);
+  expect(broken.body.error.details).toBeUndefined(); // refused before any field was looked at
+});
+
 it('uses a secret of its own in the tests, never the one in .env', () => {
   expect(env.RAZORPAY_WEBHOOK_SECRET).toBe('test-only-webhook-secret-at-least-32-chars');
 });

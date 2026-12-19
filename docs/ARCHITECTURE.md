@@ -423,8 +423,8 @@ export function myLeaseWhere(tenantId: string): Prisma.LeaseWhereInput {
   };
 }
 
-// e.g. GET /me/invoices/:id (Phase 5)
-prisma.invoice.findFirst({ where: { id, lease: myLeaseWhere(getTenantId(req)) } });
+// e.g. GET /me/invoices/:id (myInvoices.service.ts, piece 33)
+prisma.invoice.findFirst({ where: { AND: [{ id }, { lease: myLeaseWhere(tenantId) }] } });
 ```
 
 - A lookup by ID that fails the membership filter returns **404, not 403**, so a tenant can't even confirm another lease's invoice exists.
@@ -1409,8 +1409,8 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 | POST | /invoices/:id/void | O | `{reason}`; only if nothing is paid, pending or credited. For RENT it waives the month: **a wrong amount needs a credit note, not a void**. **Built (piece 24)** |
 | POST | /invoices/:id/remind | O | Manual reminder to all members (max 1 per invoice per day) |
 | GET | /invoices/:id/pdf | O | Invoice PDF |
-| GET | /me/invoices | T | Invoices of my leases (`?status&leaseId`) |
-| GET | /me/invoices/:id | T | Detail (member only) |
+| GET | /me/invoices | T | Invoices of my leases (`?status&unpaid&leaseId`). **Built (piece 33)** |
+| GET | /me/invoices/:id | T | Detail with lines, credit notes and payments (member only). **Built (piece 33)** |
 | GET | /me/invoices/:id/pdf | T | Invoice PDF |
 
 **Invoices (piece 20)** (`src/modules/invoices/`, `src/lib/counter.ts`, `src/modules/leases/leases.members.ts`):
@@ -1496,7 +1496,8 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 | GET | /payments/:id/receipt | O | Receipt PDF |
 | POST | /me/invoices/:id/pay | T | `{amountPaise}` (≤ available) → creates a Razorpay order, returns `orderId` and `keyId` |
 | POST | /me/payments/:id/verify | T | Checkout success callback: verify the signature, then `applyCapturedPayment` (fast UI feedback; the webhook remains the backstop) |
-| GET | /me/payments | T | Payments on my leases, with payer names (`?leaseId&mine=true`) |
+| GET | /me/payments | T | Payments on my leases, with payer names (`?leaseId&mine=true`). **Built (piece 33)** |
+| GET | /me/payments/:id | T | One payment, the same shape as a list row (member only). **Built (piece 33)** |
 | GET | /me/payments/:id/receipt | T | Receipt PDF (member of the payment's lease) |
 | POST | /webhooks/razorpay | Public (HMAC-verified) | Razorpay events → 200 `{ received: true }`; 400 bad signature, 413 over 100 KB. **Built (piece 32b, §4.4)** |
 
@@ -1562,7 +1563,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
   - *Never an error,* because the webhook would answer 500 and Razorpay would retry.
   - *Instead of rolling the whole transaction back:* the caller's own rows, the webhook's event above all, stay, and no caller needs a retry loop. The cost is three raw SQL statements.
 - **`failPendingPayment(tx, paymentId, { reason, actor })`** → `FAILED`, or `NOT_PENDING { status }` with nothing written when something else finished it first. It frees the reservation, runs `applyLeaseCredit` and audits `PAYMENT_FAILED`. `failureReason` keeps Razorpay's own reason if there is one; the audit row always has ours.
-- **What the Owner sees:** every payment row (list, invoice page, lease page) has `failureReason` and `captureProblem`, null on an ordinary payment. `GET /payments?captureProblem=true` lists the flagged ones. The portal (33) must not show `captureProblem`.
+- **What the Owner sees:** every payment row (list, invoice page, lease page) has `failureReason` and `captureProblem`, null on an ordinary payment. `GET /payments?captureProblem=true` lists the flagged ones. The portal never shows `captureProblem`, only the status `NEEDS_CHECK` (piece 33).
 - **A rent payment still pending when the lease ended** (30b lets it end). December's ₹31,000 is being paid, the last day is 5 December, the deposit is ₹60,000. The ₹26,000 credit note joins the deposit, ₹86,000. Whatever happens the Owner keeps ₹5,000, for five days:
 
 | What happens | December | The deposit | Goes back |
@@ -1596,6 +1597,20 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - **Signatures:** HMAC-SHA256, in hex. Checkout signs `orderId|paymentId` with the API key secret, and `orderId` must be the one *we* stored. A webhook signs its raw bytes with its own secret. Compared with `timingSafeEqual` after a length check, as hex text: decoded, a good signature followed by `zz` would pass, because Node stops decoding at the first invalid character.
 - **Tests:** the client runs against a local HTTP server, so `fetch`, the timeout (100 ms there) and the login header are real. The checkout signature is tested with the example in Razorpay's own docs. `vitest.config.ts` sets made-up keys, so the real ones never reach a test.
 - **Mutants:** 19 of 19 caught: no timeout, or one that ends with the headers; network errors, 5xx and 429 each not mapped; every 4xx mapped; a `ZodError` escaping; seconds read as milliseconds; manual capture; no `count`; the secret in a log and in an error; the length check or the comparison removed; decoded bytes compared; order and payment swapped; a live key, a key with something before it, and an empty secret accepted.
+
+**Tenant portal invoices and payments (piece 33)** (`invoices/myInvoices.service.ts`, `payments/myPayments.service.ts`; tests in `invoices.me.routes.test.ts`, `payments.me.routes.test.ts`):
+- **Whose:** every read starts from `myLeaseWhere` (§2.6): an invoice's lease, or a payment's invoice's lease. Access follows the lease, not the payer, so roommates see each other's payments, and someone who joined at a renewal doesn't see the lease before it. Another tenant's, an unknown or a malformed id is the same 404.
+- **Filters are ANDed with that,** so they can only narrow: a `leaseId` that isn't mine gives an empty list. `?tenantId=` isn't a parameter.
+- **`GET /me/invoices`** → `{ items, nextCursor }`, newest first. A row: `id, number, type, status, overdue, issueDate, dueDate, periodStart, periodEnd, totalPaise, paidPaise, balancePaise, pendingPaise, availablePaise, canPay, lease { id, status }, flat { number }, floor { number, label }, building { name }`.
+  - `unpaid=true` is "what I owe": ISSUED and PARTIALLY_PAID, which `status` alone can't say in one call.
+  - `availablePaise` (balance − payments in progress; 0 when VOID or CLOSED) is the same function the Owner's page uses. It's what was true when the page loaded: checkout (35) checks again under the lock.
+  - `canPay`: at least ₹1 available, Razorpay's minimum (`MIN_ONLINE_PAYMENT_PAISE`).
+- **`GET /me/invoices/:id`** → `{ invoice }`: adds `lines`, `daysBilled`, `daysInMonth`, `creditNotes [{ number, amountPaise, reason, occurredOn }]` and `payments`.
+- **`GET /me/payments`** → `{ items, nextCursor }`, and **`/me/payments/:id`** → `{ payment }`: `id, method, status, amountPaise, appliedPaise, creditedPaise, paidOn, receiptNumber, reference, payer { name, isMe } | null, failureReason, reversedAt, createdAt, invoice { id, number, type, status }`, lease and place. On the invoice page, the same without the last group. `receiptNumber` is set exactly when there is a receipt (36).
+- **`NEEDS_CHECK`, a status only the portal has:** a FAILED payment with a `captureProblem`. Computed in the view, never stored. "Failed" would make the tenant pay again, and here their money was taken. No reason is sent, and `failureReason` is null: an older "card declined" would be wrong. Everyone on the lease sees it. An ordinary FAILED stays FAILED.
+- **`failureReason` only for the person who paid:** "insufficient funds" is nobody else's business.
+- **Never sent:** tenant, flat, building, line and credit note ids; Razorpay ids; `captureProblem`; `reversalReason` and `voidReason` (the Owner's notes on a mistake, which may name another tenant); `allowedActions`; contact details. A credit note's `reason` is sent, because it explains the bill.
+- **No N+1:** each list is one `findMany`. Prisma turns it into one SQL statement per related table, whatever the number of rows; tests count the statements in the `pg` driver for one row and for five.
 
 ### Deposits
 | Method | Path | Who | Purpose |

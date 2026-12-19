@@ -5,6 +5,7 @@ import { pageQuerySchema } from '../../lib/pagination.js';
 import {
   INT32_MAX,
   positivePaiseSchema,
+  queryFlagSchema,
   queryFlagValueSchema,
   reasonSchema,
 } from '../../lib/validation.js';
@@ -81,3 +82,13 @@ export const listInvoicesQuerySchema = pageQuerySchema.extend({
 });
 
 export type ListInvoicesQuery = z.infer<typeof listInvoicesQuerySchema>;
+
+// GET /me/invoices (the tenant portal). Every filter is optional. No tenantId: whose invoices
+// comes from the token.
+export const listMyInvoicesQuerySchema = pageQuerySchema.extend({
+  status: z.enum(InvoiceStatus).optional(),
+  unpaid: queryFlagSchema, // true: what I owe, which is two statuses (ISSUED, PARTIALLY_PAID)
+  leaseId: z.uuid().optional(),
+});
+
+export type ListMyInvoicesQuery = z.infer<typeof listMyInvoicesQuerySchema>;
