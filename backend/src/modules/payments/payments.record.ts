@@ -8,19 +8,15 @@ import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { prisma } from '../../lib/prisma.js';
 import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
 import { lockTenantsForShare } from '../../lib/tenantLocks.js';
-import {
-  applyLeaseCredit,
-  type CreditOutcome,
-  type AppliedCredit,
-} from '../credit/credit.apply.js';
+import type { AppliedCredit } from '../credit/credit.apply.js';
 import { getInvoice } from '../invoices/invoices.service.js';
 import type { InvoiceDetail } from '../invoices/invoices.views.js';
 import { lockLeaseForUpdate } from '../leases/leases.locks.js';
 import { assertNoArchivedMember } from '../leases/leases.members.js';
+import { distributePayment } from './payments.distribute.js';
 import { readPayable } from './payments.reads.js';
 import type { RecordPaymentBody } from './payments.schemas.js';
 import { getPaymentItem } from './payments.service.js';
-import { payInvoice } from './payments.settle.js';
 import type { PaymentListItem } from './payments.views.js';
 
 // POST /invoices/:id/payments (piece 25b; ARCHITECTURE §2.7, §3.3): money the Owner received
@@ -147,7 +143,6 @@ async function recordInTransaction(
   // A PAID invoice takes nothing, so all of it becomes credit: rent handed over before next
   // month's invoice exists.
   const appliedPaise = Math.min(body.amountPaise, availablePaise);
-  const excessPaise = body.amountPaise - appliedPaise;
 
   // The LAST lock (counter.ts). Numbered in the year it's recorded, not paidOn's: a backdated
   // entry in January would otherwise add a number to last year's finished series.
@@ -167,45 +162,17 @@ async function recordInTransaction(
     },
     select: { id: true },
   });
-  const deposit =
-    appliedPaise === 0
-      ? null
-      : await payInvoice(tx, invoice, {
-          id: payment.id,
-          appliedPaise,
-          occurredOn: body.paidOn, // the day the money arrived, on the deposit's statement too
-        });
-
-  let outcome: CreditOutcome;
-  if (excessPaise > 0) {
-    await tx.creditTransaction.create({
-      data: {
-        leaseId,
-        type: 'OVERPAYMENT',
-        amountPaise: excessPaise,
-        paymentId: payment.id,
-        occurredOn: body.paidOn,
-      },
-    });
-    await tx.lease.update({
-      where: { id: leaseId },
-      data: { creditBalancePaise: { increment: excessPaise } },
-    });
-    outcome = await applyLeaseCredit(tx, leaseId, { today });
-  } else {
-    // No new credit, so nothing to apply: only the balance, for the response.
-    const lease = await tx.lease.findUniqueOrThrow({
-      where: { id: leaseId },
-      select: { creditBalancePaise: true },
-    });
-    outcome = {
-      applied: [],
-      balancePaise: lease.creditBalancePaise,
-      sweptPaise: 0,
-      sweep: null,
-    };
-  }
-  const { sweep, ...credit } = outcome;
+  const { deposit, credit, sweep } = await distributePayment(
+    tx,
+    invoice,
+    {
+      id: payment.id,
+      amountPaise: body.amountPaise,
+      appliedPaise,
+      occurredOn: body.paidOn,
+    },
+    today,
+  );
 
   await recordAudit(tx, {
     actorType: claims.role,
@@ -227,12 +194,12 @@ async function recordInTransaction(
       // The ledger rows this caused (SPEC rule 8): the deposit COLLECTION, the OVERPAYMENT,
       // the APPLIED rows and both rows of a sweep.
       deposit,
-      creditCreatedPaise: excessPaise,
+      creditCreatedPaise: credit.createdPaise,
       creditApplied: credit.applied,
       creditSweep: sweep,
     },
   });
-  return { paymentId: payment.id, credit: { createdPaise: excessPaise, ...credit } };
+  return { paymentId: payment.id, credit };
 }
 
 export async function recordPayment(

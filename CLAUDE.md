@@ -58,6 +58,7 @@ Local dev: PostgreSQL and Redis run via docker-compose.
   points `TEST_DATABASE_URL` at it. It drops the database when it is done.
 - Redis too: setup.ts runs FLUSHDB before every test. My `npm test` uses db 1; Claude's
   runs set `TEST_REDIS_URL` to db 2 (`redis://localhost:6379/2`). The guard refuses db 0.
+- Parallel test runs each use their own throwaway Redis container; db 2 is for a single run.
 - The full `npm test` is mine to run.
 
 

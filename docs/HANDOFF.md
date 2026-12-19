@@ -167,10 +167,11 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | Piece | What | Commit | Tests after |
 |---|---|---|---|
 | 30a (db) | Online payment CHECKs and `captureProblem` | `e0405cf` | 781 |
-| 30b | The four actions refuse while their deposit invoice is being paid online | the commit that added this row | 791 |
+| 30b | The four actions refuse while their deposit invoice is being paid online | `f480a48` | 791 |
+| 31a (refactor) | What a successful payment does, shared (`distributePayment`) | the commit that added this row | 791 |
 
 **Next:**
-- **31:** the capture and fail functions, `applyCapturedPayment` and `failPendingPayment`. It also tests how a rent payment pending at the end of a lease turns out (succeeds or fails), which 30b left to it.
+- **31b:** the capture and fail functions, `applyCapturedPayment` and `failPendingPayment`. It also tests how a rent payment pending at the end of a lease turns out (succeeds or fails), which 30b left to it.
 - **Then 32–38:** 32 the Razorpay client and the webhook; 33 portal reads; 34 the poll and the Owner's check; 35 checkout; 36 receipts; 37 portal deposit and credit; 38 refunds. Every obligation in section 9 "Phase 5 obligations" belongs to one of them.
 - **Then the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
 - Tenant email change is a later piece.
