@@ -16,8 +16,10 @@ import {
   resolveCaptureProblemBodySchema,
   reversePaymentBodySchema,
   startCheckoutBodySchema,
+  verifyCheckoutBodySchema,
 } from './payments.schemas.js';
 import { listPayments } from './payments.service.js';
+import { verifyCheckout } from './payments.verify.js';
 
 // ZodErrors from .parse() become 400 "Validation failed" with details (errorHandler).
 
@@ -71,6 +73,15 @@ export async function startCheckoutHandler(req: Request, res: Response): Promise
     clientIp(req),
   );
   res.status(checkout.created ? 201 : 200).json(checkout);
+}
+
+// POST /me/payments/:id/verify. 200 { outcome, payment, invoice }; safe to call again.
+export async function verifyCheckoutHandler(req: Request, res: Response): Promise<void> {
+  const paymentId = parseIdParam(req.params, 'Payment');
+  const body = verifyCheckoutBodySchema.parse(req.body);
+  res
+    .status(200)
+    .json(await verifyCheckout(getTenantId(req), paymentId, body, getAuth(req), clientIp(req)));
 }
 
 // 200 { items, nextCursor }, newest first: every payment on the tenant's own leases.

@@ -57,6 +57,15 @@ export const startCheckoutBodySchema = z.strictObject({
 
 export type StartCheckoutBody = z.infer<typeof startCheckoutBodySchema>;
 
+// POST /me/payments/:id/verify: what Razorpay's window gave the browser. Not its order id: we
+// check the signature against the one we stored.
+export const verifyCheckoutBodySchema = z.strictObject({
+  razorpayPaymentId: z.string().min(1).max(100),
+  razorpaySignature: z.string().min(1).max(200),
+});
+
+export type VerifyCheckoutBody = z.infer<typeof verifyCheckoutBodySchema>;
+
 // GET /payments. Every filter is optional.
 export const listPaymentsQuerySchema = pageQuerySchema
   .extend({

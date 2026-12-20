@@ -7,6 +7,7 @@ import {
   getMyPaymentHandler,
   listMyPaymentsHandler,
   startCheckoutHandler,
+  verifyCheckoutHandler,
 } from '../payments/payments.controller.js';
 
 // The tenant portal, mounted at /api/v1/me (app.ts). Guarded on the whole router: a valid
@@ -25,3 +26,4 @@ meRouter.get('/invoices/:id', getMyInvoiceHandler);
 meRouter.post('/invoices/:id/pay', startCheckoutHandler);
 meRouter.get('/payments', listMyPaymentsHandler);
 meRouter.get('/payments/:id', getMyPaymentHandler);
+meRouter.post('/payments/:id/verify', verifyCheckoutHandler);

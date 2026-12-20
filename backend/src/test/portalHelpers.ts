@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import request from 'supertest';
 import { expect, vi } from 'vitest';
 import type { LeaseTenantRole } from '../../generated/prisma/enums.js';
 import { app } from '../app.js';
+import { razorpayEnv } from '../config/razorpayEnv.js';
 import { signAccessToken } from '../lib/jwt.js';
 import { prisma } from '../lib/prisma.js';
 import { addLeaseWithRoster, flatsOnOneFloor, newTenant } from './leaseHelpers.js';
@@ -31,6 +32,18 @@ export function me(token: string, path: string) {
 
 export function mePost(token: string, path: string, body: object) {
   return request(app).post(`/api/v1/me${path}`).set('Authorization', `Bearer ${token}`).send(body);
+}
+
+// What Razorpay's window hands the browser after a payment: the body of POST …/verify.
+export function signedCheckout(
+  orderId: string,
+  razorpayPaymentId: string,
+  secret = razorpayEnv.RAZORPAY_KEY_SECRET,
+) {
+  const razorpaySignature = createHmac('sha256', secret)
+    .update(`${orderId}|${razorpayPaymentId}`)
+    .digest('hex');
+  return { razorpayPaymentId, razorpaySignature };
 }
 
 // Priya and Arjun share flat 101 (`home`). It's the renewal of `old`, which Arjun shared with

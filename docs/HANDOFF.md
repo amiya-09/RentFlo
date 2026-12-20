@@ -66,7 +66,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 ## 3. Status
 
-**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 1086 (97 files).**
+**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 1105 (99 files).**
 
 **Phase 1:**
 
@@ -175,11 +175,12 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 33 | Portal reads: `/me/invoices`, `/me/payments` and their details | `446a38b` | 948 |
 | 34a (db) | The Owner resolves a capture problem; `lateCapture`; `GET /leases?creditToRefund` | `7783ade` | 966 |
 | 34b | `syncOrder`, the poll, the daily re-check, the Owner's `POST /payments/:id/check`, the worker's second queue | `464e956` | 1009 |
-| 35a | Checkout: `POST /me/invoices/:id/pay`; the portal's amounts leave out my own order | the commit that added this row | 1086 |
+| 35a | Checkout: `POST /me/invoices/:id/pay`; the portal's amounts leave out my own order | `de08ffb` | 1086 |
+| 35b | `POST /me/payments/:id/verify`; the changed-amount and whole-story tests | the commit that added this row | 1105 |
 
 **Next:**
-- **35b:** `POST /me/payments/:id/verify { razorpayPaymentId, razorpaySignature }`: the signature against the order id *we* stored, then `syncOrder` with `releaseAfterMinutes: 'never'`. 200 `{ outcome: PAID | CONFIRMING | NEEDS_CHECK, payment, invoice }`; no answer from Razorpay is `CONFIRMING`, not an error. The payer only. Also the test where a changed amount and the old order are both paid, the whole-story test, and the steps for the real test-mode run.
-- **Then 36–38:** 36 receipts; 37 portal deposit and credit; 38 refunds. Every obligation in section 9 "Phase 5 obligations" belongs to one of them.
+- **My real test-mode run** (section 9, "The real run"), before or alongside 36.
+- **36–38:** 36 receipts; 37 portal deposit and credit; 38 refunds. Every obligation in section 9 "Phase 5 obligations" belongs to one of them.
 - **Then the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
 - Tenant email change is a later piece.
 
@@ -510,7 +511,12 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
   - **38 adds refunding it.** Only an *unresolved* one: a resolved one has been dealt with, perhaps by recording it by hand. One recorded by hand but not resolved yet is still a trap: nothing links the two rows except that reference.
 
 - **A webhook payment that fails our schema (32b, decided 2026-12-19)** is stored on its `WebhookEvent` (with `error`) and logged, then answered 200, like an unknown event type. Never 500: repeated failures make Razorpay disable the webhook. **Done in piece 32b** (ARCHITECTURE §4.4). The poll (34b) may stay loud, and does: the client throws a plain `Error`.
-- **Notes for the real run (after 35):**
+- **The real run (piece 35 is done; mine to do, on my dev database, with Razorpay in test mode):**
+  - **Data:** a test tenant with a password on an active lease made for this, with a few unpaid invoices. The payments stay in the database.
+  - **Running:** `docker compose up -d`, then `npm run dev` and `npm run worker` in `backend/`.
+  - **The page** is one `index.html` outside the repo (`~/Developer/rentflo-checkout-page/`), never committed. It's served at `http://localhost:5173`, the only address CORS allows. It holds no secret.
+  - **Six scenarios:** pay; fail, then pay in the same window; close the window and pay the same amount; close it and leave; pay with the webhook disabled, so the poll finishes it; two tabs with two amounts, both paid.
+  - **Our account must pay Razorpay's fee.** If customers pay it, the captured amount differs and every payment becomes `NEEDS_CHECK`. The first scenario shows it.
   - Razorpay needs a public address, so a tunnel (its docs suggest zrok; it blocks ngrok.io). The path is `/api/v1/webhooks/razorpay`. `razorpay` is refused only in the *domain*.
   - Enter the same secret as `RAZORPAY_WEBHOOK_SECRET`, and subscribe to `payment.captured`, `order.paid` and `payment.failed` only.
   - After changing the secret, Razorpay retries older messages with the old one: those get a 400, and the poll recovers the payments.
@@ -550,6 +556,7 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
   - in the portal, a payment with status `NEEDS_CHECK` shows "Your payment reached the gateway but needs a manual check. Please don't pay again; the Owner will contact you." Only there: an ordinary `FAILED` payment gets no such warning. For a roommate (`payer.isMe` false), name the payer instead of "your";
   - in the portal, on 409 `PAYMENT_NEEDS_CHECK` show its message with a "Pay anyway" button that sends the same request with `confirmNeedsCheck: true`. Never send it the first time;
   - in the portal, "Pay" may take up to 20 seconds (two calls to Razorpay), so show a busy state. Give `timeoutSeconds` to Checkout's `timeout`. "Continue paying" is the same request with my PENDING payment's amount. Close an open window before starting another amount. On 409 `PAYMENT_ARRIVED` reload the invoice;
+  - in the portal, after Checkout calls its handler, send `verify` and switch on `outcome`: `PAID` shows the amount and receipt number; `CONFIRMING` shows "We're confirming your payment. Don't pay again." and polls `GET /me/payments/:id`; `NEEDS_CHECK` as above. On a 400 show its message, not "payment failed". If `verify` itself gets no response, send it again;
   - for the Owner, drive "Check payment" from `allowedActions` and switch on `outcome`. On `IN_PROGRESS` show `releasableAt`; on `NOT_PAID` show `failureReason`. After a 409 `PAYMENT_IN_PROGRESS` on `end`, offer the check, then retry;
   - for the Owner, resolving a capture problem is final: ask to confirm, and remind them to record or refund the money first;
   - in the portal, `canPay` false with a balance left means roommates are paying it: the invoice's `payments` say who. My own payment in progress never turns it off (35a), so roommates can see different amounts.
