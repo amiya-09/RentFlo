@@ -14,7 +14,9 @@ import { api, ownerToken } from './propertyHelpers.js';
 //     November is paid `novemberPaid` of ₹31,000 (₹21,000: ₹10,000 still owed).
 //   - Rahul is her roommate on it if `rahulLeaves`, and isn't on the renewal.
 //   - She renews from 1 Dec at ₹33,000, the same ₹60,000 deposit, and it's activated: the old
-//     lease ends RENEWED on 30 Nov and the deposit moves to the renewal.
+//     lease ends RENEWED on 30 Nov and the deposit moves to the renewal (`renewalDeposit` is what
+//     it requires, if not ₹60,000).
+//   - Asha joins at the renewal if `ashaJoins`: she was never on the old lease.
 // endRenewal() then moves the clock to 31 Dec (ENDED_AT) and ends the renewal that day: the
 // move-out bills December, ₹33,000, and the deposit is being settled.
 
@@ -27,16 +29,21 @@ export const DEPOSIT = 6_000_000;
 export interface ChainScenario {
   novemberPaid?: number;
   rahulLeaves?: boolean;
+  ashaJoins?: boolean;
+  renewalDeposit?: number;
 }
 
 export async function renewedLease({
   novemberPaid = 2_100_000,
   rahulLeaves = false,
+  ashaJoins = false,
+  renewalDeposit = DEPOSIT,
 }: ChainScenario = {}) {
   let owner = await ownerToken();
   const [flatId, otherFlatId] = await flatsOnOneFloor(owner, 2);
   const priya = await newTenant(owner, 'Priya Sharma', 'priya@example.com');
   const rahul = await newTenant(owner, 'Rahul Verma', 'rahul@example.com');
+  const asha = ashaJoins ? await newTenant(owner, 'Asha Iyer', 'asha@example.com') : null;
   const oldId = await addLeaseWithRoster(
     flatId!,
     'ACTIVE',
@@ -78,14 +85,14 @@ export async function renewedLease({
   const renewalId: string = renewed.lease.id;
   const patched = await api(owner).patch(`/leases/${renewalId}`, {
     monthlyRentPaise: NEW_RENT,
-    depositPaise: DEPOSIT,
+    depositPaise: renewalDeposit,
   });
   expect(patched.status, JSON.stringify(patched.body)).toBe(200);
-  if (rahulLeaves) {
+  if (rahulLeaves || asha !== null) {
     await ok(
       200,
       `/leases/${renewalId}/tenants`,
-      { primaryTenantId: priya, coTenantIds: [] },
+      { primaryTenantId: priya, coTenantIds: asha === null ? [] : [asha] },
       true,
     );
   }
@@ -97,6 +104,7 @@ export async function renewedLease({
     },
     priya,
     rahul,
+    asha,
     flatId: flatId!,
     otherFlatId: otherFlatId!,
     oldId,

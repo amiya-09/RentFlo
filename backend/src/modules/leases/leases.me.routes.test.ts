@@ -3,6 +3,7 @@ import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import { app } from '../../app.js';
 import { prisma } from '../../lib/prisma.js';
+import { addCredit, addInvoice } from '../../test/invoiceHelpers.js';
 import { addLeaseWithRoster, flatsOnOneFloor, newTenant } from '../../test/leaseHelpers.js';
 import { coTenant, me, primary, tokenOf } from '../../test/portalHelpers.js';
 import { api, ownerToken } from '../../test/propertyHelpers.js';
@@ -61,6 +62,8 @@ describe('GET /me/leases', () => {
           moveOutDate: null,
           monthlyRentPaise: 1_500_000,
           depositPaise: 0,
+          deposit: null,
+          creditBalancePaise: 0,
           flat: { number: '101' },
           floor: { number: 1, label: null },
           building: { name: 'Sunrise Apartments' },
@@ -77,6 +80,8 @@ describe('GET /me/leases', () => {
           moveOutDate: '2024-11-30',
           monthlyRentPaise: 1_500_000,
           depositPaise: 0,
+          deposit: null,
+          creditBalancePaise: 0,
           flat: { number: '102' },
           floor: { number: 1, label: null },
           building: { name: 'Sunrise Apartments' },
@@ -108,6 +113,13 @@ describe('GET /me/leases/:id', () => {
       where: { id: active },
       data: { depositPaise: 3_000_000, terms: 'No pets.', noticePeriodDays: 45 },
     });
+    await addInvoice(active, 901, {
+      type: 'DEPOSIT',
+      totalPaise: 3_000_000,
+      paidPaise: 1_000_000,
+      status: 'PARTIALLY_PAID',
+    });
+    await addCredit(active, 50_000);
 
     const res = await me(await tokenOf(priya), `/leases/${active}`);
     expect(res.status).toBe(200);
@@ -120,6 +132,8 @@ describe('GET /me/leases/:id', () => {
         moveOutDate: null,
         monthlyRentPaise: 1_500_000,
         depositPaise: 3_000_000,
+        deposit: { status: 'PENDING', balancePaise: 1_000_000 },
+        creditBalancePaise: 50_000,
         flat: { number: '101' },
         floor: { number: 1, label: null },
         building: {

@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { clientIp } from '../../lib/clientIp.js';
 import { parseIdParam } from '../../lib/validation.js';
+import { getTenantId } from '../../middleware/requireActiveTenant.js';
 import { getAuth } from '../../middleware/requireAuth.js';
 import { refundBodySchema, reverseRefundBodySchema } from '../refunds/refunds.schemas.js';
 import { deductFromDeposit } from './deposits.deduct.js';
@@ -8,6 +9,7 @@ import { refundFromDeposit, reverseDepositRefund } from './deposits.refund.js';
 import { deductBodySchema, listDepositsQuerySchema } from './deposits.schemas.js';
 import { getDeposit, listDeposits } from './deposits.service.js';
 import { settleDeposit } from './deposits.settle.js';
+import { getMyDeposit } from './myDeposits.service.js';
 
 // ZodErrors from .parse() become 400 "Validation failed" with details (errorHandler).
 
@@ -55,4 +57,12 @@ export async function reverseRefundHandler(req: Request, res: Response): Promise
   res
     .status(200)
     .json(await reverseDepositRefund(depositId, refundId, body, getAuth(req), clientIp(req)));
+}
+
+// ── Tenant portal (/me) ──
+
+// GET /me/leases/:id/deposit. 200 { deposit }, null when the lease has none.
+export async function getMyDepositHandler(req: Request, res: Response): Promise<void> {
+  const leaseId = parseIdParam(req.params, 'Lease');
+  res.status(200).json({ deposit: await getMyDeposit(getTenantId(req), leaseId) });
 }

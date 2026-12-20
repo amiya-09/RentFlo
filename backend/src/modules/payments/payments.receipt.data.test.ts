@@ -153,7 +153,9 @@ describe('tenantReference', () => {
     'pay_29QQoUBi66xm2f',
     'Razorpay pay_29QQoUBi66xm2f, recorded by hand',
     'Razorpay:pay_29QQoUBi66xm2f.',
-  ])('hides a Razorpay payment id: %s', (reference) => {
+    'order_DaZlswtdcn9UNV',
+    'Refunded in the dashboard, rfnd_FP8QHiV938haTz',
+  ])('hides one of Razorpay`s ids: %s', (reference) => {
     expect(tenantReference(reference)).toBeNull();
   });
 
@@ -165,6 +167,8 @@ describe('tenantReference', () => {
     'pay_29QQoUBi66xm2', // 13 characters
     'pay_29QQoUBi66xm2f7', // 15
     'repay_29QQoUBi66xm2f', // not a word of its own
+    'my order_book',
+    'rfnd_FP8QHiV938haT', // 13
     'UTR 4021 7788 1290',
   ])('keeps %s', (reference) => {
     expect(tenantReference(reference)).toBe(reference);

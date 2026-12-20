@@ -37,7 +37,9 @@ export async function transferCredit(
     leaseId: string;
     type: Extract<CreditTransactionType, 'TRANSFER_OUT' | 'TRANSFER_IN'>;
     amountPaise: number; // positive; the type decides the sign
-    reason: string; // shown on the credit statement
+    // Shown on the credit statement, and tenants read a TRANSFER_IN's (myCredit.service.ts). So
+    // it's always the app's own wording, never text the Owner typed.
+    reason: string;
     occurredOn: Date;
   },
 ): Promise<CreditTransfer> {

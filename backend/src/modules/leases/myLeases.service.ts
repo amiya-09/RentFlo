@@ -1,5 +1,9 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
-import type { LeaseStatus, LeaseTenantRole } from '../../../generated/prisma/enums.js';
+import type {
+  DepositStatus,
+  LeaseStatus,
+  LeaseTenantRole,
+} from '../../../generated/prisma/enums.js';
 import { notFound } from '../../lib/AppError.js';
 import { toDateOnly } from '../../lib/dates.js';
 import {
@@ -46,6 +50,7 @@ const myLeaseInclude = {
       },
     },
   },
+  deposit: { select: { status: true, balancePaise: true } },
   tenants: {
     select: {
       tenantId: true,
@@ -98,7 +103,11 @@ export interface MyLeaseView extends MyPlace {
   endDate: string;
   moveOutDate: string | null;
   monthlyRentPaise: number;
-  depositPaise: number;
+  depositPaise: number; // what the lease requires
+  // Whether there's anything to open, and the badge on it (piece 37): GET /me/leases/:id/deposit
+  // and /credit. Null: no deposit.
+  deposit: { status: DepositStatus; balancePaise: number } | null;
+  creditBalancePaise: number;
   roommates: MyRoommate[]; // primary first, then by name
 }
 
@@ -159,6 +168,11 @@ function toMyLeaseView(row: MyLeaseRow, tenantId: string): MyLeaseView {
     moveOutDate: row.moveOutDate === null ? null : toDateOnly(row.moveOutDate),
     monthlyRentPaise: row.monthlyRentPaise,
     depositPaise: row.depositPaise,
+    deposit:
+      row.deposit === null
+        ? null
+        : { status: row.deposit.status, balancePaise: row.deposit.balancePaise },
+    creditBalancePaise: row.creditBalancePaise,
     ...toMyPlace(row.flat),
     roommates,
   };

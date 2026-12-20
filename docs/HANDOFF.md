@@ -66,7 +66,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 ## 3. Status
 
-**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 1153 (103 files).**
+**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 1180 (105 files).**
 
 **Phase 1:**
 
@@ -178,11 +178,12 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 35a | Checkout: `POST /me/invoices/:id/pay`; the portal's amounts leave out my own order | `de08ffb` | 1086 |
 | 35b | `POST /me/payments/:id/verify`; the changed-amount and whole-story tests | `1f26d02` | 1105 |
 | 36 | Receipt PDFs: `GET /payments/:id/receipt`, `GET /me/payments/:id/receipt` (`pdfkit`, Noto Sans) | `5e5924c` | 1151 |
-| Security | `body-parser` 2.4.0 (one request could stop the API) and the other `npm audit` findings with a fix in range | the commit that added this row | 1153 |
+| Security | `body-parser` 2.4.0 (one request could stop the API) and the other `npm audit` findings with a fix in range | `a41e027` | 1153 |
+| 37 | Portal: `GET /me/leases/:id/deposit`, `GET /me/leases/:id/credit`; deposit and credit on `/me/leases` | the commit that added this row | 1180 |
 
 **Next:**
-- **My real test-mode run** (section 9, "The real run"), before or alongside 37.
-- **37–38:** 37 portal deposit and credit; 38 refunds. Every obligation in section 9 "Phase 5 obligations" belongs to one of them.
+- **My real test-mode run** (section 9, "The real run"), before or alongside 38.
+- **38: refunds through Razorpay.** Every obligation left in section 9 "Phase 5 obligations" belongs to it. Its plan must settle "Razorpay refuses after our books changed" first.
 - **Then the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
 - Tenant email change is a later piece.
 
@@ -393,6 +394,7 @@ Details and reasons are in ARCHITECTURE §1 (lock order, "today", warnings, erro
 - **Fields are copied by hand** (`toMyLeaseView`), so a new column can't leak.
   - Roommates are name, role and `isMe` only.
   - No ids, `allowedActions`, `endNote`, `cancelledAt` or renewal links.
+- **Deposit and credit (37):** `readMyLeases` is the 404 and decides every link to another lease. Tenants read a credit TRANSFER_IN's `reason`, so it must stay the app's own wording, never text the Owner typed (ARCHITECTURE §5 "Tenant portal deposit and credit").
 - **Invoices and payments (33)** go through the same `myLeaseWhere`. The shared test world and `countStatements` (no N+1) are in `src/test/portalHelpers.ts`.
 
 ### Testing
@@ -566,7 +568,22 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
   - show "Download receipt" when `receiptNumber` isn't null, for both roles. A plain link can't send the access token: fetch the PDF, then save it as `<receiptNumber>.pdf` (a script can't read `Content-Disposition` across origins). For REVERSED and REFUNDED say "Download (reversed)": the PDF is stamped;
   - for the Owner, drive "Check payment" from `allowedActions` and switch on `outcome`. On `IN_PROGRESS` show `releasableAt`; on `NOT_PAID` show `failureReason`. After a 409 `PAYMENT_IN_PROGRESS` on `end`, offer the check, then retry;
   - for the Owner, resolving a capture problem is final: ask to confirm, and remind them to record or refund the money first;
-  - in the portal, `canPay` false with a balance left means roommates are paying it: the invoice's `payments` say who. My own payment in progress never turns it off (35a), so roommates can see different amounts.
+  - in the portal, `canPay` false with a balance left means roommates are paying it: the invoice's `payments` say who. My own payment in progress never turns it off (35a), so roommates can see different amounts;
+  - in the portal, `deposit` null on a lease means no deposit page. Status: PENDING "₹20,000 still to pay" (`toCollectPaise`, with a Pay link per `unpaidInvoices` row), HELD "Held by the Owner", IN_SETTLEMENT "Being settled", SETTLED with its `outcome`;
+  - in the portal, **never sort a deposit or credit statement by date.** Rows are in the order they were recorded, and the running balance only adds up that way. A null `id` on an invoice, or a null `fromLease` / `toLease`, means plain text, not a link;
+  - in the portal, the words for each row type:
+
+    | Type | Deposit | Credit |
+    |---|---|---|
+    | `COLLECTION` / `OVERPAYMENT` | Paid by Priya (no payer: Paid from credit) | Paid more than the bill |
+    | `CREDIT_NOTE` / `APPLIED` | | Reduction on INV-…: its reason / Used on INV-… |
+    | `TRANSFER_IN` / `TRANSFER_OUT` | Carried over from the previous lease / Moved to the renewal | Its reason / Moved to the renewal |
+    | `CREDIT_TRANSFER` / `SETTLEMENT_TRANSFER` | Unused credit added | Moved to your deposit |
+    | `DEDUCTION` | Used for INV-…: Repainting the bedroom (no number: Used for rent on an earlier lease) | |
+    | `REFUND` | Paid back to Priya, RFD-… | The same |
+    | `RELEASE` / `DEPOSIT_RELEASE` | Deposit lowered, moved to credit | From your deposit |
+    | `REVERSAL`, `DEDUCTION_REVERSAL`, `APPLIED_REVERSAL`, `REFUND_REVERSAL` | … undone | … undone |
+    | `CREDIT_RETURN` / `SETTLEMENT_RETURN` | Credit moved back | Credit moved back |
 - **Smaller accepted risks:**
   - access tokens outlive logout or a ban by up to 15 minutes;
   - a lost refresh response forces a re-login;

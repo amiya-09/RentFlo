@@ -29,14 +29,16 @@ export const INTERNAL_METHODS = [
   'DEPOSIT_ADJUSTMENT',
 ] as const satisfies readonly PaymentMethod[];
 
-// Razorpay's id of a payment, as a whole word: "pay_" and 14 letters or digits.
-const RAZORPAY_PAYMENT_ID = /\bpay_[A-Za-z0-9]{14}\b/;
+// Razorpay's id of a payment, an order or a refund, as a whole word: "pay_", "order_" or "rfnd_"
+// and 14 letters or digits.
+const RAZORPAY_ID = /\b(pay|order|rfnd)_[A-Za-z0-9]{14}\b/;
 
 // The reference as a tenant may see it. The Owner records a capture that didn't match by hand,
-// with Razorpay's id as the reference (§3.3), and the portal never shows those ids. Left out
-// whole, because what's around the id explains it.
+// with Razorpay's id as the reference (§3.3), or a refund made in Razorpay's dashboard with that
+// one's, and the portal never shows those ids. Left out whole, because what's around the id
+// explains it.
 export function tenantReference(reference: string | null): string | null {
-  return reference !== null && RAZORPAY_PAYMENT_ID.test(reference) ? null : reference;
+  return reference !== null && RAZORPAY_ID.test(reference) ? null : reference;
 }
 
 // Razorpay took money that doesn't match this payment, and the Owner hasn't dealt with it yet.

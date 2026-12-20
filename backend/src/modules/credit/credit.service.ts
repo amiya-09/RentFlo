@@ -8,7 +8,7 @@ import { notFound } from '../../lib/AppError.js';
 import { toDateOnly } from '../../lib/dates.js';
 import { pageWhere, toPage, type Page, type PageQuery } from '../../lib/pagination.js';
 import { prisma } from '../../lib/prisma.js';
-import { readCreditBalance } from './credit.balance.js';
+import { readBalancesAfter, readCreditBalance } from './credit.balance.js';
 
 // GET /leases/:id/credit (piece 24): the lease's credit balance and its statement, newest
 // first. Owner-only (the leases router's guard).
@@ -98,36 +98,22 @@ export async function getLeaseCredit(leaseId: string, query: PageQuery): Promise
       });
       const page = toPage(rows, query.limit);
 
-      // The balance after the page's newest row = today's balance − every row newer than it
-      // (none on the first page). Then each older row is one subtraction further back.
-      const newest = page.items[0];
-      const newer =
-        newest === undefined
-          ? null
-          : await tx.creditTransaction.aggregate({
-              where: { leaseId, id: { gt: newest.id } },
-              _sum: { amountPaise: true },
-            });
-      let balanceAfter = balancePaise - (newer?._sum.amountPaise ?? 0);
-      const items = page.items.map((row): CreditEntry => {
-        const entry: CreditEntry = {
-          id: row.id,
-          type: row.type,
-          amountPaise: row.amountPaise,
-          balanceAfterPaise: balanceAfter,
-          reason: row.reason,
-          occurredOn: toDateOnly(row.occurredOn),
-          createdAt: row.createdAt,
-          creditNoteNumber: row.type === 'CREDIT_NOTE' ? row.number : null,
-          invoice: row.invoice ?? row.payment?.invoice ?? null,
-          payment: row.payment === null ? null : { id: row.payment.id, method: row.payment.method },
-          refund: row.reverses === null ? toRefundView(row) : toRefundView(row.reverses),
-          reversedById: row.reversedBy?.id ?? null,
-          allowedActions: row.type === 'REFUND' && row.reversedBy === null ? ['REVERSE'] : [],
-        };
-        balanceAfter -= row.amountPaise;
-        return entry;
-      });
+      const balances = await readBalancesAfter(tx, leaseId, balancePaise, page.items);
+      const items = page.items.map((row, i): CreditEntry => ({
+        id: row.id,
+        type: row.type,
+        amountPaise: row.amountPaise,
+        balanceAfterPaise: balances[i]!, // one per row, in the same order
+        reason: row.reason,
+        occurredOn: toDateOnly(row.occurredOn),
+        createdAt: row.createdAt,
+        creditNoteNumber: row.type === 'CREDIT_NOTE' ? row.number : null,
+        invoice: row.invoice ?? row.payment?.invoice ?? null,
+        payment: row.payment === null ? null : { id: row.payment.id, method: row.payment.method },
+        refund: row.reverses === null ? toRefundView(row) : toRefundView(row.reverses),
+        reversedById: row.reversedBy?.id ?? null,
+        allowedActions: row.type === 'REFUND' && row.reversedBy === null ? ['REVERSE'] : [],
+      }));
       return { balancePaise, items, nextCursor: page.nextCursor };
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },

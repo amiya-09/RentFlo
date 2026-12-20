@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { requireActiveTenant } from '../../middleware/requireActiveTenant.js';
 import { requireAuth, requireRole } from '../../middleware/requireAuth.js';
+import { getMyCreditHandler } from '../credit/credit.controller.js';
+import { getMyDepositHandler } from '../deposits/deposits.controller.js';
 import { getMyInvoiceHandler, listMyInvoicesHandler } from '../invoices/invoices.controller.js';
 import { getMyLeaseHandler, listMyLeasesHandler } from '../leases/leases.controller.js';
 import {
@@ -22,6 +24,8 @@ meRouter.use(requireAuth, requireRole('TENANT'), requireActiveTenant);
 
 meRouter.get('/leases', listMyLeasesHandler);
 meRouter.get('/leases/:id', getMyLeaseHandler);
+meRouter.get('/leases/:id/deposit', getMyDepositHandler);
+meRouter.get('/leases/:id/credit', getMyCreditHandler);
 meRouter.get('/invoices', listMyInvoicesHandler);
 meRouter.get('/invoices/:id', getMyInvoiceHandler);
 meRouter.post('/invoices/:id/pay', startCheckoutHandler);

@@ -2,10 +2,12 @@ import type { Request, Response } from 'express';
 import { clientIp } from '../../lib/clientIp.js';
 import { pageQuerySchema } from '../../lib/pagination.js';
 import { parseIdParam } from '../../lib/validation.js';
+import { getTenantId } from '../../middleware/requireActiveTenant.js';
 import { getAuth } from '../../middleware/requireAuth.js';
 import { refundBodySchema, reverseRefundBodySchema } from '../refunds/refunds.schemas.js';
 import { refundCredit, reverseCreditRefund } from './credit.refund.js';
 import { getLeaseCredit } from './credit.service.js';
+import { getMyCredit } from './myCredit.service.js';
 
 // 200 { balancePaise, items, nextCursor }, newest first.
 export async function getLeaseCreditHandler(req: Request, res: Response): Promise<void> {
@@ -31,4 +33,13 @@ export async function reverseCreditRefundHandler(req: Request, res: Response): P
   res
     .status(200)
     .json(await reverseCreditRefund(leaseId, refundId, body, getAuth(req), clientIp(req)));
+}
+
+// ── Tenant portal (/me) ──
+
+// GET /me/leases/:id/credit. 200 { balancePaise, items, nextCursor }, newest first.
+export async function getMyCreditHandler(req: Request, res: Response): Promise<void> {
+  const leaseId = parseIdParam(req.params, 'Lease');
+  const query = pageQuerySchema.parse(req.query);
+  res.status(200).json(await getMyCredit(getTenantId(req), leaseId, query));
 }
