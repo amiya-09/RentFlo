@@ -66,7 +66,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 ## 3. Status
 
-**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 1151 (102 files).**
+**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 1153 (103 files).**
 
 **Phase 1:**
 
@@ -177,7 +177,8 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 34b | `syncOrder`, the poll, the daily re-check, the Owner's `POST /payments/:id/check`, the worker's second queue | `464e956` | 1009 |
 | 35a | Checkout: `POST /me/invoices/:id/pay`; the portal's amounts leave out my own order | `de08ffb` | 1086 |
 | 35b | `POST /me/payments/:id/verify`; the changed-amount and whole-story tests | `1f26d02` | 1105 |
-| 36 | Receipt PDFs: `GET /payments/:id/receipt`, `GET /me/payments/:id/receipt` (`pdfkit`, Noto Sans) | the commit that added this row | 1151 |
+| 36 | Receipt PDFs: `GET /payments/:id/receipt`, `GET /me/payments/:id/receipt` (`pdfkit`, Noto Sans) | `5e5924c` | 1151 |
+| Security | `body-parser` 2.4.0 (one request could stop the API) and the other `npm audit` findings with a fix in range | the commit that added this row | 1153 |
 
 **Next:**
 - **My real test-mode run** (section 9, "The real run"), before or alongside 37.
@@ -539,6 +540,8 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
 ### Other open items
 - **Owner UI track (decided 2026-12-09): the backend goes through Phase 5 (leases, billing, payments) first, then the Owner UI for the MVP demo in one pass.**
 - **The deployment must ship `backend/assets/` (piece 36).** The receipt fonts are there, and `tsc` copies no assets. `lib/pdf.ts` finds the nearest `assets/fonts` at or above its own folder, so either keep `assets/` beside `dist/` or copy it into `dist/`. Both were tried with a real build (`tsc --noEmit false --outDir dist`). Without it the API stops at startup with "No assets/fonts folder above …". Keep `OFL.txt` with the fonts: the licence asks for it. There's no build script yet; `npm start` runs `tsx`. A bundler would put everything in one file: the fonts still have to be shipped.
+- **Production must restart the API and the worker automatically (decided 2026-12-20).** An uncaught error stops a Node process, and it stays down until something starts it again. Use whatever the host offers (a restart policy in Docker, systemd or the platform), for both processes, with an alert on repeated restarts. **Don't add an `uncaughtException` handler that keeps running:** after an unknown error the state can't be trusted (open transactions, held locks, half-sent answers), so stopping and starting clean is the safe answer. Little is lost: open transactions roll back, the caller can send the request again, and the next scheduled job catches up. This is what limits the next bug like the `body-parser` one: one gzip request, without a login, stopped the API (GHSA-27r3-jxmh-p828, fixed; test in `src/app.test.ts`).
+- **`npm audit` shows 3 high findings, and that's expected (2026-12-20):** `effect`, and `@prisma/config` and `prisma` because of it. Only the Prisma CLI uses them, never the API or the worker, and not in the way the bug needs. Prisma 7.10.1 pins the old version; 7.11's development builds have the fixed one. Update when 7.11 is released, then run the audit again. Not `npm audit fix --force`: it goes back to Prisma 6. For updates, skip versions under 7 days old (`npm update <packages> --before=<date>`), because hijacked releases are usually found within days.
 - **Resend must exist before the first deploy.** In production `createMailer` throws at startup, on purpose.
 - **Login lockout:** anyone who knows an email can lock that login for 15 minutes. Planned fix: a stricter per-(email+IP) limit plus a higher per-email limit as the botnet cap.
 - **IPv6 gap:** limits count per address, not per /64, so an IPv6 attacker can rotate addresses. Fix if needed: bucket by /64.
