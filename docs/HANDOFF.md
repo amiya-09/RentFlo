@@ -66,7 +66,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 ## 3. Status
 
-**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 1105 (99 files).**
+**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 1151 (102 files).**
 
 **Phase 1:**
 
@@ -176,11 +176,12 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 34a (db) | The Owner resolves a capture problem; `lateCapture`; `GET /leases?creditToRefund` | `7783ade` | 966 |
 | 34b | `syncOrder`, the poll, the daily re-check, the Owner's `POST /payments/:id/check`, the worker's second queue | `464e956` | 1009 |
 | 35a | Checkout: `POST /me/invoices/:id/pay`; the portal's amounts leave out my own order | `de08ffb` | 1086 |
-| 35b | `POST /me/payments/:id/verify`; the changed-amount and whole-story tests | the commit that added this row | 1105 |
+| 35b | `POST /me/payments/:id/verify`; the changed-amount and whole-story tests | `1f26d02` | 1105 |
+| 36 | Receipt PDFs: `GET /payments/:id/receipt`, `GET /me/payments/:id/receipt` (`pdfkit`, Noto Sans) | the commit that added this row | 1151 |
 
 **Next:**
-- **My real test-mode run** (section 9, "The real run"), before or alongside 36.
-- **36–38:** 36 receipts; 37 portal deposit and credit; 38 refunds. Every obligation in section 9 "Phase 5 obligations" belongs to one of them.
+- **My real test-mode run** (section 9, "The real run"), before or alongside 37.
+- **37–38:** 37 portal deposit and credit; 38 refunds. Every obligation in section 9 "Phase 5 obligations" belongs to one of them.
 - **Then the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
 - Tenant email change is a later piece.
 
@@ -508,6 +509,7 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
     - Roommates are asked too, because it's the same bill. Only this invoice counts, not the whole lease.
     - Checked before the Razorpay order is created, so a refusal leaves nothing behind. `canPay` stays true.
     - *Why not refuse:* the rest of the bill couldn't be paid online until the Owner acts, and the tenant would be overdue for something they didn't cause.
+  - **38 also completes the REFUNDED receipt:** `stampOf` (`payments.receipt.data.ts`) says only "This money was paid back." until there's a refund date to print.
   - **38 adds refunding it.** Only an *unresolved* one: a resolved one has been dealt with, perhaps by recording it by hand. One recorded by hand but not resolved yet is still a trap: nothing links the two rows except that reference.
 
 - **A webhook payment that fails our schema (32b, decided 2026-12-19)** is stored on its `WebhookEvent` (with `error`) and logged, then answered 200, like an unknown event type. Never 500: repeated failures make Razorpay disable the webhook. **Done in piece 32b** (ARCHITECTURE §4.4). The poll (34b) may stay loud, and does: the client throws a plain `Error`.
@@ -536,6 +538,7 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
 
 ### Other open items
 - **Owner UI track (decided 2026-12-09): the backend goes through Phase 5 (leases, billing, payments) first, then the Owner UI for the MVP demo in one pass.**
+- **The deployment must ship `backend/assets/` (piece 36).** The receipt fonts are there, and `tsc` copies no assets. `lib/pdf.ts` finds the nearest `assets/fonts` at or above its own folder, so either keep `assets/` beside `dist/` or copy it into `dist/`. Both were tried with a real build (`tsc --noEmit false --outDir dist`). Without it the API stops at startup with "No assets/fonts folder above …". Keep `OFL.txt` with the fonts: the licence asks for it. There's no build script yet; `npm start` runs `tsx`. A bundler would put everything in one file: the fonts still have to be shipped.
 - **Resend must exist before the first deploy.** In production `createMailer` throws at startup, on purpose.
 - **Login lockout:** anyone who knows an email can lock that login for 15 minutes. Planned fix: a stricter per-(email+IP) limit plus a higher per-email limit as the botnet cap.
 - **IPv6 gap:** limits count per address, not per /64, so an IPv6 attacker can rotate addresses. Fix if needed: bucket by /64.
@@ -557,6 +560,7 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
   - in the portal, on 409 `PAYMENT_NEEDS_CHECK` show its message with a "Pay anyway" button that sends the same request with `confirmNeedsCheck: true`. Never send it the first time;
   - in the portal, "Pay" may take up to 20 seconds (two calls to Razorpay), so show a busy state. Give `timeoutSeconds` to Checkout's `timeout`. "Continue paying" is the same request with my PENDING payment's amount. Close an open window before starting another amount. On 409 `PAYMENT_ARRIVED` reload the invoice;
   - in the portal, after Checkout calls its handler, send `verify` and switch on `outcome`: `PAID` shows the amount and receipt number; `CONFIRMING` shows "We're confirming your payment. Don't pay again." and polls `GET /me/payments/:id`; `NEEDS_CHECK` as above. On a 400 show its message, not "payment failed". If `verify` itself gets no response, send it again;
+  - show "Download receipt" when `receiptNumber` isn't null, for both roles. A plain link can't send the access token: fetch the PDF, then save it as `<receiptNumber>.pdf` (a script can't read `Content-Disposition` across origins). For REVERSED and REFUNDED say "Download (reversed)": the PDF is stamped;
   - for the Owner, drive "Check payment" from `allowedActions` and switch on `outcome`. On `IN_PROGRESS` show `releasableAt`; on `NOT_PAID` show `failureReason`. After a 409 `PAYMENT_IN_PROGRESS` on `end`, offer the check, then retry;
   - for the Owner, resolving a capture problem is final: ask to confirm, and remind them to record or refund the money first;
   - in the portal, `canPay` false with a balance left means roommates are paying it: the invoice's `payments` say who. My own payment in progress never turns it off (35a), so roommates can see different amounts.

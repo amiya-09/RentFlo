@@ -5,6 +5,7 @@ import { getMyInvoiceHandler, listMyInvoicesHandler } from '../invoices/invoices
 import { getMyLeaseHandler, listMyLeasesHandler } from '../leases/leases.controller.js';
 import {
   getMyPaymentHandler,
+  getMyReceiptHandler,
   listMyPaymentsHandler,
   startCheckoutHandler,
   verifyCheckoutHandler,
@@ -26,4 +27,5 @@ meRouter.get('/invoices/:id', getMyInvoiceHandler);
 meRouter.post('/invoices/:id/pay', startCheckoutHandler);
 meRouter.get('/payments', listMyPaymentsHandler);
 meRouter.get('/payments/:id', getMyPaymentHandler);
+meRouter.get('/payments/:id/receipt', getMyReceiptHandler);
 meRouter.post('/payments/:id/verify', verifyCheckoutHandler);

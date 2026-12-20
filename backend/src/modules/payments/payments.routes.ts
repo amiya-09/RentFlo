@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { requireAuth, requireRole } from '../../middleware/requireAuth.js';
 import {
   checkPaymentHandler,
+  getReceiptHandler,
   listPaymentsHandler,
   resolveCaptureProblemHandler,
   reversePaymentHandler,
@@ -15,6 +16,7 @@ export const paymentsRouter = Router();
 paymentsRouter.use(requireAuth, requireRole('OWNER'));
 
 paymentsRouter.get('/', listPaymentsHandler);
+paymentsRouter.get('/:id/receipt', getReceiptHandler);
 paymentsRouter.post('/:id/check', checkPaymentHandler);
 paymentsRouter.post('/:id/reverse', reversePaymentHandler);
 paymentsRouter.post('/:id/resolve-capture-problem', resolveCaptureProblemHandler);

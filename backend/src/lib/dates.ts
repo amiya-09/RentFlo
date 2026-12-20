@@ -180,6 +180,11 @@ export function shortDayLabel(day: Date): string {
   return `${day.getUTCDate()} ${monthName(day).slice(0, 3)}`;
 }
 
+// "12 December 2026": a day on its own, for a document (a receipt).
+export function dayLabel(day: Date): string {
+  return `${day.getUTCDate()} ${monthLabel(day)}`;
+}
+
 // "2026-12": back to the API's month format.
 export function toMonthString(day: Date): string {
   return toDateOnly(day).slice(0, 7);

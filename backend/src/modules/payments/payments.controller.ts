@@ -6,6 +6,7 @@ import { getAuth } from '../../middleware/requireAuth.js';
 import { getMyPayment, listMyPayments } from './myPayments.service.js';
 import { checkPayment } from './payments.check.js';
 import { startCheckout } from './payments.checkout.js';
+import { getMyReceipt, getReceipt, type Receipt } from './payments.receipt.js';
 import { recordPayment } from './payments.record.js';
 import { resolveCaptureProblem } from './payments.resolve.js';
 import { reversePayment } from './payments.reverse.js';
@@ -58,6 +59,25 @@ export async function listPaymentsHandler(req: Request, res: Response): Promise<
   res.status(200).json(await listPayments(query));
 }
 
+// A download, not JSON. `number` is ours (RCPT-2026-000045), so it's safe in a header as it is.
+// no-store: it's personal, and the payment may be reversed before the next download.
+function sendReceipt(res: Response, { number, pdf }: Receipt): void {
+  res
+    .status(200)
+    .set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="${number}.pdf"`,
+      'Cache-Control': 'no-store',
+    })
+    .send(pdf);
+}
+
+// GET /payments/:id/receipt. 200 with the PDF; 404 when this payment has no receipt.
+export async function getReceiptHandler(req: Request, res: Response): Promise<void> {
+  const paymentId = parseIdParam(req.params, 'Payment');
+  sendReceipt(res, await getReceipt(paymentId));
+}
+
 // ── The tenant portal (/me/payments, /me/invoices/:id/pay) ──
 
 // POST /me/invoices/:id/pay. 201 with what Razorpay's window needs; 200 and created: false when
@@ -94,4 +114,10 @@ export async function listMyPaymentsHandler(req: Request, res: Response): Promis
 export async function getMyPaymentHandler(req: Request, res: Response): Promise<void> {
   const paymentId = parseIdParam(req.params, 'Payment');
   res.status(200).json({ payment: await getMyPayment(getTenantId(req), paymentId) });
+}
+
+// GET /me/payments/:id/receipt. The same PDF as the Owner's, for any member of the lease.
+export async function getMyReceiptHandler(req: Request, res: Response): Promise<void> {
+  const paymentId = parseIdParam(req.params, 'Payment');
+  sendReceipt(res, await getMyReceipt(getTenantId(req), paymentId));
 }

@@ -15,7 +15,7 @@ import {
   toMyLeaseRef,
   type MyLeaseRef,
 } from '../leases/myLeases.service.js';
-import { hasOpenCaptureProblem } from './payments.rules.js';
+import { hasOpenCaptureProblem, tenantReference } from './payments.rules.js';
 import type { ListMyPaymentsQuery } from './payments.schemas.js';
 
 // The tenant portal's payments (GET /me/payments, /me/payments/:id; piece 33). Access follows
@@ -69,7 +69,7 @@ export interface MyPaymentView {
   creditedPaise: number; // the rest, which became lease credit
   paidOn: string | null; // YYYY-MM-DD, the day it arrived; null until it has
   receiptNumber: string | null; // null on internal and unfinished payments: no receipt
-  reference: string | null;
+  reference: string | null; // null too when it holds a Razorpay payment id
   payer: { name: string; isMe: boolean } | null; // null when credit or the deposit paid
   failureReason: string | null; // only for the person who paid
   reversedAt: Date | null;
@@ -93,7 +93,7 @@ export function toMyPaymentView(row: MyPaymentRow, tenantId: string): MyPaymentV
     creditedPaise: arrived ? row.amountPaise - row.appliedPaise : 0,
     paidOn: row.paidOn === null ? null : toDateOnly(row.paidOn),
     receiptNumber: row.receiptNumber,
-    reference: row.reference,
+    reference: tenantReference(row.reference),
     payer: row.paidBy === null ? null : { name: row.paidBy.user.name, isMe },
     // "Insufficient funds" is nobody else's business. And where Razorpay did take money, an
     // older "card declined" would be wrong, also after the Owner has resolved it.
@@ -112,8 +112,9 @@ function toMyPaymentListItem(row: MyPaymentListRow, tenantId: string): MyPayment
   };
 }
 
-// The one filter both reads go through: payments on an invoice of a lease I'm on and may see.
-function myPaymentWhere(tenantId: string): Prisma.PaymentWhereInput {
+// The one filter every read goes through, receipts included: payments on an invoice of a lease
+// I'm on and may see.
+export function myPaymentWhere(tenantId: string): Prisma.PaymentWhereInput {
   return { invoice: { lease: myLeaseWhere(tenantId) } };
 }
 
