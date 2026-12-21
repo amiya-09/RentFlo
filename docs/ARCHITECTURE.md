@@ -777,6 +777,8 @@ The analytics cache uses cache-aside keys like `analytics:summary:2026-10`, dele
 | `payment.failed` | `failureReason`, only while the payment is PENDING. It stays PENDING: the tenant can try again on the same order. One conditional update, no Lease lock (no money moves) and no audit row |
 | Anything else | Stored and ignored |
 
+**`payment.failed` is a hint, not a count.** Razorpay's [webhook page](https://razorpay.com/docs/webhooks/payments/) says it isn't sent when a payment "fails during authorisation (while making the first payment)", and doesn't promise one per failed try. The real run (2026-12-21) had two failed tries and one event. Nothing depends on it: the event only fills in `failureReason`, a capture clears that (the `PAYMENT_SUCCEEDED` audit row keeps the last one in `before`), and `syncOrder` gets a decline's reason from the order's own payments (§4.2).
+
 **What the row says.** `processedAt`: we acted on it. `error`: somebody should look; it's logged too. **All of these are 200,** because Razorpay switches a webhook off after 24 hours of failures, and one odd message must not stop every later payment.
 
 | What arrived | `processedAt` | `error` |

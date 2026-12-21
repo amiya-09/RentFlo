@@ -44,7 +44,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 - **I** apply migrations to the dev database (`npx --no-install prisma migrate dev`, then `migrate diff` for drift), run the full `npm test` from my own terminal, and do **every commit and push** myself. Claude Code stops each piece with the git commands; commit messages have **no trailer**.
 - **claude.ai** reviews the plans and reports, explains them with the hotel analogy (below), and updates Notion. **Claude Code doesn't write to Notion**; it lists what to log.
 - **Refactors go in their own commit before the feature** that needs them. Claude Code stops after the refactor with the git commands, and builds the feature after I commit.
-- Each report covers: what was built, differences from the plan, mutation results (with control runs), the expected test total, the files to commit and the commit message.
+- Each report covers: what was built, differences from the plan, mutation results (with control runs), the expected test total, the files to commit and the commit message. **If the piece adds a migration, its steps also include "apply the migration to the dev database"**, with the command, before I start the app again. (34a's was missed: the first lease of the real run failed on a missing column.)
 
 **Hotel analogy:**
 - The access token is the **room key card** (short-lived). The refresh token is a **voucher** exchanged at the front desk for a new key; a **family** is one stay on one device. Reusing a used voucher means someone copied it, so the desk cancels the whole stay.
@@ -179,10 +179,9 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 35b | `POST /me/payments/:id/verify`; the changed-amount and whole-story tests | `1f26d02` | 1105 |
 | 36 | Receipt PDFs: `GET /payments/:id/receipt`, `GET /me/payments/:id/receipt` (`pdfkit`, Noto Sans) | `5e5924c` | 1151 |
 | Security | `body-parser` 2.4.0 (one request could stop the API) and the other `npm audit` findings with a fix in range | `a41e027` | 1153 |
-| 37 | Portal: `GET /me/leases/:id/deposit`, `GET /me/leases/:id/credit`; deposit and credit on `/me/leases` | the commit that added this row | 1180 |
+| 37 | Portal: `GET /me/leases/:id/deposit`, `GET /me/leases/:id/credit`; deposit and credit on `/me/leases` | `1a9e643` | 1180 |
 
 **Next:**
-- **My real test-mode run** (section 9, "The real run"), before or alongside 38.
 - **38: refunds through Razorpay.** Every obligation left in section 9 "Phase 5 obligations" belongs to it. Its plan must settle "Razorpay refuses after our books changed" first.
 - **Then the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
 - Tenant email change is a later piece.
@@ -516,7 +515,12 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
   - **38 adds refunding it.** Only an *unresolved* one: a resolved one has been dealt with, perhaps by recording it by hand. One recorded by hand but not resolved yet is still a trap: nothing links the two rows except that reference.
 
 - **A webhook payment that fails our schema (32b, decided 2026-12-19)** is stored on its `WebhookEvent` (with `error`) and logged, then answered 200, like an unknown event type. Never 500: repeated failures make Razorpay disable the webhook. **Done in piece 32b** (ARCHITECTURE §4.4). The poll (34b) may stay loud, and does: the client throws a plain `Error`.
-- **The real run (piece 35 is done; mine to do, on my dev database, with Razorpay in test mode):**
+- **The real run: done 2026-12-21, all six scenarios passed** (on my dev database, with Razorpay in test mode).
+  - **Seen working:** the webhook alone, the poll alone (both ways: `released: 1` and `applied: 1`), a retry on the same order, the same order handed back, and two amounts in two tabs, both applied. No `WebhookEvent` has an `error`, and nothing became `NEEDS_CHECK`, so our account does pay Razorpay's fee.
+  - **By accident:** the access token had expired, so `verify` got a 401, and the webhook still finished the payment.
+  - **The dev database was missing migration `20261219190000_capture_resolution`.** Creating a lease answered 500 but saved the draft: `createLease` commits, then reads the lease back for the answer, and the read failed. So after a 500 on a create, look before trying again.
+  - **Two failed tries on one order, one `payment.failed` row. Not explained yet, and no money depends on it** (ARCHITECTURE §4.4). To find out: compare the order's failed payments in Razorpay's dashboard with the stored rows.
+- **How the real run is set up:**
   - **Data:** a test tenant with a password on an active lease made for this, with a few unpaid invoices. The payments stay in the database.
   - **Running:** `docker compose up -d`, then `npm run dev` and `npm run worker` in `backend/`.
   - **The page** is one `index.html` outside the repo (`~/Developer/rentflo-checkout-page/`), never committed. It's served at `http://localhost:5173`, the only address CORS allows. It holds no secret.
@@ -564,7 +568,7 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
   - in the portal, a payment with status `NEEDS_CHECK` shows "Your payment reached the gateway but needs a manual check. Please don't pay again; the Owner will contact you." Only there: an ordinary `FAILED` payment gets no such warning. For a roommate (`payer.isMe` false), name the payer instead of "your";
   - in the portal, on 409 `PAYMENT_NEEDS_CHECK` show its message with a "Pay anyway" button that sends the same request with `confirmNeedsCheck: true`. Never send it the first time;
   - in the portal, "Pay" may take up to 20 seconds (two calls to Razorpay), so show a busy state. Give `timeoutSeconds` to Checkout's `timeout`. "Continue paying" is the same request with my PENDING payment's amount. Close an open window before starting another amount. On 409 `PAYMENT_ARRIVED` reload the invoice;
-  - in the portal, after Checkout calls its handler, send `verify` and switch on `outcome`: `PAID` shows the amount and receipt number; `CONFIRMING` shows "We're confirming your payment. Don't pay again." and polls `GET /me/payments/:id`; `NEEDS_CHECK` as above. On a 400 show its message, not "payment failed". If `verify` itself gets no response, send it again;
+  - in the portal, after Checkout calls its handler, send `verify` and switch on `outcome`: `PAID` shows the amount and receipt number; `CONFIRMING` shows "We're confirming your payment. Don't pay again." and polls `GET /me/payments/:id`; `NEEDS_CHECK` as above. On a 400 show its message, not "payment failed". If `verify` itself gets no response, send it again; on a 401, refresh the token first, then send it again (seen in the real run). Never show either as a failed payment;
   - show "Download receipt" when `receiptNumber` isn't null, for both roles. A plain link can't send the access token: fetch the PDF, then save it as `<receiptNumber>.pdf` (a script can't read `Content-Disposition` across origins). For REVERSED and REFUNDED say "Download (reversed)": the PDF is stamped;
   - for the Owner, drive "Check payment" from `allowedActions` and switch on `outcome`. On `IN_PROGRESS` show `releasableAt`; on `NOT_PAID` show `failureReason`. After a 409 `PAYMENT_IN_PROGRESS` on `end`, offer the check, then retry;
   - for the Owner, resolving a capture problem is final: ask to confirm, and remind them to record or refund the money first;
