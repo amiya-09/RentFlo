@@ -95,7 +95,7 @@ describe('the receipt', () => {
     );
   });
 
-  it('online, then refunded: stamped, and no id of Razorpay`s or way to reach anybody', async () => {
+  it('online: no id of Razorpay`s or way to reach anybody, and no stamp', async () => {
     const id = await addPendingPayment(invoiceId, 400_000, world.arjun);
     await capture(id);
     const stored = await prisma.payment.findUniqueOrThrow({ where: { id } });
@@ -104,16 +104,11 @@ describe('the receipt', () => {
       stored.razorpayPaymentId!,
       ...(await privateValues([world.priya, world.arjun])),
     ];
-    const before = (await receiptOf(id)).join('\n');
-    expect(before).toContain('Online payment');
-    expect(before).not.toContain('REFUNDED');
-
-    await prisma.payment.update({ where: { id }, data: { status: 'REFUNDED' } });
-    const after = await receiptOf(id);
-    expect(after).toContain('REFUNDED. This money was paid back.');
-    expect(after.at(-1)).toBe('REFUNDED');
+    const texts = (await receiptOf(id)).join('\n');
+    expect(texts).toContain('Online payment');
+    expect(texts).not.toMatch(/REVERSED|REFUNDED|paid back/);
     for (const value of hidden) {
-      expect(before + after.join('\n')).not.toContain(value);
+      expect(texts).not.toContain(value);
     }
   });
 

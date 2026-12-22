@@ -17,6 +17,7 @@ export const CREDIT_SIGN = {
   REFUND_REVERSAL: 1,
   SETTLEMENT_RETURN: 1,
   DEPOSIT_RELEASE: 1,
+  REFUND_RETURN: 1, // a Razorpay refund of a settled deposit that failed (piece 38)
 } as const satisfies Record<CreditTransactionType, 1 | -1>;
 
 // Credit moving between the leases of a renewal (piece 28b): TRANSFER_OUT on the lease being

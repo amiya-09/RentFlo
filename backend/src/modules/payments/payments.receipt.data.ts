@@ -65,9 +65,10 @@ export interface ReceiptSettings {
 export interface ReceiptData {
   number: string;
   business: { name: string; address: string };
-  // What happened to the payment afterwards: a word across the page and a sentence under the
-  // header. null while it stands.
-  stamp: { word: 'REVERSED' | 'REFUNDED'; sentence: string } | null;
+  // A reversal: a word across the page and a sentence under the header. null while it stands.
+  // A payment is never REFUNDED (Payment_not_refunded, 38a): a refund through Razorpay pays out
+  // lease money, and the receipt stays valid.
+  stamp: { word: 'REVERSED'; sentence: string } | null;
   rows: { label: string; value: string }[];
   amount: string;
   split: { label: string; amount: string }[]; // where the amount went; adds up to it
@@ -109,10 +110,6 @@ function stampOf(
     const day = reversedAt === null ? '' : ` on ${dayLabel(todayIn(timezone, reversedAt))}`;
     // Not why: that's the Owner's own note, and it may name another tenant.
     return { word: 'REVERSED', sentence: `REVERSED${day}. This receipt is no longer valid.` };
-  }
-  if (status === 'REFUNDED') {
-    // Piece 38 stores when, and adds the day here.
-    return { word: 'REFUNDED', sentence: 'REFUNDED. This money was paid back.' };
   }
   return null;
 }

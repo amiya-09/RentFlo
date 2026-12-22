@@ -105,6 +105,7 @@ enum OutgoingPaymentMethod {
   BANK_TRANSFER
   CHEQUE
   CARD
+  RAZORPAY // a refund sent back through one of the payee's online payments (piece 38); never an expense
 }
 
 enum DepositStatus {
@@ -142,6 +143,17 @@ enum CreditTransactionType {
   REFUND_REVERSAL // + a REFUND entered wrongly, or that never arrived
   SETTLEMENT_RETURN // + swept credit back from the deposit, because the payment it came from is being reversed
   DEPOSIT_RELEASE // + the other half of a deposit RELEASE
+  REFUND_RETURN // + a Razorpay refund of the deposit that failed after the deposit was SETTLED: the money is the lease's credit again (piece 38)
+}
+
+// Where a refund sent through Razorpay stands (piece 38). REQUESTED: in our books, and Razorpay
+// hasn't confirmed it yet (or never got it). PENDING: Razorpay has it. PROCESSED: sent. FAILED:
+// refused or failed, and undone in our books.
+enum RazorpayRefundState {
+  REQUESTED
+  PENDING
+  PROCESSED
+  FAILED
 }
 
 enum MaintenanceStatus {
@@ -249,6 +261,9 @@ enum AuditAction {
   PAYMENT_REVERSED
   PAYMENT_REFUNDED
   CAPTURE_PROBLEM_RESOLVED
+  RAZORPAY_REFUND_REQUESTED
+  RAZORPAY_REFUND_PROCESSED
+  RAZORPAY_REFUND_FAILED
   DEPOSIT_TRANSACTION_CREATED
   DEPOSIT_SETTLED
   CREDIT_TRANSACTION_CREATED
@@ -546,6 +561,7 @@ model Payment {
   paidBy              Tenant?              @relation(fields: [paidByTenantId], references: [id], onDelete: Restrict) // N:1 optional — payer
   depositTransactions DepositTransaction[] // 1:N — COLLECTION/REVERSAL/DEDUCTION/DEDUCTION_REVERSAL/CREDIT_RETURN rows this payment caused
   creditTransactions  CreditTransaction[] // 1:N — OVERPAYMENT/APPLIED/REVERSAL/APPLIED_REVERSAL/SETTLEMENT_RETURN rows this payment caused
+  razorpayRefunds     RazorpayRefund[] // 1:N — refunds Razorpay sent back through this payment (piece 38)
 
   @@index([invoiceId, status]) // invoice detail; recomputing paidPaise; summing PENDING reservations
   @@index([paidByTenantId]) // "payments made by this tenant"
@@ -590,11 +606,12 @@ model DepositTransaction {
   occurredOn    DateTime               @db.Date
   createdAt     DateTime               @default(now())
 
-  deposit    Deposit             @relation(fields: [depositId], references: [id], onDelete: Restrict) // N:1 — belongs to one deposit
-  payment    Payment?            @relation(fields: [paymentId], references: [id], onDelete: Restrict) // N:1 optional — the payment behind it (see paymentId)
-  payee      Tenant?             @relation(fields: [payeeTenantId], references: [id], onDelete: Restrict) // N:1 optional — refund recipient
-  reverses   DepositTransaction? @relation("DepositRefundReversal", fields: [reversesId], references: [id], onDelete: Restrict) // 1:1 optional — the refund this row undoes
-  reversedBy DepositTransaction? @relation("DepositRefundReversal") // 1:1 optional — the row that undid this refund
+  deposit        Deposit             @relation(fields: [depositId], references: [id], onDelete: Restrict) // N:1 — belongs to one deposit
+  payment        Payment?            @relation(fields: [paymentId], references: [id], onDelete: Restrict) // N:1 optional — the payment behind it (see paymentId)
+  payee          Tenant?             @relation(fields: [payeeTenantId], references: [id], onDelete: Restrict) // N:1 optional — refund recipient
+  reverses       DepositTransaction? @relation("DepositRefundReversal", fields: [reversesId], references: [id], onDelete: Restrict) // 1:1 optional — the refund this row undoes
+  reversedBy     DepositTransaction? @relation("DepositRefundReversal") // 1:1 optional — the row that undid this refund
+  razorpayRefund RazorpayRefund? // 1:1 optional — a REFUND with refundMethod RAZORPAY: where Razorpay stands with it
 
   @@unique([paymentId, type]) // idempotency: a payment makes at most one row of each type (collected once, reversed once)
   @@index([depositId, createdAt]) // ledger statement in chronological order
@@ -621,16 +638,49 @@ model CreditTransaction {
   occurredOn    DateTime               @db.Date
   createdAt     DateTime               @default(now())
 
-  lease      Lease              @relation(fields: [leaseId], references: [id], onDelete: Restrict) // N:1 — credit belongs to a lease, not a person
-  payment    Payment?           @relation(fields: [paymentId], references: [id], onDelete: Restrict) // N:1 optional
-  invoice    Invoice?           @relation(fields: [invoiceId], references: [id], onDelete: Restrict) // N:1 optional — credit note target
-  payee      Tenant?            @relation(fields: [payeeTenantId], references: [id], onDelete: Restrict) // N:1 optional — refund recipient
-  reverses   CreditTransaction? @relation("CreditRefundReversal", fields: [reversesId], references: [id], onDelete: Restrict) // 1:1 optional — the refund this row undoes
-  reversedBy CreditTransaction? @relation("CreditRefundReversal") // 1:1 optional — the row that undid this refund
+  lease          Lease              @relation(fields: [leaseId], references: [id], onDelete: Restrict) // N:1 — credit belongs to a lease, not a person
+  payment        Payment?           @relation(fields: [paymentId], references: [id], onDelete: Restrict) // N:1 optional
+  invoice        Invoice?           @relation(fields: [invoiceId], references: [id], onDelete: Restrict) // N:1 optional — credit note target
+  payee          Tenant?            @relation(fields: [payeeTenantId], references: [id], onDelete: Restrict) // N:1 optional — refund recipient
+  reverses       CreditTransaction? @relation("CreditRefundReversal", fields: [reversesId], references: [id], onDelete: Restrict) // 1:1 optional — the refund this row undoes
+  reversedBy     CreditTransaction? @relation("CreditRefundReversal") // 1:1 optional — the row that undid this refund
+  razorpayRefund RazorpayRefund?    @relation("RazorpayRefundRow") // 1:1 optional — a REFUND with refundMethod RAZORPAY: where Razorpay stands with it
+  returnedRefund RazorpayRefund?    @relation("RazorpayRefundReturn") // 1:1 optional — a REFUND_RETURN: the deposit refund that failed
 
   @@unique([paymentId, type]) // idempotency: a payment creates at most one row of each type (one OVERPAYMENT and its REVERSAL, or one APPLIED and its APPLIED_REVERSAL)
   @@index([leaseId, createdAt]) // credit statement in chronological order
   @@index([invoiceId]) // credit notes shown on the invoice page
+}
+
+// A refund sent back through Razorpay (piece 38). The money leaves our books first, as a REFUND
+// row with refundMethod RAZORPAY in the deposit or credit ledger; this row follows what Razorpay
+// does with it. It changes state, so it isn't on the append-only ledger row. If Razorpay refuses
+// or the refund fails, the REFUND is undone: a REFUND_REVERSAL, or a REFUND_RETURN onto the
+// lease's credit when the deposit was SETTLED meanwhile. A capture-problem refund (§3.3) has no
+// ledger row: that money was never in our books.
+model RazorpayRefund {
+  id                        String              @id @default(uuid(7)) @db.Uuid // also Razorpay's idempotency key, and in the refund's notes
+  paymentId                 String              @db.Uuid // the online payment the money goes back through
+  razorpayPaymentId         String // its pay_… (a capture problem's: the payment Razorpay captured)
+  depositTransactionId      String?             @unique @db.Uuid // a deposit REFUND
+  creditTransactionId       String?             @unique @db.Uuid // a credit REFUND; both null on a capture-problem refund (CHECK: at most one)
+  returnCreditTransactionId String?             @unique @db.Uuid // the REFUND_RETURN, when a deposit refund failed after SETTLED (CHECK)
+  amountPaise               Int // > 0 (CHECK)
+  state                     RazorpayRefundState @default(REQUESTED)
+  razorpayRefundId          String?             @unique // rfnd_…; set on PENDING and PROCESSED (CHECK)
+  failureReason             String? // Razorpay's words; set exactly on FAILED (CHECK)
+  requestedAt               DateTime            @default(now())
+  processedAt               DateTime? // set on PROCESSED, and kept if it fails afterwards (CHECK)
+  failedAt                  DateTime? // set exactly on FAILED (CHECK)
+
+  payment           Payment             @relation(fields: [paymentId], references: [id], onDelete: Restrict) // N:1 — the source payment
+  depositRefund     DepositTransaction? @relation(fields: [depositTransactionId], references: [id], onDelete: Restrict) // 1:1 optional
+  creditRefund      CreditTransaction?  @relation("RazorpayRefundRow", fields: [creditTransactionId], references: [id], onDelete: Restrict) // 1:1 optional
+  returnTransaction CreditTransaction?  @relation("RazorpayRefundReturn", fields: [returnCreditTransactionId], references: [id], onDelete: Restrict) // 1:1 optional
+  // + partial unique index (raw SQL): one capture-problem refund per payment that isn't FAILED.
+
+  @@index([paymentId]) // what's left to refund through a payment; its receipt lines
+  @@index([state, requestedAt]) // the poll: refunds not finished yet
 }
 
 // ───────────────────────────── Operations ─────────────────────────────

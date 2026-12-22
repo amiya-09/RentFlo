@@ -167,6 +167,56 @@ function expectRefundsUndoneWhole(
   }
 }
 
+// Refunds through Razorpay (piece 38), what no CHECK can see across tables: every RAZORPAY
+// refund row has its RazorpayRefund, for the same amount, and is undone exactly when Razorpay
+// said it failed: by a REFUND_REVERSAL on its own ledger, or (a deposit SETTLED meanwhile) by a
+// REFUND_RETURN onto the lease's credit.
+interface LedgerRow {
+  id: string;
+  type: string;
+  amountPaise: number;
+  refundMethod: string | null;
+  reversesId: string | null;
+}
+
+async function expectRazorpayRefundsLinked(
+  creditRows: LedgerRow[],
+  depositRows: LedgerRow[],
+): Promise<void> {
+  const rows = [...creditRows, ...depositRows];
+  const refunds = rows.filter((row) => row.refundMethod === 'RAZORPAY');
+  const ids = refunds.map((row) => row.id);
+  const linked = await prisma.razorpayRefund.findMany({
+    where: { OR: [{ creditTransactionId: { in: ids } }, { depositTransactionId: { in: ids } }] },
+  });
+  expect(linked.length, 'every Razorpay refund row has its RazorpayRefund').toBe(refunds.length);
+  for (const razorpay of linked) {
+    const row = refunds.find(
+      (r) => r.id === (razorpay.creditTransactionId ?? razorpay.depositTransactionId),
+    )!;
+    expect(razorpay.amountPaise, 'a Razorpay refund sends what its row took').toBe(
+      -row.amountPaise,
+    );
+    const reversed = rows.some((r) => r.type === 'REFUND_REVERSAL' && r.reversesId === row.id);
+    const returned = creditRows.find((r) => r.id === razorpay.returnCreditTransactionId);
+    if (returned !== undefined) {
+      expect(returned.amountPaise, 'a return puts back what the refund took').toBe(
+        razorpay.amountPaise,
+      );
+    }
+    expect(
+      Number(reversed) + Number(returned !== undefined),
+      'a Razorpay refund is undone once, and only when it failed',
+    ).toBe(razorpay.state === 'FAILED' ? 1 : 0);
+  }
+  const returns = creditRows.filter((row) => row.type === 'REFUND_RETURN');
+  const returnIds = returns.map((row) => row.id);
+  const returning = await prisma.razorpayRefund.count({
+    where: { returnCreditTransactionId: { in: returnIds } },
+  });
+  expect(returning, 'every REFUND_RETURN undoes one failed Razorpay refund').toBe(returns.length);
+}
+
 export async function expectLedgerConsistent(
   leaseId: string,
   { creditWaits = false }: { creditWaits?: boolean } = {},
@@ -182,6 +232,7 @@ export async function expectLedgerConsistent(
   const ledger = lease.creditTransactions.reduce((sum, row) => sum + row.amountPaise, 0);
   expect(lease.creditBalancePaise, 'balance = Σ ledger').toBe(ledger);
   expectRefundsUndoneWhole(lease.creditTransactions);
+  await expectRazorpayRefundsLinked(lease.creditTransactions, lease.deposit?.transactions ?? []);
   for (const invoice of lease.invoices) {
     const sumOf = (status: string, field: 'amountPaise' | 'appliedPaise') =>
       invoice.payments.filter((p) => p.status === status).reduce((sum, p) => sum + p[field], 0);

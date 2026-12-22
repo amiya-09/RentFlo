@@ -292,3 +292,133 @@ describe('when Razorpay doesn`t answer properly', () => {
     }
   });
 });
+
+// A refund as in Razorpay's docs, shortened.
+const refund = {
+  id: 'rfnd_FP8QHiV938haTz',
+  entity: 'refund',
+  amount: 500_000,
+  currency: 'INR',
+  payment_id: 'pay_N8FVRD1DzYzBh1',
+  notes: { rentflo_refund_id: '01a25ea4-fa40-75af-8f4e-d4129ea16ab7' },
+  status: 'processed',
+  speed_processed: 'normal',
+  created_at: 1_701_688_684,
+};
+const ourRefund = {
+  id: 'rfnd_FP8QHiV938haTz',
+  paymentId: 'pay_N8FVRD1DzYzBh1',
+  amountPaise: 500_000,
+  status: 'processed',
+  ourRefundId: '01a25ea4-fa40-75af-8f4e-d4129ea16ab7',
+  createdAt: new Date('2023-12-04T11:18:04.000Z'),
+};
+
+describe('refundPayment', () => {
+  const ask = {
+    razorpayPaymentId: 'pay_N8FVRD1DzYzBh1',
+    amountPaise: 500_000,
+    idempotencyKey: '01a25ea4-fa40-75af-8f4e-d4129ea16ab7',
+  };
+  const refundIt = () => gateway().refundPayment(ask);
+
+  it('asks for a normal refund with our row`s id as the idempotency key and in its notes', async () => {
+    reply(200, refund);
+    expect(await refundIt()).toEqual({ outcome: 'ACCEPTED', refund: ourRefund });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      method: 'POST',
+      url: '/v1/payments/pay_N8FVRD1DzYzBh1/refund',
+    });
+    expect(seen[0]!.headers['x-refund-idempotency']).toBe(ask.idempotencyKey);
+    expect(seen[0]!.headers.authorization).toMatch(/^Basic /); // the key doesn't replace the login
+    expect(JSON.parse(seen[0]!.body)).toEqual({
+      amount: 500_000,
+      speed: 'normal',
+      notes: { rentflo_refund_id: ask.idempotencyKey },
+    });
+  });
+
+  it('pending is an answer too; notes as [] or missing mean the refund isn`t ours', async () => {
+    reply(200, { ...refund, status: 'pending', notes: [] });
+    expect(await refundIt()).toEqual({
+      outcome: 'ACCEPTED',
+      refund: { ...ourRefund, status: 'pending', ourRefundId: null },
+    });
+    reply(200, { ...refund, notes: undefined }); // JSON.stringify leaves the key out
+    expect(await refundIt()).toMatchObject({ refund: { ourRefundId: null } });
+  });
+
+  it('HTTP 400: REFUSED with Razorpay`s own words, and logged', async () => {
+    const description =
+      'Your account does not have enough balance to carry out the refund operation.';
+    reply(400, { error: { code: 'BAD_REQUEST_ERROR', description } });
+    expect(await refundIt()).toEqual({ outcome: 'REFUSED', reason: description });
+    expect(logged()).toBe(
+      `Razorpay couldn't refund pay_N8FVRD1DzYzBh1: HTTP 400 BAD_REQUEST_ERROR: ${description}`,
+    );
+    reply(400, 'Bad Request');
+    expect(await refundIt()).toEqual({
+      outcome: 'REFUSED',
+      reason: 'Razorpay refused the refund.',
+    });
+  });
+
+  it.each([
+    [409, { error: { code: 'BAD_REQUEST_ERROR', description: 'Request is being processed' } }],
+    [500, { error: { code: 'SERVER_ERROR', description: 'Please try again shortly.' } }],
+    [503, ''],
+  ])('HTTP %i: no answer, so GATEWAY_ERROR and the poll asks again', async (status, body) => {
+    reply(status, body);
+    expect(await errorOf(refundIt())).toBeInstanceOf(GatewayError);
+    expect(logged()).toContain(`Razorpay couldn't refund pay_N8FVRD1DzYzBh1: HTTP ${status}`);
+  });
+
+  it('no answer in time: GATEWAY_ERROR', async () => {
+    answer = () => {};
+    const err = await errorOf(gateway({ timeoutMs: TIMEOUT_MS }).refundPayment(ask));
+    expect(err).toBeInstanceOf(GatewayError);
+  });
+
+  it.each([
+    [401, { error: { code: 'BAD_REQUEST_ERROR', description: 'Authentication failed' } }],
+    [404, 'not found'],
+  ])('HTTP %i is our mistake: a plain error, not a refusal', async (status, body) => {
+    reply(status, body);
+    const err = await errorOf(refundIt());
+    expect(err.name).toBe('Error');
+    expect(err.message).toContain(`Razorpay couldn't refund pay_N8FVRD1DzYzBh1: HTTP ${status}`);
+  });
+
+  it.each([
+    ['another shape', { refund: true }],
+    ['a status we don`t know', { ...refund, status: 'reversed' }],
+  ])('a 200 that is %s: a plain error', async (_, body) => {
+    reply(200, body);
+    const err = await errorOf(refundIt());
+    expect(err.name).toBe('Error');
+    expect(err.message).toContain("isn't what we expect");
+  });
+});
+
+describe('fetchPaymentRefunds', () => {
+  it('lists every refund of one payment, ours or not', async () => {
+    const theirs = { ...refund, id: 'rfnd_dashboard', status: 'failed', notes: [] };
+    reply(200, { entity: 'collection', count: 2, items: [refund, theirs] });
+    expect(await gateway().fetchPaymentRefunds('pay_N8FVRD1DzYzBh1')).toEqual([
+      ourRefund,
+      { ...ourRefund, id: 'rfnd_dashboard', status: 'failed', ourRefundId: null },
+    ]);
+    expect(seen[0]).toMatchObject({
+      method: 'GET',
+      url: '/v1/payments/pay_N8FVRD1DzYzBh1/refunds?count=100',
+      body: '',
+    });
+    expect(seen[0]!.headers['x-refund-idempotency']).toBeUndefined();
+  });
+
+  it('no answer: GATEWAY_ERROR', async () => {
+    reply(502, '');
+    expect(await errorOf(gateway().fetchPaymentRefunds('pay_1'))).toBeInstanceOf(GatewayError);
+  });
+});

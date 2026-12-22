@@ -135,13 +135,6 @@ describe('receiptData', () => {
     });
   });
 
-  it('REFUNDED: the word, with no day until piece 38 stores one', () => {
-    expect(receiptData(row({ method: 'RAZORPAY', status: 'REFUNDED' }), SETTINGS).stamp).toEqual({
-      word: 'REFUNDED',
-      sentence: 'REFUNDED. This money was paid back.',
-    });
-  });
-
   it('a payment that can`t have a receipt is our bug, so it throws', () => {
     expect(() => receiptData(row({ method: 'CREDIT' }), SETTINGS)).toThrow('has no receipt');
     expect(() => receiptData(row({ paidBy: null }), SETTINGS)).toThrow('no payer or no date');

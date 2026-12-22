@@ -29,12 +29,10 @@ export async function checkPayment(
   if (found === null) {
     throw notFound('Payment');
   }
-  if (found.method !== 'RAZORPAY' || found.status === 'REFUNDED') {
+  if (found.method !== 'RAZORPAY') {
     throw new AppError(
       409,
-      found.method === 'RAZORPAY'
-        ? 'This payment was refunded, so there is nothing to check.'
-        : 'Only an online payment can be checked with Razorpay.',
+      'Only an online payment can be checked with Razorpay.',
       'INVALID_STATUS',
     );
   }

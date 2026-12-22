@@ -20,6 +20,25 @@ export interface GatewayPayment {
   errorDescription: string | null; // why it failed, for people ("card declined")
 }
 
+// A refund as Razorpay reports it (piece 38). Refunds are paid from our Razorpay balance, not
+// from the payment itself.
+export interface GatewayRefund {
+  id: string; // rfnd_…
+  paymentId: string; // the pay_… it went back through
+  amountPaise: number;
+  // pending: Razorpay is sending it (up to 5 working days). processed: sent. failed: it wasn't,
+  // and the money stays in our balance.
+  status: 'pending' | 'processed' | 'failed';
+  ourRefundId: string | null; // the RazorpayRefund id we put in its notes; null if not ours
+  createdAt: Date;
+}
+
+// What Razorpay said to "refund this". A refusal is an answer, not an error: our books have
+// already recorded the refund, and the caller undoes it. No answer at all throws GatewayError.
+// `reason` is Razorpay's own words.
+export type RefundAnswer =
+  { outcome: 'ACCEPTED'; refund: GatewayRefund } | { outcome: 'REFUSED'; reason: string };
+
 export interface PaymentGateway {
   // `receipt` is our own reference, shown in the Razorpay dashboard. At most 40 characters, and
   // never used before: Razorpay refuses a repeated one. Throws PaymentRefusedError when Razorpay
@@ -27,6 +46,15 @@ export interface PaymentGateway {
   createOrder(order: { amountPaise: number; receipt: string }): Promise<{ orderId: string }>;
   // Every attempt at paying one order, failed ones included.
   fetchOrderPayments(orderId: string): Promise<GatewayPayment[]>;
+  // Send `amountPaise` back through one captured payment. `idempotencyKey` is our
+  // RazorpayRefund id: sent again with the same key, Razorpay makes no second refund.
+  refundPayment(refund: {
+    razorpayPaymentId: string;
+    amountPaise: number;
+    idempotencyKey: string;
+  }): Promise<RefundAnswer>;
+  // Every refund of one payment, ours or not.
+  fetchPaymentRefunds(razorpayPaymentId: string): Promise<GatewayRefund[]>;
 }
 
 // A payment as Razorpay sends it, turned into ours. z.object drops every key not listed, so
@@ -51,7 +79,33 @@ export const razorpayPaymentSchema = z
     errorDescription: payment.error_description ?? null,
   }));
 
+// The notes key that names our RazorpayRefund row, so the poll and the webhook can find it.
+export const REFUND_NOTE_KEY = 'rentflo_refund_id';
+
+export const razorpayRefundSchema = z
+  .object({
+    id: z.string().min(1),
+    payment_id: z.string().min(1),
+    amount: z.number().int(),
+    status: z.enum(['pending', 'processed', 'failed']),
+    created_at: z.number().int(),
+    // An object, or [] when a refund has no notes (Razorpay's own quirk).
+    notes: z.union([z.record(z.string(), z.unknown()), z.array(z.unknown())]).nullish(),
+  })
+  .transform((refund): GatewayRefund => {
+    const ours = Array.isArray(refund.notes) ? undefined : refund.notes?.[REFUND_NOTE_KEY];
+    return {
+      id: refund.id,
+      paymentId: refund.payment_id,
+      amountPaise: refund.amount,
+      status: refund.status,
+      ourRefundId: typeof ours === 'string' ? ours : null,
+      createdAt: new Date(refund.created_at * 1000),
+    };
+  });
+
 const orderSchema = z.object({ id: z.string().min(1) });
+const refundListSchema = z.object({ items: z.array(razorpayRefundSchema) });
 const paymentListSchema = z.object({ items: z.array(razorpayPaymentSchema) });
 const errorSchema = z.object({ error: z.object({ code: z.string(), description: z.string() }) });
 
@@ -86,6 +140,7 @@ class RejectedError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly description: string | null, // Razorpay's own words, when it gave any
   ) {
     super(message);
   }
@@ -118,13 +173,14 @@ export function createRazorpayGateway({
     path: string,
     schema: S,
     body?: object,
+    headers: Record<string, string> = {},
   ): Promise<z.infer<S>> {
     let status: number;
     let text: string;
     try {
       const res = await fetch(`${baseUrl}${path}`, {
         method: body === undefined ? 'GET' : 'POST',
-        headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+        headers: { ...headers, Authorization: authorization, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs), // runs until the whole body has arrived
       });
@@ -145,7 +201,7 @@ export function createRazorpayGateway({
         console.error(message);
         throw new GatewayError();
       }
-      throw new RejectedError(message, status);
+      throw new RejectedError(message, status, data?.error.description ?? null);
     }
     // safeParse, not parse: a ZodError that escaped from here would be answered as a 400
     // "Validation failed", as if the tenant had sent something wrong.
@@ -190,6 +246,42 @@ export function createRazorpayGateway({
       // Razorpay's lists hold 10 by default, and an order can have more failed attempts.
       const path = `/orders/${encodeURIComponent(orderId)}/payments?count=100`;
       const list = await call(`list the payments of ${orderId}`, path, paymentListSchema);
+      return list.items;
+    },
+
+    async refundPayment({ razorpayPaymentId, amountPaise, idempotencyKey }) {
+      const what = `refund ${razorpayPaymentId}`;
+      try {
+        const refund = await call(
+          what,
+          `/payments/${encodeURIComponent(razorpayPaymentId)}/refund`,
+          razorpayRefundSchema,
+          { amount: amountPaise, speed: 'normal', notes: { [REFUND_NOTE_KEY]: idempotencyKey } },
+          { 'X-Refund-Idempotency': idempotencyKey },
+        );
+        return { outcome: 'ACCEPTED', refund };
+      } catch (err) {
+        if (!(err instanceof RejectedError)) {
+          throw err;
+        }
+        // 400: Razorpay won't make this refund (too little balance, too old, a dispute…).
+        if (err.status === 400) {
+          console.error(err.message); // the caller's answer is an AppError, which isn't logged
+          return { outcome: 'REFUSED', reason: err.description ?? 'Razorpay refused the refund.' };
+        }
+        // 409: a request with this key is still being handled. Unclear, so ask again later.
+        if (err.status === 409) {
+          console.error(err.message);
+          throw new GatewayError();
+        }
+        throw err; // 401 (wrong keys) and the rest: our bug or our config
+      }
+    },
+
+    async fetchPaymentRefunds(razorpayPaymentId) {
+      // 10 by default, as every Razorpay list.
+      const path = `/payments/${encodeURIComponent(razorpayPaymentId)}/refunds?count=100`;
+      const list = await call(`list the refunds of ${razorpayPaymentId}`, path, refundListSchema);
       return list.items;
     },
   };

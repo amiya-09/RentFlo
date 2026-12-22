@@ -1,5 +1,14 @@
 import { GatewayError } from '../lib/AppError.js';
-import type { GatewayPayment, PaymentGateway } from '../lib/razorpay.js';
+import type {
+  GatewayPayment,
+  GatewayRefund,
+  PaymentGateway,
+  RefundAnswer,
+} from '../lib/razorpay.js';
+
+// How the fake answers the next refund request: accepted in this status, refused with these
+// words, or no answer (an Error to throw).
+export type FakeRefundAnswer = GatewayRefund['status'] | { refuse: string } | Error;
 
 // Razorpay for tests, in memory. `implements PaymentGateway` keeps it in step with the real
 // client, as FakeMailer does. Test files swap it in with vi.mock('.../lib/razorpay.js').
@@ -9,6 +18,9 @@ export class FakeRazorpay implements PaymentGateway {
   // Every order it was asked about, so a test can tell whether a payment was looked up.
   readonly asked: string[] = [];
   private payments: GatewayPayment[] = [];
+  // Every refund it made, and the answers waiting for the next requests.
+  readonly refunds: GatewayRefund[] = [];
+  private refundAnswers: FakeRefundAnswer[] = [];
   private nextError: Error | null = null;
   private lastId = 0; // not reset, so an id is never used twice
 
@@ -39,6 +51,72 @@ export class FakeRazorpay implements PaymentGateway {
     return payment;
   }
 
+  // The next refund requests get these answers, in order; after that, 'processed'.
+  answerRefunds(...answers: FakeRefundAnswer[]): void {
+    this.refundAnswers.push(...answers);
+  }
+
+  // A refund changes, as Razorpay finishes it, or one made in its dashboard appears.
+  setRefund(refundId: string, change: Partial<GatewayRefund>): GatewayRefund {
+    const refund = this.refunds.find((row) => row.id === refundId);
+    if (refund === undefined) {
+      throw new Error(`FakeRazorpay has no refund ${refundId}`);
+    }
+    Object.assign(refund, change);
+    return refund;
+  }
+
+  addRefund(change: Partial<GatewayRefund> & { paymentId: string }): GatewayRefund {
+    const refund: GatewayRefund = {
+      id: `rfnd_fake${++this.lastId}`,
+      amountPaise: 100,
+      status: 'processed',
+      ourRefundId: null,
+      createdAt: new Date(),
+      ...change,
+    };
+    this.refunds.push(refund);
+    return refund;
+  }
+
+  async refundPayment({
+    razorpayPaymentId,
+    amountPaise,
+    idempotencyKey,
+  }: {
+    razorpayPaymentId: string;
+    amountPaise: number;
+    idempotencyKey: string;
+  }): Promise<RefundAnswer> {
+    this.throwIfAsked();
+    // The same key again: Razorpay makes no second refund.
+    const made = this.refunds.find((row) => row.ourRefundId === idempotencyKey);
+    if (made !== undefined) {
+      return { outcome: 'ACCEPTED', refund: { ...made } };
+    }
+    const answer = this.refundAnswers.shift() ?? 'processed';
+    if (answer instanceof Error) {
+      throw answer;
+    }
+    if (typeof answer === 'object') {
+      return { outcome: 'REFUSED', reason: answer.refuse };
+    }
+    const refund = this.addRefund({
+      paymentId: razorpayPaymentId,
+      amountPaise,
+      status: answer,
+      ourRefundId: idempotencyKey,
+    });
+    return { outcome: 'ACCEPTED', refund: { ...refund } };
+  }
+
+  async fetchPaymentRefunds(razorpayPaymentId: string): Promise<GatewayRefund[]> {
+    this.throwIfAsked();
+    return this.refunds
+      .filter((row) => row.paymentId === razorpayPaymentId)
+      .map((row) => ({ ...row }));
+  }
+
   async createOrder(order: { amountPaise: number; receipt: string }): Promise<{ orderId: string }> {
     this.throwIfAsked();
     const orderId = `order_fake${++this.lastId}`;
@@ -57,6 +135,8 @@ export class FakeRazorpay implements PaymentGateway {
     this.orders.length = 0;
     this.asked.length = 0;
     this.payments = [];
+    this.refunds.length = 0;
+    this.refundAnswers = [];
     this.nextError = null;
   }
 

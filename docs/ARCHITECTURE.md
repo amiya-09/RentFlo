@@ -91,6 +91,7 @@ erDiagram
   Lease ||--o{ CreditTransaction : "credit ledger"
   Payment |o--o{ DepositTransaction : ""
   Payment |o--o{ CreditTransaction : ""
+  Payment ||--o{ RazorpayRefund : "refunded through"
   Invoice |o--o{ CreditTransaction : "credit notes"
   Building ||--o{ MaintenanceRequest : ""
   Flat |o--o{ MaintenanceRequest : ""
@@ -127,6 +128,9 @@ Standalone tables: `AppSettings` (singleton), `WebhookEvent`, `Counter`, `AuditL
 | Payment → DepositTransaction / CreditTransaction | 1:N | The payment behind a ledger row (collection, overpayment, application, reversal). |
 | Invoice → CreditTransaction | 1:N optional | Credit notes that reduced this invoice after it was issued. |
 | Tenant → DepositTransaction / CreditTransaction (`payeeTenantId`) | 1:N optional | Which roommate received a REFUND. |
+| Payment → RazorpayRefund (piece 38a) | 1:N | The online payment a refund went back through. Several refunds can share one payment. |
+| DepositTransaction / CreditTransaction → RazorpayRefund | 1:1 optional | The REFUND row a refund through Razorpay paid out. Neither for a capture problem's refund, whose money was never in our books. |
+| CreditTransaction → RazorpayRefund (`returnCreditTransactionId`) | 1:1 optional | The REFUND_RETURN that gave a failed deposit refund back as credit, when the deposit had been SETTLED meanwhile. |
 | Building → MaintenanceRequest | 1:N | Always set, so common-area requests (lift) have a home. |
 | Flat → MaintenanceRequest | 1:N optional | Null means a common area. |
 | Tenant → MaintenanceRequest | 1:N optional | Who raised it. Null means the Owner raised it. |
@@ -178,6 +182,11 @@ Postgres creates indexes for primary keys and `@unique` automatically, but **not
 | `CreditTransaction(leaseId, createdAt)` | Credit statement in order. |
 | `CreditTransaction(invoiceId)` | Credit notes on the invoice page. |
 | `CreditTransaction(number)` unique (piece 24a) | Two credit notes can't share a number. Null on every other type; a unique index allows any number of nulls. |
+| `RazorpayRefund.razorpayRefundId` unique (piece 38a) | The webhook finds our row by Razorpay's `rfnd_…` id, and one Razorpay refund is never two of ours. |
+| `RazorpayRefund.depositTransactionId`, `.creditTransactionId`, `.returnCreditTransactionId` unique | One RazorpayRefund per ledger row. |
+| `RazorpayRefund(paymentId)` | How much of a payment has been refunded already (38c). |
+| `RazorpayRefund(state, requestedAt)` | The poll: REQUESTED or PENDING refunds older than N minutes (38b). |
+| `RazorpayRefund_one_capture_refund`, partial unique on `paymentId` where both ledger links are null and the state isn't FAILED (piece 38a) | A capture problem's money is refunded once: two clicks at once can't send it back twice. After a failure the Owner may try again. |
 | `MaintenanceRequest.number` unique | Friendly "#42" reference. |
 | `MaintenanceRequest(status, createdAt)` | Owner's queue and the auto-close cron. |
 | `MaintenanceRequest(buildingId, status)` | Per-building view. |
@@ -293,6 +302,9 @@ ALTER TABLE "Payment" ADD CONSTRAINT "Payment_capture_problem" CHECK (
 ALTER TABLE "Payment" ADD CONSTRAINT "Payment_capture_resolution" CHECK (
   ("captureResolvedAt" IS NULL) = ("captureResolutionNote" IS NULL)
   AND ("captureResolvedAt" IS NULL OR "captureProblem" IS NOT NULL));
+-- Added by migration 20261222120100_razorpay_refunds (piece 38a). REFUNDED is retired, so the
+-- REFUNDED parts of Payment_captured and Payment_ending above can no longer apply:
+ALTER TABLE "Payment" ADD CONSTRAINT "Payment_not_refunded" CHECK ("status" <> 'REFUNDED');
 ALTER TABLE "Invoice" ADD CONSTRAINT "Invoice_void" CHECK (
   ("status" = 'VOID') = ("voidedAt" IS NOT NULL)
   AND ("status" <> 'VOID' OR "paidPaise" = 0));
@@ -307,8 +319,9 @@ ALTER TABLE "Deposit" ADD CONSTRAINT "Deposit_balance" CHECK ("balancePaise" >= 
 ALTER TABLE "Deposit" ADD CONSTRAINT "Deposit_settled" CHECK (
   ("status" = 'SETTLED') = ("settledAt" IS NOT NULL)
   AND ("status" <> 'SETTLED' OR "balancePaise" = 0));
--- The four ledger CHECKs, as they stand since 20261218120100_backed_out_and_release_checks
--- (piece 28a). Earlier versions came with pieces 24a, 25a and 27a.
+-- The four ledger CHECKs. The deposit's stand since 20261218120100_backed_out_and_release_checks
+-- (piece 28a); the credit ones since 20261222120100_razorpay_refunds (piece 38a), which added
+-- REFUND_RETURN. Earlier versions came with pieces 24a, 25a, 27a and 28a.
 ALTER TABLE "DepositTransaction" ADD CONSTRAINT "DepositTransaction_sign" CHECK (
   ("type" IN ('COLLECTION','TRANSFER_IN','CREDIT_TRANSFER','DEDUCTION_REVERSAL','REFUND_REVERSAL')
     AND "amountPaise" > 0) OR
@@ -316,10 +329,10 @@ ALTER TABLE "DepositTransaction" ADD CONSTRAINT "DepositTransaction_sign" CHECK 
     AND "amountPaise" < 0));
 ALTER TABLE "CreditTransaction" ADD CONSTRAINT "CreditTransaction_sign" CHECK (
   ("type" IN ('OVERPAYMENT','CREDIT_NOTE','TRANSFER_IN','APPLIED_REVERSAL','REFUND_REVERSAL',
-               'SETTLEMENT_RETURN','DEPOSIT_RELEASE')
+               'SETTLEMENT_RETURN','DEPOSIT_RELEASE','REFUND_RETURN')
     AND "amountPaise" > 0) OR
   ("type" NOT IN ('OVERPAYMENT','CREDIT_NOTE','TRANSFER_IN','APPLIED_REVERSAL','REFUND_REVERSAL',
-                   'SETTLEMENT_RETURN','DEPOSIT_RELEASE')
+                   'SETTLEMENT_RETURN','DEPOSIT_RELEASE','REFUND_RETURN')
     AND "amountPaise" < 0));
 ALTER TABLE "CreditTransaction" ADD CONSTRAINT "CreditTransaction_links" CHECK (
   ("type" <> 'CREDIT_NOTE' OR ("invoiceId" IS NOT NULL AND "reason" IS NOT NULL))
@@ -327,7 +340,7 @@ ALTER TABLE "CreditTransaction" ADD CONSTRAINT "CreditTransaction_links" CHECK (
   AND ("type" NOT IN ('OVERPAYMENT','APPLIED','REVERSAL','APPLIED_REVERSAL','SETTLEMENT_RETURN')
     OR "paymentId" IS NOT NULL)
   AND ("type" NOT IN ('REVERSAL','APPLIED_REVERSAL','REFUND_REVERSAL','SETTLEMENT_RETURN',
-                       'DEPOSIT_RELEASE')
+                       'DEPOSIT_RELEASE','REFUND_RETURN')
     OR "reason" IS NOT NULL)
   AND ("type" = 'REFUND') = ("requestId" IS NOT NULL)
   AND ("type" = 'REFUND') = ("payeeTenantId" IS NOT NULL)
@@ -344,9 +357,31 @@ ALTER TABLE "DepositTransaction" ADD CONSTRAINT "DepositTransaction_links" CHECK
   AND ("type" = 'REFUND') = ("refundMethod" IS NOT NULL)
   AND ("type" = 'REFUND_REVERSAL') = ("reversesId" IS NOT NULL)
   AND "type" <> 'RENT_ADJUSTMENT');
+-- Piece 38a: a refund through Razorpay keeps its rfnd_… id on RazorpayRefund, not as a reference.
+ALTER TABLE "DepositTransaction" ADD CONSTRAINT "DepositTransaction_razorpay_refund" CHECK (
+  "refundMethod" IS DISTINCT FROM 'RAZORPAY' OR "reference" IS NULL);
+ALTER TABLE "CreditTransaction" ADD CONSTRAINT "CreditTransaction_razorpay_refund" CHECK (
+  "refundMethod" IS DISTINCT FROM 'RAZORPAY' OR "reference" IS NULL);
+
+-- Refunds through Razorpay (piece 38a)
+CREATE UNIQUE INDEX "RazorpayRefund_one_capture_refund" ON "RazorpayRefund"("paymentId")
+  WHERE "depositTransactionId" IS NULL AND "creditTransactionId" IS NULL AND "state" <> 'FAILED';
+ALTER TABLE "RazorpayRefund" ADD CONSTRAINT "RazorpayRefund_amount" CHECK ("amountPaise" > 0);
+ALTER TABLE "RazorpayRefund" ADD CONSTRAINT "RazorpayRefund_links" CHECK (
+  num_nonnulls("depositTransactionId", "creditTransactionId") <= 1
+  AND ("returnCreditTransactionId" IS NULL
+    OR ("state" = 'FAILED' AND "depositTransactionId" IS NOT NULL)));
+ALTER TABLE "RazorpayRefund" ADD CONSTRAINT "RazorpayRefund_state" CHECK (
+  ("state" = 'FAILED') = ("failedAt" IS NOT NULL)
+  AND ("state" = 'FAILED') = ("failureReason" IS NOT NULL)
+  AND ("state" <> 'PROCESSED' OR "processedAt" IS NOT NULL)
+  AND ("state" NOT IN ('REQUESTED','PENDING') OR "processedAt" IS NULL)
+  AND ("state" NOT IN ('PENDING','PROCESSED') OR "razorpayRefundId" IS NOT NULL));
 
 -- Expenses
 ALTER TABLE "Expense" ADD CONSTRAINT "Expense_money" CHECK ("amountPaise" > 0);
+-- Piece 38a: RAZORPAY pays refunds back, never an expense.
+ALTER TABLE "Expense" ADD CONSTRAINT "Expense_not_razorpay" CHECK ("paymentMethod" <> 'RAZORPAY');
 
 -- Documents: exactly one parent
 ALTER TABLE "Document" ADD CONSTRAINT "Document_exactly_one_parent" CHECK (
@@ -398,6 +433,14 @@ A trigger could enforce these in the database, but it would hide business logic 
   - **`Payment_ending`:** online money really arrived, so it's refunded; an entry the Owner or the app made is reversed.
   - **`Payment_capture_problem`** allows a problem only on a FAILED payment. So whichever path tries again, the database refuses to mark it paid (§3.3).
 - Migration `20261219190000_capture_resolution` (piece 34a) is hand-written: `captureResolvedAt` and `captureResolutionNote` on Payment, the audit action `CAPTURE_PROBLEM_RESOLVED`, and `Payment_capture_resolution` (both or neither, and only with a `captureProblem`). One file although it adds an enum value, because no CHECK uses that value. No pre-check: both columns are null on every existing row, which the CHECK accepts.
+- Migrations `20261222120000_razorpay_refund_types` and `20261222120100_razorpay_refunds` (piece 38a) are hand-written, in two files for the enum reason (25a): the first adds `RAZORPAY` to `OutgoingPaymentMethod`, `REFUND_RETURN` to the credit types, the three `RAZORPAY_REFUND_*` audit actions and the `RazorpayRefundState` enum; the second the `RazorpayRefund` table and every CHECK above that names them. Tests: `razorpayRefunds.constraints.test.ts`, `payments.constraints.test.ts`, `credit.constraints.test.ts`.
+  - **Its own table, not columns on the ledger row.** The ledger rows are append-only; a refund's state changes for days (REQUESTED → PENDING → PROCESSED, or FAILED). So what changes lives beside the books, and the books only ever gain rows.
+  - **`Payment_not_refunded` retires REFUNDED,** as `RENT_ADJUSTMENT` was (27a). A refund through Razorpay pays out the lease's credit or deposit; the payment it goes through stays SUCCEEDED and its receipt valid (§5 "Refunds through Razorpay"). Pre-check `SELECT count(*) FROM "Payment" WHERE status = 'REFUNDED'` must be 0: nothing has ever written it.
+  - **`RazorpayRefund_state` keeps `processedAt` on a FAILED row:** Razorpay can report "failed" after "processed", and when it said it was sent is history worth keeping. So FAILED decides `failedAt` and `failureReason` but not `processedAt`.
+  - **`RazorpayRefund_links`:** a refund comes out of the deposit, out of credit, or (a capture problem) neither; `returnCreditTransactionId` only on a FAILED deposit refund.
+  - **`RazorpayRefund_one_capture_refund`** is the only guard a capture problem's refund has, since no ledger row and no balance stands in its way. A refund of credit or deposit is limited by its ledger (27c's caps under the Lease lock), so the index leaves those alone.
+  - **What a CHECK can't see, `expectLedgerConsistent` checks after every money test** (`src/test/invoiceHelpers.ts`): every RAZORPAY refund row has its RazorpayRefund for the same amount, and is undone (a REFUND_REVERSAL or a REFUND_RETURN) exactly once when FAILED and never otherwise.
+  - **CHECK mutants:** 19, each swapped for a looser (or one stricter) version on a scratch database, the test run, the original restored and the catalog compared: all caught.
 - **Use `migrate diff` for this check.** `migrate dev --create-only --name x` *always* writes a migration file, even an empty one, so an empty file is not a sign of drift.
 
 ### 2.6 Roommates (LeaseTenant)
@@ -628,7 +671,6 @@ stateDiagram-v2
   PENDING --> SUCCEEDED: captured (webhook / poll / Owner's check / verify)
   PENDING --> FAILED: expired after 30 min or superseded
   FAILED --> SUCCEEDED: late capture arrives
-  SUCCEEDED --> REFUNDED: full Razorpay refund
   SUCCEEDED --> REVERSED: Owner reverses offline/internal entry
 ```
 
@@ -641,13 +683,13 @@ stateDiagram-v2
 | FAILED → SUCCEEDED | A capture webhook arrives after we expired the order | **Money received always wins.** `appliedPaise = min(amount, available)`, and 0 on a VOID or CLOSED invoice, which must not be reopened. Any excess → OVERPAYMENT credit and an Owner alert. **Built (piece 31b)**; the alert is `lateCapture` and `creditToRefund` (34a). If the webhook is lost too, the daily re-check finds it (34b). |
 | — → SUCCEEDED (offline) | Owner records CASH/UPI_DIRECT/BANK_TRANSFER with `paidOn`, payer, optional `reference`. **Built (piece 25b)** | `appliedPaise = min(amount, available)`. Excess → OVERPAYMENT credit, then `applyLeaseCredit`. `paidAt` stays null: the Owner knows the day, not the moment. Audit PAYMENT_RECORDED_OFFLINE. |
 | — → SUCCEEDED (internal) | `applyLeaseCredit` (CREDIT) or a deposit DEDUCTION (DEPOSIT_ADJUSTMENT) | `amount = applied`. No receipt number. |
-| SUCCEEDED → REFUNDED | Owner refunds a Razorpay payment in full (e.g. the wrong lease was paid) | Invoice recomputed. Deposit or credit REVERSAL row where relevant. Partial refunds aren't needed, because excess never stays on an invoice. |
+| ~~SUCCEEDED → REFUNDED~~ | **Retired in piece 38a** (`Payment_not_refunded`) | A refund through Razorpay pays out the lease's credit or deposit, and the payment it goes back through stays SUCCEEDED (§5 "Refunds through Razorpay"). Money still on an invoice is refunded in two steps: a credit note, then a refund of the credit. |
 | SUCCEEDED → REVERSED | Owner `reverse` with reason. **Built (piece 25c); DEPOSIT_ADJUSTMENT since piece 27b** | **Offline, CREDIT and DEPOSIT_ADJUSTMENT payments** (409 `NOT_REVERSIBLE` for Razorpay: that money must be refunded). A DEPOSIT_ADJUSTMENT only while its deposit is IN_SETTLEMENT; it writes `DEDUCTION_REVERSAL +x`, so the money is back in the deposit and the invoice is owed again. Invoice recomputed, plus a REVERSAL row in the deposit ledger and a REVERSAL or APPLIED_REVERSAL row in the credit ledger. Blocked (409 `CREDIT_SPENT`) if the credit it created has already been spent. **Since piece 27d, while the deposit is IN_SETTLEMENT:** a deposit collection can be reversed (the DEPOSIT invoice becomes CLOSED, not owed), and swept credit is taken back from the deposit (`CREDIT_RETURN`); 409 `DEPOSIT_SPENT` if the deposit no longer holds it. Terminal: a corrected entry is a new payment. |
 
 **A capture that doesn't match the payment (built in piece 31b; through the webhook since 32b and `syncOrder` since 34b, which a repeated checkout uses since 35a and `verify` since 35b).** `applyCapturedPayment` compares Razorpay's amount, currency (INR) and order id with the stored payment.
 - **On a mismatch nothing is applied.** The payment becomes FAILED, which frees the invoice, and `captureProblem` says what differs, with Razorpay's payment id. Audit PAYMENT_FAILED. The webhook still answers 200.
 - **No later path applies it either.** The comparison runs on every attempt (webhook, verify, poll, the Owner's check, the daily re-check of FAILED orders), and a payment that already has a `captureProblem` is left as it is, even if a later report does match. `Payment_capture_problem` backs this up in the database.
-- **The Owner's way out:** look the payment up in the Razorpay dashboard. If the money belongs to the lease, record it by hand as an offline payment, with Razorpay's payment id as the reference; otherwise refund it in the dashboard. Then **resolve** it (below). The flagged payment stays FAILED, as the history of what happened. Piece 38 adds refunding it from the app.
+- **The Owner's way out:** look the payment up in the Razorpay dashboard. If the money belongs to the lease, record it by hand as an offline payment, with Razorpay's payment id as the reference; otherwise refund it in the dashboard. Then **resolve** it (below). The flagged payment stays FAILED, as the history of what happened. Piece 38 adds refunding it from the app (38c); a refund Razorpay reports processed resolves it (38a, §5 "Refunds through Razorpay").
 - **Resolving it (piece 34a):** `POST /payments/:id/resolve-capture-problem { note }` stores `captureResolvedAt` and the note (§5). It moves no money and **doesn't clear `captureProblem`**: that flag is what keeps every later report from being applied, and after "I recorded it by hand" applying one would count the money twice. Final, no undo.
 - **A second Razorpay payment on an order that's already paid** isn't a mismatch of ours: the answer is `OTHER_CAPTURE` and nothing is written. Razorpay refunds it itself; the webhook stores and logs it (§4.4).
 
@@ -1688,7 +1730,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - **One document for both.** The Owner will forward theirs, so a fuller Owner's copy would hand the tenant what the portal leaves out. Razorpay ids, the reversal reason and the Owner's other notes aren't read at all.
 - **Three parts:** `receiptData` turns rows into plain strings and holds every rule; `renderReceipt` only places them on an A4 page; `renderPdf` knows fonts and files, so agreements and invoices can use it later.
 - **What's printed:** number, the day the money arrived (`paidOn`, so a January number can carry a December day), payer, flat and address, invoice and what it was for, method, reference, amount, and the split between the invoice and the lease's credit. A part of ₹0 isn't printed. **No balance:** it changes with the next payment, and a receipt must say the same every time.
-- **REVERSED or REFUNDED** is stamped across the page, over the text, and said in a sentence under the header for black-and-white prints and screen readers. A reversal gives its day in the Owner's time zone, never its reason. A refund has no day until piece 38 stores one. A copy downloaded earlier can't be recalled.
+- **REVERSED** is stamped across the page, over the text, and said in a sentence under the header for black-and-white prints and screen readers. It gives its day in the Owner's time zone, never its reason. A copy downloaded earlier can't be recalled. (The REFUNDED stamp went in piece 38a: no payment is REFUNDED any more. 38c adds one line per refund through Razorpay, and the receipt stays valid.)
 - **Finished in memory, then sent.** If drawing fails the answer is an ordinary JSON 500; a stream would already have answered 200 and then sent half a file. Headers: `application/pdf`, `attachment; filename="RCPT-….pdf"`, `no-store`. The PDF's own title is the receipt number.
 - **Fonts:** Noto Sans Regular and Bold (unhinted, 430 KB each, SIL Open Font License, `OFL.txt` beside them), because PDF's built-in fonts have no ₹. Read once at startup, so a missing file stops the app then. `lib/pdf.ts` looks for the nearest `assets/fonts` at or above its own folder, which works from `src/` under tsx and from `dist/src/` after a build. tsc doesn't copy them: a deployment must ship `backend/assets`.
 - **One page, always.** The longest texts the API accepts are cut with "…" before they can push anything off the page; the payer's name and the reference never are. Line breaks inside a text become commas.
@@ -1698,7 +1740,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - **Mutants:** 30 run once each, all caught: the lease filter removed or narrowed to the payer, the number not checked, only SUCCEEDED allowed, each split line wrong, zero lines printed, the reversal day in UTC, each stamp missing, the reference rule removed on either side or widened to any `pay_`, each header changed, a built-in font, the title, no height limits. No races: nothing is written.
 
 **The Razorpay client (piece 32a)** (`lib/razorpay.ts`, `lib/razorpaySignature.ts`, `config/razorpayEnv.ts`; the fake in `src/test/fakeRazorpay.ts`). The only code that talks to Razorpay, over plain `fetch`. The webhook (32b) uses its signature check and payment schema; 34 uses the fetch, 35a the order, 35b the checkout signature.
-- **`PaymentGateway`** is a Strategy, as the Mailer: `createOrder({ amountPaise, receipt })` → `{ orderId }`, and `fetchOrderPayments(orderId)` → every attempt on it. Refunds join in piece 38. Never called inside a money transaction, because a lock would be held for as long as Razorpay takes.
+- **`PaymentGateway`** is a Strategy, as the Mailer: `createOrder({ amountPaise, receipt })` → `{ orderId }`, and `fetchOrderPayments(orderId)` → every attempt on it. Since piece 38a also `refundPayment({ razorpayPaymentId, amountPaise, idempotencyKey })` → `ACCEPTED` with the refund, or `REFUSED` with Razorpay's words, and `fetchPaymentRefunds(razorpayPaymentId)` → every refund of one payment, ours or not (§5 "Refunds through Razorpay"). Never called inside a money transaction, because a lock would be held for as long as Razorpay takes.
 - **An order** is in INR and captured automatically, with both expiry periods at 7200 minutes (5 days).
 - **Answers go through Zod,** which keeps only id, order, status, amount, currency, time and failure reason. The payer's email, phone and UPI id never enter our code. `count=100` is sent with the list, because Razorpay's general default is 10.
 - **When it goes wrong:**
@@ -1707,6 +1749,8 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 |---|---|---|
 | No full answer within 10 seconds (the body included), a network error, 5xx, 429 | `GatewayError` (an `AppError`), logged by the client because `errorHandler` doesn't log those | 502 `GATEWAY_ERROR` |
 | A 400 on **creating an order** (piece 35a), e.g. above our account's maximum, which its docs don't state | `PaymentRefusedError` (an `AppError`), with Razorpay's own description logged | 400 `PAYMENT_REFUSED`, at `amountPaise` |
+| A 400 on **a refund** (piece 38a): too little in our Razorpay balance, too old, a dispute | Nothing thrown: `{ outcome: 'REFUSED', reason }` with Razorpay's own description, also logged. Our books already hold the refund, so the caller undoes it | (38c) 201 with a warning |
+| A 409 on **a refund**: a request with this key is still being handled | `GatewayError`: no clear answer, so the poll asks again with the same key | 502 `GATEWAY_ERROR` |
 | Any other 4xx (wrong keys, a request it refuses), or a 200 we don't recognise | a plain `Error` with Razorpay's own words | 500 |
 
   - `GATEWAY_ERROR` means trying again may help. `PAYMENT_REFUSED`: another amount may. The last row would fail again: it's our bug or our config.
@@ -1715,6 +1759,32 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - **Signatures:** HMAC-SHA256, in hex. Checkout signs `orderId|paymentId` with the API key secret, and `orderId` must be the one *we* stored. A webhook signs its raw bytes with its own secret. Compared with `timingSafeEqual` after a length check, as hex text: decoded, a good signature followed by `zz` would pass, because Node stops decoding at the first invalid character.
 - **Tests:** the client runs against a local HTTP server, so `fetch`, the timeout (100 ms there) and the login header are real. The checkout signature is tested with the example in Razorpay's own docs. `vitest.config.ts` sets made-up keys, so the real ones never reach a test.
 - **Mutants:** 19 of 19 caught: no timeout, or one that ends with the headers; network errors, 5xx and 429 each not mapped; every 4xx mapped; a `ZodError` escaping; seconds read as milliseconds; manual capture; no `count`; the secret in a log and in an error; the length check or the comparison removed; decoded bytes compared; order and payment swapped; a live key, a key with something before it, and an empty secret accepted.
+
+**Refunds through Razorpay (piece 38; 38a built)** (`refunds/razorpayRefund.finish.ts`; the client's `refundPayment` and `fetchPaymentRefunds`; tests in `razorpayRefund.finish.test.ts`, `razorpayRefund.finish.races.test.ts`, `razorpayRefunds.constraints.test.ts`, `lib/razorpay.test.ts`). Razorpay sends money back to the card or UPI account it came from, out of our Razorpay balance. Our books and Razorpay can't change in one transaction, so the order is fixed:
+- **Books first, then Razorpay.** A refund through Razorpay is a deposit or credit refund (27c) with `refundMethod RAZORPAY`, written under 27c's locks and caps, plus a `RazorpayRefund` row in state REQUESTED. Committed. Only then is Razorpay asked, with no transaction open. The other order could send money out and then find the books can't record it (the credit was spent meanwhile): money gone with no record. This way the worst case is a refund that was undone, which is visible, numbered and explained. (The saga pattern: each step has its undo.)
+- **The payment is never touched.** It stays SUCCEEDED and its receipt valid; `REFUNDED` is retired (`Payment_not_refunded`). So a failure never has to *re-apply* a payment, which the unique `(paymentId, type)` index would refuse. The ledger rows are keyed by their own number, request id and `reversesId`, so the Owner can try again with a new refund.
+- **`RazorpayRefund`** holds what changes: `state` REQUESTED → PENDING → PROCESSED, or FAILED; Razorpay's `razorpayRefundId`; `failureReason`; `requestedAt`, `processedAt`, `failedAt`. Its id is the **idempotency key** (`X-Refund-Idempotency` header), and is also put in the refund's `notes` as `rentflo_refund_id`, so the poll and the webhook can tell our refunds from ones made in the dashboard. Made before the call and committed with it, so a timeout or a crash can be repeated safely.
+- **`finishRazorpayRefund(tx, refundId, report, actor)`** is the one way a refund moves. The request itself, the webhook (38b), the poll (38b) and the Owner's check (38b) all end here. It takes the Lease lock (the deposit's lease, the credit's lease, or the payment's for a capture problem), reads the row again, then moves it with a conditional `UPDATE … WHERE state = <what it read>`:
+
+| Report | Moves from | Also |
+|---|---|---|
+| pending | REQUESTED | stores `rfnd_…` |
+| processed | REQUESTED, PENDING | `processedAt`; audit `RAZORPAY_REFUND_PROCESSED`; a capture problem's refund resolves the problem |
+| failed | REQUESTED, PENDING, PROCESSED | `failedAt`, `failureReason`; the refund is undone (below); audit `RAZORPAY_REFUND_FAILED` with what was written |
+| anything else | — | `UNCHANGED`, nothing written: the report is old news, from another path |
+| processed after FAILED, or another `rfnd_…` than ours | — | `CONFLICT` with a sentence for the log; nothing written. Our books already undid it, or something is mixed up |
+
+- **Undoing a failure, without asking anyone.** The reason is "Razorpay couldn't send it: <Razorpay's words>", never anything a person typed.
+  - **Credit refund:** a credit `REFUND_REVERSAL` (`reversesId`), then `applyLeaseCredit`, so the money pays what the lease owes now and the rest waits to be refunded (`creditToRefund` lists it).
+  - **Deposit refund while the deposit is IN_SETTLEMENT:** a deposit `REFUND_REVERSAL`, as 27c's own reversal writes.
+  - **Deposit refund, deposit SETTLED meanwhile** (only possible after PROCESSED, Razorpay's final "Reversed"): never back into a finished settlement, which must hold ₹0 (`Deposit_settled`). A credit `REFUND_RETURN` puts it on the lease's credit instead, linked from `RazorpayRefund.returnCreditTransactionId`, and `creditToRefund` lists the lease. The deposit and its statement stay as they were. (User change 2, 2026-12-22.)
+  - **A payee archived meanwhile:** undone all the same. The Owner's own reversal is refused then (27c), but money that never left is the tenants' whatever happened since: the late-capture exception to SPEC rule 6 again, and `creditToRefund` shows it.
+  - **A capture problem's refund:** nothing to undo, since that money was never in our books. If it had already been PROCESSED, it had resolved the problem, and resolving is final: the failure is logged as an error for somebody to send the money back by hand.
+- **A capture problem's refund** (38c starts one) has no ledger row and no RFD number. `RazorpayRefund_one_capture_refund` allows one REQUESTED, PENDING or PROCESSED refund per payment (two clicks at once can't send it back twice), and another after a failure. Processed, it resolves the problem with the note "Refunded through Razorpay (rfnd_…)." It never overwrites a resolution the Owner made first.
+- **Why the lock and the conditional update both:** the lock makes the read current and keeps the ledgers' balances consistent with every other writer; the condition is the second layer, as in `applyCapturedPayment`. Without the state check a failure reported twice would be undone twice, which the unique `reversesId` refuses with a 500.
+- **Mutants:** 30 in the code, 29 caught. The survivor is the conditional update made unconditional: under the lock the read is already current, so it can't change any result (a second layer by design). 19 CHECK mutants, all caught (§2.5).
+- **Race R-rfin** (`razorpayRefund.finish.races.test.ts`): the webhook and the poll report one failure at once. One FAILED, one UNCHANGED, one reversal. Real code 10/10; the lock removed fails 10/10 (the poll no longer waits); the state check and the condition removed fail 10/10 on `CreditTransaction_reversesId_key`.
+- **Still to come:** the webhook's `refund.*` events, the poll and `POST /razorpay-refunds/:id/check` (38b); RAZORPAY as a refund method on the deposit and credit endpoints, capture-problem refunds, the settle and archive guards, the receipt line, the views and the portal (38c).
 
 **Tenant portal invoices and payments (piece 33)** (`invoices/myInvoices.service.ts`, `payments/myPayments.service.ts`; tests in `invoices.me.routes.test.ts`, `payments.me.routes.test.ts`):
 - **Whose:** every read starts from `myLeaseWhere` (§2.6): an invoice's lease, or a payment's invoice's lease. Access follows the lease, not the payer, so roommates see each other's payments, and someone who joined at a renewal doesn't see the lease before it. Another tenant's, an unknown or a malformed id is the same 404.
@@ -2082,3 +2152,9 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 88. A deposit payment can't be reversed once its invoice was CLOSED by a deposit change, but can be on an invoice that's merely PAID. What invariant does each choice protect?
 89. The deposit-change race fails with a CHECK violation when the lock is removed. What does that say about the CHECK, and why isn't the CHECK enough on its own?
 90. A mutant that reordered two writes survived. How do you decide whether a surviving mutant is a missing test or an equivalent mutant?
+91. Your app and Razorpay can't share a transaction. Which do you change first when refunding, and what does each order risk?
+92. A refund through Razorpay failed after your books recorded it. Why undo the refund instead of putting the payment back?
+93. What does Razorpay's idempotency key protect against that your own `requestId` doesn't?
+94. Why is a Razorpay refund's state a table of its own rather than columns on the ledger row?
+95. Razorpay reports a refund failed after the deposit was settled. Why does the money become lease credit instead of going back into the deposit?
+96. The lock and a conditional `UPDATE … WHERE state = …` guard the same step, and removing the condition alone changes nothing. Why keep both?

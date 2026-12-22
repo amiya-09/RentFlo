@@ -71,7 +71,6 @@ describe('Payment_dates', () => {
   it('a payment that succeeded has the day it arrived; one that hasn`t needn`t', async () => {
     const reversal = { reversedAt: new Date(), reversalReason: 'Wrong amount' };
     await expect(pay({ paidOn: null })).rejects.toThrow('Payment_dates');
-    await expect(pay({ status: 'REFUNDED', paidOn: null })).rejects.toThrow('Payment_dates');
     await expect(pay({ status: 'REVERSED', paidOn: null, ...reversal })).rejects.toThrow(
       'Payment_dates',
     );
@@ -135,15 +134,13 @@ describe('Payment_unfinished', () => {
 
 describe('Payment_captured', () => {
   it('a captured payment has its payment id, receipt number and exact time', async () => {
-    for (const status of ['SUCCEEDED', 'REFUNDED'] as const) {
-      const captured = { ...capture(), status };
-      for (const field of ['razorpayPaymentId', 'receiptNumber', 'paidAt']) {
-        await expect(online({ ...captured, [field]: null }), `${status} ${field}`).rejects.toThrow(
-          'Payment_captured',
-        );
-      }
-      await online(captured);
+    const captured = capture();
+    for (const field of ['razorpayPaymentId', 'receiptNumber', 'paidAt']) {
+      await expect(online({ ...captured, [field]: null }), field).rejects.toThrow(
+        'Payment_captured',
+      );
     }
+    await online(captured);
   });
 
   it('nothing else has a payment id', async () => {
@@ -157,17 +154,30 @@ describe('Payment_captured', () => {
 });
 
 describe('Payment_ending', () => {
-  it('online money is refunded, any other payment is reversed', async () => {
+  it('only a payment recorded by hand is reversed', async () => {
     const reversed = {
       status: 'REVERSED',
       paidOn: day,
       reversedAt: new Date(),
       reversalReason: 'Typo',
     } as const;
-    await expect(pay({ status: 'REFUNDED' })).rejects.toThrow('Payment_ending');
     await expect(online(reversed)).rejects.toThrow('Payment_ending');
-    await online({ ...capture(), status: 'REFUNDED' });
     await pay(reversed);
+  });
+});
+
+describe('Payment_not_refunded', () => {
+  // A refund through Razorpay pays out the lease's credit or deposit (piece 38): the payment
+  // itself stays SUCCEEDED, and its receipt valid.
+  it('no payment is ever REFUNDED, online or not', async () => {
+    await expect(online({ ...capture(), status: 'REFUNDED' })).rejects.toThrow(
+      'Payment_not_refunded',
+    );
+    const { id } = await online(capture());
+    await expect(
+      prisma.payment.update({ where: { id }, data: { status: 'REFUNDED' } }),
+    ).rejects.toThrow('Payment_not_refunded');
+    await expect(pay({ status: 'REFUNDED' })).rejects.toThrow(/Payment_(ending|not_refunded)/);
   });
 });
 
@@ -177,7 +187,7 @@ describe('Payment_capture_problem', () => {
   it('only a FAILED payment has one', async () => {
     await expect(pay({ captureProblem })).rejects.toThrow('Payment_capture_problem');
     await expect(online({ captureProblem })).rejects.toThrow('Payment_capture_problem');
-    await expect(online({ ...capture(), status: 'REFUNDED', captureProblem })).rejects.toThrow(
+    await expect(online({ ...capture(), captureProblem })).rejects.toThrow(
       'Payment_capture_problem',
     );
     await online({ status: 'FAILED', captureProblem });
@@ -220,13 +230,13 @@ describe('Payment_capture_resolution', () => {
 });
 
 describe('an online payment`s whole life', () => {
-  it('goes PENDING, FAILED, then SUCCEEDED when the money arrives late, then REFUNDED', async () => {
+  it('goes PENDING, FAILED, then SUCCEEDED when the money arrives late, and ends there', async () => {
     const { id } = await online();
     const change = (data: Prisma.PaymentUpdateInput) =>
       prisma.payment.update({ where: { id }, data });
     await change({ status: 'FAILED', failureReason: 'Expired' });
-    await change(capture());
-    expect(await change({ status: 'REFUNDED' })).toMatchObject({ amountPaise: 500, paidOn: day });
+    expect(await change(capture())).toMatchObject({ amountPaise: 500, paidOn: day });
+    await expect(change({ status: 'REFUNDED' })).rejects.toThrow('Payment_not_refunded');
   });
 });
 

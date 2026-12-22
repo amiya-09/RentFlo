@@ -66,7 +66,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 ## 3. Status
 
-**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 1180 (105 files).**
+**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 1223 (108 files).**
 
 **Phase 1:**
 
@@ -180,9 +180,11 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 36 | Receipt PDFs: `GET /payments/:id/receipt`, `GET /me/payments/:id/receipt` (`pdfkit`, Noto Sans) | `5e5924c` | 1151 |
 | Security | `body-parser` 2.4.0 (one request could stop the API) and the other `npm audit` findings with a fix in range | `a41e027` | 1153 |
 | 37 | Portal: `GET /me/leases/:id/deposit`, `GET /me/leases/:id/credit`; deposit and credit on `/me/leases` | `1a9e643` | 1180 |
+| 38a (db) | Refunds through Razorpay, groundwork: `RazorpayRefund`, `Payment_not_refunded`, the client's `refundPayment` and `fetchPaymentRefunds`, `finishRazorpayRefund` (no endpoint yet) | the commit that added this row | 1223 |
 
 **Next:**
-- **38: refunds through Razorpay.** Every obligation left in section 9 "Phase 5 obligations" belongs to it. Its plan must settle "Razorpay refuses after our books changed" first.
+- **38b:** the webhook's `refund.processed`, `refund.failed` and `refund.created`; the poll (REQUESTED older than 2 minutes: look up, else send again with the same key; PENDING older than an hour: fetch); `POST /razorpay-refunds/:id/check`. About 25 tests.
+- **38c:** RAZORPAY as a refund method on the deposit and credit endpoints (a Zod union on `method`, manual bodies unchanged), `POST /payments/:id/refund-capture-problem` with race R-cpdbl, `resolve-capture-problem` refused with `REFUND_IN_PROGRESS` while a refund is unfinished, the settle and archive guards, the receipt line, the views and the portal. About 45 tests. The plan, with the four changes approved on 2026-12-22, is in ARCHITECTURE §5 "Refunds through Razorpay" and Notion.
 - **Then the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
 - Tenant email change is a later piece.
 
@@ -487,6 +489,9 @@ Details and reasons are in ARCHITECTURE §1 (locks, "today", money), §2.4–2.7
 - Numeric literal types with `as const satisfies Record<…>`: `1 | -1` is a type, so `DEPOSIT_SIGN` and `CREDIT_SIGN` must list every ledger type with exactly 1 or −1, and a new type doesn't compile until its sign is decided (`deposits.rules.ts`, piece 27; `credit.transfer.ts`, 28b)
 - Labelled tuple elements: `Promise<[previous: LockedLease, renewal: LockedLease]>` names each position at no runtime cost (`lockRenewalPair` in `leases.chain.ts`, piece 28b)
 
+**Phase 5 (pieces 30–):**
+- A lesson, not a new feature: give each discriminant value its own union member. With `{ status: 'pending' | 'processed' } | { status: 'failed'; reason }`, ruling out `'pending'` and then `'processed'` still leaves the first member, because it isn't *exactly* either literal, so `report.reason` doesn't compile (`RefundReport` in `razorpayRefund.finish.ts`, piece 38a)
+
 ## 9. Open items and known risks
 
 From ARCHITECTURE §6 (read it for the full list).
@@ -511,8 +516,8 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
     - Roommates are asked too, because it's the same bill. Only this invoice counts, not the whole lease.
     - Checked before the Razorpay order is created, so a refusal leaves nothing behind. `canPay` stays true.
     - *Why not refuse:* the rest of the bill couldn't be paid online until the Owner acts, and the tenant would be overdue for something they didn't cause.
-  - **38 also completes the REFUNDED receipt:** `stampOf` (`payments.receipt.data.ts`) says only "This money was paid back." until there's a refund date to print.
-  - **38 adds refunding it.** Only an *unresolved* one: a resolved one has been dealt with, perhaps by recording it by hand. One recorded by hand but not resolved yet is still a trap: nothing links the two rows except that reference.
+  - **The REFUNDED receipt is gone (38a):** no payment is REFUNDED any more (`Payment_not_refunded`). 38c prints one line per refund through Razorpay instead ("Razorpay sent ₹5,000 back to the same account on 22 Dec 2026 as a refund of the lease's deposit (RFD-…)"), and the receipt stays valid.
+  - **38 adds refunding it.** Only an *unresolved* one: a resolved one has been dealt with, perhaps by recording it by hand. One recorded by hand but not resolved yet is still a trap: nothing links the two rows except that reference, so 38c refuses with 409 `RECORDED_BY_HAND` when a SUCCEEDED payment's reference holds the `pay_…` id. **38a:** at most one unfinished or processed refund per payment (`RazorpayRefund_one_capture_refund`), and a processed one resolves the problem.
 
 - **A webhook payment that fails our schema (32b, decided 2026-12-19)** is stored on its `WebhookEvent` (with `error`) and logged, then answered 200, like an unknown event type. Never 500: repeated failures make Razorpay disable the webhook. **Done in piece 32b** (ARCHITECTURE §4.4). The poll (34b) may stay loud, and does: the client throws a plain `Error`.
 - **The real run: done 2026-12-21, all six scenarios passed** (on my dev database, with Razorpay in test mode).

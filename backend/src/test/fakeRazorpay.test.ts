@@ -49,4 +49,56 @@ describe('FakeRazorpay', () => {
     const next = await fakeRazorpay.createOrder({ amountPaise: 100, receipt: 'a' });
     expect(next.orderId).not.toBe(orderId); // so a stale id is never mistaken for a new order
   });
+
+  it('refunds once per idempotency key, as Razorpay does, and lists a payment`s refunds', async () => {
+    const ask = { razorpayPaymentId: 'pay_a', amountPaise: 500, idempotencyKey: 'key-1' };
+    const first = await fakeRazorpay.refundPayment(ask);
+    expect(first).toMatchObject({
+      outcome: 'ACCEPTED',
+      refund: { paymentId: 'pay_a', amountPaise: 500, status: 'processed', ourRefundId: 'key-1' },
+    });
+    expect(await fakeRazorpay.refundPayment(ask)).toEqual(first);
+    expect(fakeRazorpay.refunds).toHaveLength(1);
+
+    const other = fakeRazorpay.addRefund({ paymentId: 'pay_a' }); // made in the dashboard
+    fakeRazorpay.addRefund({ paymentId: 'pay_b' });
+    const listed = await fakeRazorpay.fetchPaymentRefunds('pay_a');
+    expect(listed.map((row) => row.id)).toEqual([
+      first.outcome === 'ACCEPTED' ? first.refund.id : '',
+      other.id,
+    ]);
+    // Copies: a test changes a refund through setRefund, never through what it was handed.
+    listed[0]!.status = 'failed';
+    expect(fakeRazorpay.refunds[0]!.status).toBe('processed');
+    expect(fakeRazorpay.setRefund(other.id, { status: 'failed' }).status).toBe('failed');
+    expect(() => fakeRazorpay.setRefund('rfnd_none', {})).toThrow('has no refund');
+  });
+
+  it('answers the next refund requests as told: pending, refused, no answer', async () => {
+    const ask = (key: string) => ({
+      razorpayPaymentId: 'pay_a',
+      amountPaise: 500,
+      idempotencyKey: key,
+    });
+    fakeRazorpay.answerRefunds('pending', { refuse: 'Not enough balance' }, new GatewayError());
+    expect(await fakeRazorpay.refundPayment(ask('k1'))).toMatchObject({
+      refund: { status: 'pending' },
+    });
+    expect(await fakeRazorpay.refundPayment(ask('k2'))).toEqual({
+      outcome: 'REFUSED',
+      reason: 'Not enough balance',
+    });
+    await expect(fakeRazorpay.refundPayment(ask('k3'))).rejects.toBeInstanceOf(GatewayError);
+    // No answer made no refund, so the same key asked again gets the next answer.
+    expect(await fakeRazorpay.refundPayment(ask('k3'))).toMatchObject({
+      refund: { status: 'processed', ourRefundId: 'k3' },
+    });
+    expect(fakeRazorpay.refunds.map((row) => row.ourRefundId)).toEqual(['k1', 'k3']);
+    fakeRazorpay.answerRefunds('failed');
+    fakeRazorpay.reset();
+    expect(fakeRazorpay.refunds).toEqual([]);
+    expect(await fakeRazorpay.refundPayment(ask('k4'))).toMatchObject({
+      refund: { status: 'processed' }, // the queued answer went with the reset
+    });
+  });
 });

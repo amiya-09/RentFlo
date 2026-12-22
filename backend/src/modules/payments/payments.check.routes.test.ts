@@ -6,7 +6,7 @@ import { prisma } from '../../lib/prisma.js';
 import { fakeRazorpay } from '../../test/fakeRazorpay.js';
 import { addInvoice, expectLedgerConsistent } from '../../test/invoiceHelpers.js';
 import { addLeaseWithRoster, flatsOnOneFloor, newTenant } from '../../test/leaseHelpers.js';
-import { addOnlineOrder, capture, fail, moneyRows } from '../../test/onlinePaymentHelpers.js';
+import { addOnlineOrder, fail, moneyRows } from '../../test/onlinePaymentHelpers.js';
 import { recordCash, tokenOf } from '../../test/portalHelpers.js';
 import { api, ownerToken } from '../../test/propertyHelpers.js';
 
@@ -186,18 +186,13 @@ describe('POST /payments/:id/check', () => {
 
   it('refuses what Razorpay knows nothing about, and an unknown or malformed id', async () => {
     const cash = await recordCash(owner, invoiceId, priya, 100_000);
-    const { id: refunded } = await addOnlineOrder(invoiceId, 100_000);
-    await capture(refunded);
-    await prisma.payment.update({ where: { id: refunded }, data: { status: 'REFUNDED' } });
-    for (const [id, message] of [
-      [cash, 'Only an online payment can be checked with Razorpay.'],
-      [refunded, 'This payment was refunded, so there is nothing to check.'],
-    ] as const) {
-      const res = await check(id);
-      expect(res.status).toBe(409);
-      expect(res.body.error).toEqual({ code: 'INVALID_STATUS', message });
-      expect(await actionsOf(id)).not.toContain('CHECK');
-    }
+    const res = await check(cash);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({
+      code: 'INVALID_STATUS',
+      message: 'Only an online payment can be checked with Razorpay.',
+    });
+    expect(await actionsOf(cash)).not.toContain('CHECK');
     for (const id of [randomUUID(), 'not-a-uuid']) {
       const res = await check(id);
       expect(res.status, id).toBe(404);
