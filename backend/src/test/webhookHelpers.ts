@@ -85,3 +85,49 @@ export async function eventRow(eventId: string) {
   });
   return { eventType: row.eventType, acted: row.processedAt !== null, error: row.error };
 }
+
+// A refund event (piece 38b): `refund` is payload.refund.entity, `payment` the payment it went
+// back through. Leave `payment` out to send a message without one.
+export function refundMessageOf(
+  event: string,
+  refund: RazorpayEntity,
+  payment?: RazorpayEntity,
+): string {
+  return JSON.stringify({
+    entity: 'event',
+    account_id: 'acc_test',
+    event,
+    contains: payment === undefined ? ['refund'] : ['refund', 'payment'],
+    payload: {
+      refund: { entity: refund },
+      ...(payment === undefined ? {} : { payment: { entity: payment } }),
+    },
+    created_at: Math.floor(Date.now() / 1000),
+  });
+}
+
+// A refund as Razorpay describes it, of `amount` paise through `paymentId` (a pay_…). `notes`
+// is [] when Razorpay has none, as it sends them.
+export function refundEntity(
+  id: string,
+  paymentId: string,
+  amount: number,
+  change: RazorpayEntity = {},
+): RazorpayEntity {
+  return {
+    id,
+    entity: 'refund',
+    amount,
+    currency: 'INR',
+    payment_id: paymentId,
+    notes: [],
+    receipt: null,
+    acquirer_data: { arn: null },
+    created_at: Math.floor(Date.now() / 1000),
+    batch_id: null,
+    status: 'processed',
+    speed_processed: 'normal',
+    speed_requested: 'normal',
+    ...change,
+  };
+}

@@ -1,7 +1,15 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { prisma } from '../../lib/prisma.js';
 import { SYSTEM } from '../invoices/invoices.issue.js';
+import type { GatewayRefund } from '../../lib/razorpay.js';
 import { applyCapturedPayment, type RazorpayCapture } from '../payments/payments.capture.js';
+import { finishRazorpayRefund } from '../refunds/razorpayRefund.finish.js';
+import {
+  findOurRefund,
+  mismatchOf,
+  notMadeInApp,
+  reportOf,
+} from '../refunds/razorpayRefund.report.js';
 import { readMessage, type WebhookAction } from './webhooks.payload.js';
 
 // What a message did. `acted`: we did something with it, or had already. `error`: somebody
@@ -69,12 +77,30 @@ async function noteFailedAttempt(
   return { acted: true, error: null };
 }
 
+// Ours: finished as the poll and the Owner's check would, so only the first report counts.
+// Not ours: somebody made it in Razorpay's dashboard. Stored and logged, never booked, because
+// only the Owner knows which deposit or credit it paid back (27c's refund by hand).
+async function finishRefund(tx: Prisma.TransactionClient, refund: GatewayRefund): Promise<Handled> {
+  const ours = await findOurRefund(tx, refund);
+  if (ours === null) {
+    return { acted: false, error: notMadeInApp(refund) };
+  }
+  const mismatch = mismatchOf(ours, refund);
+  if (mismatch !== null) {
+    return { acted: true, error: mismatch };
+  }
+  const result = await finishRazorpayRefund(tx, ours.id, reportOf(refund), SYSTEM);
+  return { acted: true, error: result.outcome === 'CONFLICT' ? result.problem : null };
+}
+
 async function act(tx: Prisma.TransactionClient, action: WebhookAction): Promise<Handled> {
   switch (action.kind) {
     case 'CAPTURE':
       return applyCapture(tx, action.capture);
     case 'ATTEMPT_FAILED':
       return noteFailedAttempt(tx, action.orderId, action.reason);
+    case 'REFUND':
+      return finishRefund(tx, action.refund);
     case 'UNUSABLE':
       return { acted: false, error: action.problem };
     case 'IGNORED':

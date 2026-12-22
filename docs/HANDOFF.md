@@ -66,7 +66,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 ## 3. Status
 
-**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 1223 (108 files).**
+**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 1251 (112 files).**
 
 **Phase 1:**
 
@@ -180,10 +180,10 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 36 | Receipt PDFs: `GET /payments/:id/receipt`, `GET /me/payments/:id/receipt` (`pdfkit`, Noto Sans) | `5e5924c` | 1151 |
 | Security | `body-parser` 2.4.0 (one request could stop the API) and the other `npm audit` findings with a fix in range | `a41e027` | 1153 |
 | 37 | Portal: `GET /me/leases/:id/deposit`, `GET /me/leases/:id/credit`; deposit and credit on `/me/leases` | `1a9e643` | 1180 |
-| 38a (db) | Refunds through Razorpay, groundwork: `RazorpayRefund`, `Payment_not_refunded`, the client's `refundPayment` and `fetchPaymentRefunds`, `finishRazorpayRefund` (no endpoint yet) | the commit that added this row | 1223 |
+| 38a (db) | Refunds through Razorpay, groundwork: `RazorpayRefund`, `Payment_not_refunded`, the client's `refundPayment` and `fetchPaymentRefunds`, `finishRazorpayRefund` (no endpoint yet) | `884dff8` | 1223 |
+| 38b | Hearing back about refunds: the webhook's `refund.*` events, the `reconcile-refunds` poll, `POST /razorpay-refunds/:id/check` | the commit that added this row | 1251 |
 
 **Next:**
-- **38b:** the webhook's `refund.processed`, `refund.failed` and `refund.created`; the poll (REQUESTED older than 2 minutes: look up, else send again with the same key; PENDING older than an hour: fetch); `POST /razorpay-refunds/:id/check`. About 25 tests.
 - **38c:** RAZORPAY as a refund method on the deposit and credit endpoints (a Zod union on `method`, manual bodies unchanged), `POST /payments/:id/refund-capture-problem` with race R-cpdbl, `resolve-capture-problem` refused with `REFUND_IN_PROGRESS` while a refund is unfinished, the settle and archive guards, the receipt line, the views and the portal. About 45 tests. The plan, with the four changes approved on 2026-12-22, is in ARCHITECTURE §5 "Refunds through Razorpay" and Notion.
 - **Then the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
 - Tenant email change is a later piece.

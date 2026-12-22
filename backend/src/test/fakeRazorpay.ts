@@ -20,6 +20,10 @@ export class FakeRazorpay implements PaymentGateway {
   private payments: GatewayPayment[] = [];
   // Every refund it made, and the answers waiting for the next requests.
   readonly refunds: GatewayRefund[] = [];
+  // The key of every refund request, and the payment of every refund list asked for, so a test
+  // can tell whether the code looked first and whether it sent.
+  readonly refundRequests: string[] = [];
+  readonly refundLists: string[] = [];
   private refundAnswers: FakeRefundAnswer[] = [];
   private nextError: Error | null = null;
   private lastId = 0; // not reset, so an id is never used twice
@@ -88,6 +92,7 @@ export class FakeRazorpay implements PaymentGateway {
     amountPaise: number;
     idempotencyKey: string;
   }): Promise<RefundAnswer> {
+    this.refundRequests.push(idempotencyKey);
     this.throwIfAsked();
     // The same key again: Razorpay makes no second refund.
     const made = this.refunds.find((row) => row.ourRefundId === idempotencyKey);
@@ -111,6 +116,7 @@ export class FakeRazorpay implements PaymentGateway {
   }
 
   async fetchPaymentRefunds(razorpayPaymentId: string): Promise<GatewayRefund[]> {
+    this.refundLists.push(razorpayPaymentId);
     this.throwIfAsked();
     return this.refunds
       .filter((row) => row.paymentId === razorpayPaymentId)
@@ -136,6 +142,8 @@ export class FakeRazorpay implements PaymentGateway {
     this.asked.length = 0;
     this.payments = [];
     this.refunds.length = 0;
+    this.refundRequests.length = 0;
+    this.refundLists.length = 0;
     this.refundAnswers = [];
     this.nextError = null;
   }

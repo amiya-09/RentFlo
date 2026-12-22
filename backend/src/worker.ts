@@ -7,8 +7,12 @@ import {
   recheckFailed,
   type ReconcileRun,
 } from './modules/payments/payments.reconcile.js';
+import {
+  reconcileRazorpayRefunds,
+  type RefundPollRun,
+} from './modules/refunds/razorpayRefund.reconcile.js';
 
-// The background worker (pieces 23 and 34b): `npm run worker`, a separate process from the API.
+// The background worker (pieces 23, 34b and 38b): `npm run worker`, a separate process from the API.
 // It needs only NODE_ENV, DATABASE_URL and REDIS_URL (config/coreEnv.ts) and Razorpay's two API
 // keys (config/razorpayEnv.ts): nothing it imports loads the API's env.ts, so it never sees the
 // JWT or webhook secret. The only file that imports bullmq (an ESLint rule keeps it that way),
@@ -33,6 +37,10 @@ const RECONCILE_SCHEDULE = { pattern: '*/15 * * * *', tz: TIME_ZONE };
 const RECHECK_JOB = 'recheck-failed';
 // At a quiet hour. A night missed is covered by the next one: it looks back 7 days.
 const RECHECK_SCHEDULE = { pattern: '0 3 * * *', tz: TIME_ZONE };
+// Refunds through Razorpay (piece 38b): a job of its own, so its failures are counted and
+// reported apart from the payments'. Same queue, one job at a time.
+const REFUNDS_JOB = 'reconcile-refunds';
+const REFUNDS_SCHEDULE = { pattern: '*/15 * * * *', tz: TIME_ZONE };
 
 const JOB_OPTIONS = {
   attempts: 1, // no BullMQ retry: the next scheduled run is the retry
@@ -64,6 +72,10 @@ await paymentsQueue.upsertJobScheduler(RECHECK_JOB, RECHECK_SCHEDULE, {
   name: RECHECK_JOB,
   opts: JOB_OPTIONS,
 });
+await paymentsQueue.upsertJobScheduler(REFUNDS_JOB, REFUNDS_SCHEDULE, {
+  name: REFUNDS_JOB,
+  opts: JOB_OPTIONS,
+});
 
 // Worker<DataType, ResultType>: the job carries no data, and its result is the run.
 const billingWorker = new Worker<undefined, BillingRun>(
@@ -80,9 +92,16 @@ const billingWorker = new Worker<undefined, BillingRun>(
   { connection: connections.billingWorker, concurrency: 1 },
 );
 
-const paymentsWorker = new Worker<undefined, ReconcileRun>(
+const paymentsWorker = new Worker<undefined, ReconcileRun | RefundPollRun>(
   PAYMENTS_QUEUE,
   async (job) => {
+    if (job.name === REFUNDS_JOB) {
+      const run = await reconcileRazorpayRefunds(new Date());
+      if (run.errors > 0) {
+        throw new Error(`${job.name}: ${run.errors} of ${run.checked} refund(s) failed`);
+      }
+      return run;
+    }
     const run =
       job.name === RECHECK_JOB
         ? await recheckFailed(new Date())
@@ -109,7 +128,7 @@ for (const [name, worker] of [
 }
 
 console.log(
-  `Worker started (billing hourly at :30, payments every 15 minutes and daily at 03:00, ${TIME_ZONE})`,
+  `Worker started (billing hourly at :30, payments and refunds every 15 minutes, failed payments daily at 03:00, ${TIME_ZONE})`,
 );
 
 let shuttingDown = false;

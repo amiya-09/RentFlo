@@ -343,6 +343,7 @@ describe('what is stored', () => {
         id: payIdOf(paymentId),
         order_id: entity['order_id'],
         status: 'captured',
+        captured: true,
         amount: AMOUNT,
         currency: 'INR',
         created_at: entity['created_at'],
@@ -356,6 +357,7 @@ describe('what is stored', () => {
         receipt: 'r-1',
         keys: ['id', 'status', 'receipt'],
       },
+      refund: null,
     });
     const everything = JSON.stringify(await prisma.webhookEvent.findMany()) + logged();
     for (const value of Object.values(PERSONAL)) {

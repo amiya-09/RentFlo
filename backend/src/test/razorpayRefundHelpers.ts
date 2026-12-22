@@ -6,7 +6,7 @@ import {
   type FinishOutcome,
   type RefundReport,
 } from '../modules/refunds/razorpayRefund.finish.js';
-import { DECEMBER, settlementLease, type SettlementScenario } from './depositHelpers.js';
+import { DECEMBER, DEPOSIT, settlementLease, type SettlementScenario } from './depositHelpers.js';
 import { addPendingPayment } from './invoiceHelpers.js';
 import { SYSTEM, capture, payIdOf } from './onlinePaymentHelpers.js';
 
@@ -71,6 +71,29 @@ export async function captureProblemRefund(
     data: { paymentId, razorpayPaymentId: payIdOf(paymentId), amountPaise: captured, ...change },
   });
   return { paymentId, refundId: id };
+}
+
+// A lease whose deposit is being settled, with ₹10,000 of it refunded through Priya's online
+// December payment. `ledgerId` is the deposit's REFUND row.
+export async function depositRefund() {
+  const s = await onlineLease();
+  await s.end();
+  const res = await s.refund(1_000_000);
+  const id = await throughRazorpay('DEPOSIT', res, s.sourceId);
+  return { s, id, ledgerId: res.body.refundId as string };
+}
+
+// A settled lease with ₹3,000 of late credit, all of it refunded through Razorpay. `ledgerId`
+// is the credit's REFUND row.
+export async function creditRefund() {
+  const s = await onlineLease();
+  await s.end();
+  expect((await s.refund(DEPOSIT)).status).toBe(201);
+  expect((await s.settle()).status).toBe(200);
+  await s.creditNote(s.november, 300_000);
+  const res = await s.refundCredit(300_000);
+  const id = await throughRazorpay('CREDIT', res, s.sourceId);
+  return { s, id, ledgerId: res.body.refundId as string };
 }
 
 // What the webhook, the poll and the request itself will do with Razorpay's answer: finish it

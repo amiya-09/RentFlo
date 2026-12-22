@@ -6,10 +6,11 @@ import { moneyRows } from '../../test/onlinePaymentHelpers.js';
 import { api } from '../../test/propertyHelpers.js';
 import {
   captureProblemRefund,
+  creditRefund,
+  depositRefund,
   finish,
   onlineLease,
   razorpayRefundOf,
-  throughRazorpay,
 } from '../../test/razorpayRefundHelpers.js';
 
 // Piece 38a: what Razorpay's answer about a refund does to our books (ARCHITECTURE §5 "Refunds
@@ -51,28 +52,6 @@ async function listedToRefund(
   const res = await api(owner).get('/leases?creditToRefund=true');
   expect(res.status).toBe(200);
   return res.body.items;
-}
-
-// A lease whose deposit is being settled, with ₹10,000 of it refunded through Priya's online
-// December payment.
-async function depositRefund() {
-  const s = await onlineLease();
-  await s.end();
-  const res = await s.refund(1_000_000);
-  const id = await throughRazorpay('DEPOSIT', res, s.sourceId);
-  return { s, id, ledgerId: res.body.refundId as string };
-}
-
-// A settled lease with ₹3,000 of late credit, all of it refunded through Razorpay.
-async function creditRefund() {
-  const s = await onlineLease();
-  await s.end();
-  expect((await s.refund(DEPOSIT)).status).toBe(201);
-  expect((await s.settle()).status).toBe(200);
-  await s.creditNote(s.november, 300_000);
-  const res = await s.refundCredit(300_000);
-  const id = await throughRazorpay('CREDIT', res, s.sourceId);
-  return { s, id, ledgerId: res.body.refundId as string };
 }
 
 describe('pending and processed', () => {

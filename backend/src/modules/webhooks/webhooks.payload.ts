@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import type { Prisma } from '../../../generated/prisma/client.js';
-import { parseJson, razorpayPaymentSchema } from '../../lib/razorpay.js';
+import {
+  parseJson,
+  razorpayPaymentSchema,
+  razorpayRefundSchema,
+  type GatewayRefund,
+} from '../../lib/razorpay.js';
 import { isRecord } from '../../lib/validation.js';
 import { toCapture, type RazorpayCapture } from '../payments/payments.capture.js';
 
@@ -13,6 +18,8 @@ export type WebhookAction =
   | { kind: 'CAPTURE'; capture: RazorpayCapture }
   // One attempt failed. The tenant can try again on the same order.
   | { kind: 'ATTEMPT_FAILED'; orderId: string; reason: string | null }
+  // A refund was made, finished or failed (piece 38b): ours, or one made in the dashboard.
+  | { kind: 'REFUND'; refund: GatewayRefund }
   // An event we act on, but not one we can act on. `problem` is for whoever looks into it.
   | { kind: 'UNUSABLE'; problem: string }
   // An event type we have no use for.
@@ -28,6 +35,7 @@ const PAYMENT_FIELDS = [
   'id',
   'order_id',
   'status',
+  'captured',
   'amount',
   'currency',
   'created_at',
@@ -36,6 +44,16 @@ const PAYMENT_FIELDS = [
   'error_reason',
 ];
 const ORDER_FIELDS = ['id', 'receipt', 'status', 'amount', 'amount_paid', 'currency', 'created_at'];
+// Its notes aren't kept: an object, and anybody can write anything there in the dashboard.
+const REFUND_FIELDS = [
+  'id',
+  'payment_id',
+  'amount',
+  'currency',
+  'status',
+  'speed_processed',
+  'created_at',
+];
 
 // The listed fields of `value`, and the names of all its keys. The rest is dropped: a payment
 // has the payer's email, phone and UPI id. The names are enough to see why a message couldn't
@@ -57,11 +75,33 @@ function keep(value: unknown, fields: string[]): Prisma.InputJsonObject | null {
   return { ...kept, keys: Object.keys(value) };
 }
 
-// payload.payment.entity or payload.order.entity; undefined when any step is missing.
-function entityOf(message: unknown, name: 'payment' | 'order'): unknown {
+// payload.payment.entity, payload.order.entity or payload.refund.entity; undefined when any
+// step is missing.
+function entityOf(message: unknown, name: 'payment' | 'order' | 'refund'): unknown {
   const payload = isRecord(message) ? message['payload'] : undefined;
   const wrapper = isRecord(payload) ? payload[name] : undefined;
   return isRecord(wrapper) ? wrapper['entity'] : undefined;
+}
+
+// refund.speed_changed is left out: it changes nothing we keep.
+const REFUND_EVENTS = ['refund.created', 'refund.processed', 'refund.failed'];
+
+function refundActionOf(refundEntity: unknown, paymentEntity: unknown): WebhookAction {
+  // Razorpay's own refund of a payment it never captured: a late authorisation, or a second
+  // payment on a paid order (OTHER_CAPTURE). Never ours, since we only refund captured money,
+  // and none of our business: that money never reached us. Razorpay's docs name this field
+  // as the way to tell.
+  if (isRecord(paymentEntity) && paymentEntity['captured'] === false) {
+    return { kind: 'IGNORED' };
+  }
+  const { data: refund, error } = razorpayRefundSchema.safeParse(refundEntity);
+  if (refund === undefined) {
+    return {
+      kind: 'UNUSABLE',
+      problem: `Its refund isn't what we expect:\n${z.prettifyError(error)}`,
+    };
+  }
+  return { kind: 'REFUND', refund };
 }
 
 function actionOf(eventType: string, entity: unknown): WebhookAction {
@@ -107,13 +147,17 @@ export function readMessage(rawBody: Buffer): WebhookMessage {
     };
   }
   const payment = entityOf(message, 'payment');
+  const refund = entityOf(message, 'refund');
   return {
     eventType: event,
     stored: {
       message: keep(message, ['event', 'created_at']),
       payment: keep(payment, PAYMENT_FIELDS),
       order: keep(entityOf(message, 'order'), ORDER_FIELDS),
+      refund: keep(refund, REFUND_FIELDS),
     },
-    action: actionOf(event, payment),
+    action: REFUND_EVENTS.includes(event)
+      ? refundActionOf(refund, payment)
+      : actionOf(event, payment),
   };
 }
