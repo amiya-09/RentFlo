@@ -8,6 +8,8 @@ import type {
 } from '../../../generated/prisma/enums.js';
 import { toDateOnly } from '../../lib/dates.js';
 import { flatSelect } from '../leases/leases.views.js';
+import { roomOf, tooOld } from '../refunds/razorpayRefund.source.js';
+import { isUnfinished } from '../refunds/razorpayRefund.views.js';
 import { hasOpenCaptureProblem, isReversibleMethod } from './payments.rules.js';
 
 // A payment as the API shows it: on its invoice's page (PaymentView), and in lists, where
@@ -28,7 +30,11 @@ export const paymentSelect = {
   captureProblem: true,
   captureResolvedAt: true,
   captureResolutionNote: true,
+  paidAt: true,
   createdAt: true,
+  // Refunds through Razorpay that went back through it, for refundablePaise and the capture
+  // problem's actions (piece 38c). Not shown.
+  razorpayRefunds: { select: { amountPaise: true, state: true } },
   paidBy: { select: { id: true, user: { select: { name: true } } } },
   // The deposit a deduction or a collection touched, to know whether it can still be undone.
   // Not shown.
@@ -61,8 +67,11 @@ type PaymentListRow = Prisma.PaymentGetPayload<{ select: typeof paymentListSelec
 //   credit or an archived member shows up as a 409 on the click.
 // - CHECK: ask Razorpay now, while an online payment is open or has failed (piece 34b). Not once
 //   it's flagged: whatever Razorpay says, that one is never applied.
-// - RESOLVE_CAPTURE_PROBLEM: while captureProblem is waiting for the Owner (piece 34a).
-export type PaymentAction = 'REVERSE' | 'CHECK' | 'RESOLVE_CAPTURE_PROBLEM';
+// - RESOLVE_CAPTURE_PROBLEM: while captureProblem is waiting for the Owner (piece 34a), and no
+//   refund of it is on its way (piece 38c).
+// - REFUND_CAPTURE_PROBLEM: send that money back through Razorpay (piece 38c), on the same terms.
+export type PaymentAction =
+  'REVERSE' | 'CHECK' | 'RESOLVE_CAPTURE_PROBLEM' | 'REFUND_CAPTURE_PROBLEM';
 
 export interface PaymentView {
   id: string;
@@ -87,6 +96,10 @@ export interface PaymentView {
   // Online money that came after its invoice had stopped waiting for it, so some or all of it
   // became credit. Late money that still fitted isn't marked: there's nothing to do about it.
   lateCapture: boolean;
+  // How much a refund through Razorpay can still send back through this payment (piece 38c): its
+  // amount less the refunds through it that haven't failed, or 0 once it's over 6 months old.
+  // null when it can't carry one at all: not online, or not SUCCEEDED.
+  refundablePaise: number | null;
   allowedActions: PaymentAction[];
   createdAt: Date;
 }
@@ -128,6 +141,13 @@ function isLateCapture(row: PaymentRow): boolean {
   );
 }
 
+function refundableOf(row: PaymentRow): number | null {
+  if (row.method !== 'RAZORPAY' || row.status !== 'SUCCEEDED') {
+    return null;
+  }
+  return tooOld(row.paidAt, new Date()) ? 0 : roomOf(row.amountPaise, row.razorpayRefunds);
+}
+
 function allowedActionsFor(row: PaymentRow): PaymentAction[] {
   const actions: PaymentAction[] = [];
   if (reversible(row)) {
@@ -137,8 +157,9 @@ function allowedActionsFor(row: PaymentRow): PaymentAction[] {
   if ((row.status === 'PENDING' || row.status === 'FAILED') && row.captureProblem === null) {
     actions.push('CHECK');
   }
-  if (hasOpenCaptureProblem(row)) {
-    actions.push('RESOLVE_CAPTURE_PROBLEM');
+  const refunding = row.razorpayRefunds.some((refund) => isUnfinished(refund.state));
+  if (hasOpenCaptureProblem(row) && !refunding) {
+    actions.push('RESOLVE_CAPTURE_PROBLEM', 'REFUND_CAPTURE_PROBLEM');
   }
   return actions;
 }
@@ -164,6 +185,7 @@ export function toPaymentView(row: PaymentRow): PaymentView {
     captureResolvedAt: row.captureResolvedAt,
     captureResolutionNote: row.captureResolutionNote,
     lateCapture: isLateCapture(row),
+    refundablePaise: refundableOf(row),
     allowedActions: allowedActionsFor(row),
     createdAt: row.createdAt,
   };

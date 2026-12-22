@@ -8,13 +8,21 @@ import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { formatRupees } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
 import { lockTenantsForShare } from '../../lib/tenantLocks.js';
+import type { Warning } from '../../lib/warnings.js';
 import { lockLeaseForUpdate } from '../leases/leases.locks.js';
 import { assertNoArchivedMember } from '../leases/leases.members.js';
 import { getLease, type LeaseDetail } from '../leases/leases.service.js';
 import {
+  readRazorpayRefundView,
+  type RazorpayRefundView,
+} from '../refunds/razorpayRefund.check.js';
+import { sendRazorpayRefund } from '../refunds/razorpayRefund.send.js';
+import { checkSource, sourcePayer, type RazorpaySource } from '../refunds/razorpayRefund.source.js';
+import {
   alreadyReversed,
   checkRecipientAndDay,
   findRefundReplay,
+  razorpayNotReversible,
   refundRequestIdError,
 } from '../refunds/refunds.checks.js';
 import type { RefundBody, ReverseRefundBody } from '../refunds/refunds.schemas.js';
@@ -37,7 +45,14 @@ export interface CreditRefundResult {
   refundId: string; // its row in GET /leases/:id/credit
   credit: AppliedCredit; // waiting credit applied to unpaid invoices first
   created: boolean; // false: this requestId was used before, and that refund is returned
+  // Through Razorpay (piece 38c): where Razorpay stands with it now. null for one the Owner paid.
+  razorpayRefund: RazorpayRefundView | null;
+  warnings: Warning[]; // RAZORPAY_REFUSED (undone at once) or RAZORPAY_NO_ANSWER
 }
+
+type Written = Omit<CreditRefundResult, 'lease' | 'razorpayRefund' | 'warnings'> & {
+  razorpayRefundId: string | null; // its RazorpayRefund, when it goes through Razorpay
+};
 
 const NOTHING_APPLIED: AppliedCredit = { applied: [], balancePaise: 0, sweptPaise: 0 };
 
@@ -47,8 +62,11 @@ async function refundInTransaction(
   body: RefundBody,
   claims: AccessTokenClaims,
   ip: string,
-): Promise<Omit<CreditRefundResult, 'lease'>> {
-  await lockTenantsForShare(tx, [body.payeeTenantId]);
+): Promise<Written> {
+  // Through Razorpay the payee is whoever made the payment it goes back through.
+  const payeeTenantId =
+    body.method === 'RAZORPAY' ? await sourcePayer(tx, body) : body.payeeTenantId;
+  await lockTenantsForShare(tx, [payeeTenantId]);
   if ((await lockLeaseForUpdate(tx, leaseId)) === null) {
     throw notFound('Lease');
   }
@@ -64,6 +82,7 @@ async function refundInTransaction(
       refundId: replay.id,
       credit: { ...NOTHING_APPLIED, balancePaise: creditBalancePaise },
       created: false,
+      razorpayRefundId: replay.razorpayRefundId,
     };
   }
 
@@ -93,13 +112,24 @@ async function refundInTransaction(
     );
   }
   const settings = await readBillingSettings(tx);
-  const today = todayIn(settings.timezone, new Date()); // after the locks (§1 "Today")
-  // An ENDED lease has a last day (CHECK Lease_move_out).
-  await checkRecipientAndDay(tx, leaseId, body, {
-    lease: { ...lease, moveOutDate: lease.moveOutDate! },
-    today,
-    timeZone: settings.timezone,
-  });
+  const now = new Date();
+  const today = todayIn(settings.timezone, now); // after the locks (§1 "Today")
+  // Through Razorpay: today, no reference, and a payment of this lease's to go back through.
+  let paidOn = today;
+  let reference: string | null = null;
+  let source: RazorpaySource | null = null;
+  if (body.method === 'RAZORPAY') {
+    source = await checkSource(tx, body, { leaseIds: [leaseId], leaseId, now });
+  } else {
+    // An ENDED lease has a last day (CHECK Lease_move_out).
+    await checkRecipientAndDay(tx, leaseId, body, {
+      lease: { ...lease, moveOutDate: lease.moveOutDate! },
+      today,
+      timeZone: settings.timezone,
+    });
+    paidOn = body.paidOn;
+    reference = body.reference ?? null;
+  }
 
   // What the tenants still owe is paid first: they're never paid back money they owe. The
   // deposit is SETTLED or absent, so nothing is swept.
@@ -123,13 +153,21 @@ async function refundInTransaction(
       amountPaise: -body.amountPaise,
       number,
       requestId: body.requestId,
-      payeeTenantId: body.payeeTenantId,
+      payeeTenantId,
       refundMethod: body.method,
-      reference: body.reference ?? null,
-      occurredOn: body.paidOn,
+      reference,
+      occurredOn: paidOn,
     },
     select: { id: true },
   });
+  // Razorpay is asked once this commits (refundCredit). Its id is the idempotency key.
+  const throughRazorpay =
+    source === null
+      ? null
+      : await tx.razorpayRefund.create({
+          data: { ...source, creditTransactionId: row.id, amountPaise: body.amountPaise },
+          select: { id: true },
+        });
   const { creditBalancePaise } = await tx.lease.update({
     where: { id: leaseId },
     data: { creditBalancePaise: { decrement: body.amountPaise } },
@@ -148,7 +186,8 @@ async function refundInTransaction(
       type: 'REFUND',
       number,
       method: body.method,
-      payeeTenantId: body.payeeTenantId,
+      payeeTenantId,
+      razorpayRefundRowId: throughRazorpay?.id ?? null,
       // The ledger rows this caused (SPEC rule 8): the REFUND, and the APPLIED rows of the
       // credit that paid unpaid invoices first.
       creditTransactionId: row.id,
@@ -162,6 +201,7 @@ async function refundInTransaction(
     refundId: row.id,
     credit: { ...credit, balancePaise: creditBalancePaise },
     created: true,
+    razorpayRefundId: throughRazorpay?.id ?? null,
   };
 }
 
@@ -177,7 +217,23 @@ export async function refundCredit(
   } catch (err) {
     throw refundRequestIdError(err) ?? err;
   }
-  return { lease: await getLease(leaseId), ...done };
+  const { razorpayRefundId, ...written } = done;
+  // Books first, then Razorpay, as refundFromDeposit.
+  const warnings =
+    razorpayRefundId !== null && done.created
+      ? await sendRazorpayRefund(razorpayRefundId, {
+          actorType: claims.role,
+          actorUserId: claims.userId,
+          ip,
+        })
+      : [];
+  return {
+    lease: await getLease(leaseId),
+    ...written,
+    razorpayRefund:
+      razorpayRefundId === null ? null : (await readRazorpayRefundView(razorpayRefundId)).view,
+    warnings,
+  };
 }
 
 // The money is owed to the tenants again, as credit, so the same rule as new credit applies:
@@ -196,12 +252,20 @@ async function reverseInTransaction(
   }
   const refund = await tx.creditTransaction.findFirst({
     where: { id: refundId, leaseId, type: 'REFUND' },
-    select: { amountPaise: true, number: true, reversedBy: { select: { id: true } } },
+    select: {
+      amountPaise: true,
+      number: true,
+      refundMethod: true,
+      reversedBy: { select: { id: true } },
+    },
   });
   if (refund === null) {
     throw notFound('Refund');
   }
   const number = refund.number!; // every REFUND has one (CHECK CreditTransaction_links)
+  if (refund.refundMethod === 'RAZORPAY') {
+    throw razorpayNotReversible(number);
+  }
   if (refund.reversedBy !== null) {
     throw alreadyReversed(number);
   }

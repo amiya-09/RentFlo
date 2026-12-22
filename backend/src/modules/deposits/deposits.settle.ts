@@ -65,6 +65,25 @@ async function settleInTransaction(
 
   const deposit = await readSettlement(tx, depositId);
   assertInSettlement(deposit.status, "it can't be settled again");
+  // A refund through Razorpay may still fail, and its money would then come back into this
+  // deposit. SETTLED is final and holds ₹0, so settling waits for Razorpay (piece 38c). Under
+  // the lock: finishing a refund takes this lease's lock too.
+  const unfinished = await tx.razorpayRefund.findMany({
+    where: { state: { in: ['REQUESTED', 'PENDING'] }, depositRefund: { depositId } },
+    select: { amountPaise: true, depositRefund: { select: { number: true } } },
+    orderBy: { requestedAt: 'asc' },
+  });
+  if (unfinished.length > 0) {
+    const names = unfinished.map(
+      (refund) => `${refund.depositRefund!.number} (${formatRupees(refund.amountPaise)})`,
+    );
+    const verb = names.length === 1 ? "isn't" : "aren't";
+    throw new AppError(
+      409,
+      `${names.join(', ')} through Razorpay ${verb} finished yet. Check, or wait: Razorpay takes up to 5 working days.`,
+      'REFUND_IN_PROGRESS',
+    );
+  }
   const settings = await readBillingSettings(tx);
   const now = new Date();
   const today = todayIn(settings.timezone, now); // after the lock (§1 "Today")

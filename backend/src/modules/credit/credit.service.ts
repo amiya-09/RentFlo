@@ -8,6 +8,12 @@ import { notFound } from '../../lib/AppError.js';
 import { toDateOnly } from '../../lib/dates.js';
 import { pageWhere, toPage, type Page, type PageQuery } from '../../lib/pagination.js';
 import { prisma } from '../../lib/prisma.js';
+import {
+  isUnfinished,
+  razorpayInfoSelect,
+  toRazorpayInfo,
+  type RazorpayRefundInfo,
+} from '../refunds/razorpayRefund.views.js';
 import { readBalancesAfter, readCreditBalance } from './credit.balance.js';
 
 // GET /leases/:id/credit (piece 24): the lease's credit balance and its statement, newest
@@ -28,8 +34,10 @@ export interface CreditEntry {
   // A REFUND (piece 27c): who got the money and how. On a REFUND_REVERSAL, the refund it undid.
   refund: CreditRefundView | null;
   reversedById: string | null; // a REFUND: the row that undid it, if any
-  // REVERSE on a refund not yet undone: POST /leases/:id/credit/refunds/:refundId/reverse
-  allowedActions: 'REVERSE'[];
+  // REVERSE a refund the Owner paid, not yet undone: POST /leases/:id/credit/refunds/:refundId/
+  // reverse. CHECK a refund through Razorpay that isn't finished (piece 38c):
+  // POST /razorpay-refunds/:refund.razorpay.id/check.
+  allowedActions: ('REVERSE' | 'CHECK')[];
 }
 
 export interface CreditRefundView {
@@ -38,6 +46,8 @@ export interface CreditRefundView {
   method: OutgoingPaymentMethod;
   reference: string | null;
   payee: { id: string; name: string };
+  // Only on a refund through Razorpay (piece 38c), so 27c's refunds read as they did.
+  razorpay?: RazorpayRefundInfo;
 }
 
 export interface LeaseCredit extends Page<CreditEntry> {
@@ -50,6 +60,7 @@ const refundSelect = {
   refundMethod: true,
   reference: true,
   payee: { select: { id: true, user: { select: { name: true } } } },
+  razorpayRefund: { select: razorpayInfoSelect },
 } satisfies Prisma.CreditTransactionSelect;
 
 type RefundRow = Prisma.CreditTransactionGetPayload<{ select: typeof refundSelect }>;
@@ -65,12 +76,29 @@ function toRefundView(row: RefundRow & { type: CreditTransactionType }): CreditR
     method: row.refundMethod!,
     reference: row.reference,
     payee: { id: row.payee.id, name: row.payee.user.name },
+    ...(row.razorpayRefund === null ? {} : { razorpay: toRazorpayInfo(row.razorpayRefund) }),
   };
+}
+
+function actionsOf(row: RefundRow & { type: CreditTransactionType; reversedBy: unknown }) {
+  const actions: CreditEntry['allowedActions'] = [];
+  if (row.type !== 'REFUND') {
+    return actions;
+  }
+  if (row.razorpayRefund === null) {
+    if (row.reversedBy === null) {
+      actions.push('REVERSE');
+    }
+  } else if (isUnfinished(row.razorpayRefund.state)) {
+    actions.push('CHECK'); // undone by the app, only when Razorpay reports it failed
+  }
+  return actions;
 }
 
 const entryInclude = {
   invoice: { select: { id: true, number: true } },
   payee: refundSelect.payee,
+  razorpayRefund: refundSelect.razorpayRefund,
   reverses: { select: { ...refundSelect, type: true } },
   reversedBy: { select: { id: true } },
   payment: {
@@ -112,7 +140,7 @@ export async function getLeaseCredit(leaseId: string, query: PageQuery): Promise
         payment: row.payment === null ? null : { id: row.payment.id, method: row.payment.method },
         refund: row.reverses === null ? toRefundView(row) : toRefundView(row.reverses),
         reversedById: row.reversedBy?.id ?? null,
-        allowedActions: row.type === 'REFUND' && row.reversedBy === null ? ['REVERSE'] : [],
+        allowedActions: actionsOf(row),
       }));
       return { balancePaise, items, nextCursor: page.nextCursor };
     },

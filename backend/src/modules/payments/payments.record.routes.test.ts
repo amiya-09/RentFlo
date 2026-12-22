@@ -114,6 +114,7 @@ describe('POST /invoices/:id/payments', () => {
       captureResolvedAt: null,
       captureResolutionNote: null,
       lateCapture: false,
+      refundablePaise: null, // offline: refunded by hand (piece 38c)
       allowedActions: ['REVERSE'],
       createdAt: expect.any(String),
     };

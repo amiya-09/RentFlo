@@ -38,7 +38,9 @@ export type ErrorCode =
   | 'PAYMENT_IN_PROGRESS' // end, back out, activate a renewal or change the deposit while the deposit invoice it stops is being paid online → check that payment, then retry. For a tenant: their own earlier payment on the invoice isn't finished → wait
   | 'PAYMENT_ARRIVED' // pay: their earlier payment on this invoice turned out to have arrived, so nothing new was started → reload the invoice
   | 'PAYMENT_NEEDS_CHECK' // pay while the Owner still has to check an earlier payment on this invoice → ask the tenant, then send confirmNeedsCheck: true
-  | 'NOT_REVERSIBLE' // reverse on an online payment: the money arrived, so it's refunded instead
+  | 'NOT_REVERSIBLE' // reverse on an online payment (the money arrived, so it's refunded instead), or on a refund through Razorpay (undone only when Razorpay reports it failed)
+  | 'REFUND_IN_PROGRESS' // a refund through Razorpay isn't finished: settle its deposit, resolve or refund its capture problem again → check it, or wait (piece 38c)
+  | 'RECORDED_BY_HAND' // refund a capture problem whose money an offline payment records by hand → reverse that payment first, or resolve the problem (piece 38c)
   | 'CREDIT_SPENT' // reverse a payment whose excess has been used as credit (the message says what to reverse first)
   | 'DEPOSIT_INVOICE' // credit note or void on a DEPOSIT invoice, which follows the deposit's own rules
   | 'DEPOSIT_SPENT' // reverse a payment whose money has left the deposit being settled (the message says what to reverse first)

@@ -1,6 +1,7 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import type { OutgoingPaymentMethod } from '../../../generated/prisma/enums.js';
 import { tenantReference } from '../payments/payments.rules.js';
+import { tenantStateOf, type TenantRefundState } from './razorpayRefund.views.js';
 
 // A refund as the tenant portal shows it (piece 37), the same from the deposit and from lease
 // credit: both ledgers have these columns.
@@ -12,6 +13,7 @@ export const myRefundSelect = {
   reference: true,
   payeeTenantId: true,
   payee: { select: { user: { select: { name: true } } } },
+  razorpayRefund: { select: { state: true } }, // piece 38c
 } satisfies Prisma.DepositTransactionSelect & Prisma.CreditTransactionSelect;
 
 type MyRefundRow = Prisma.DepositTransactionGetPayload<{ select: typeof myRefundSelect }>;
@@ -24,6 +26,8 @@ export interface MyRefundView {
   reference: string | null;
   payee: { name: string; isMe: boolean };
   undone: boolean;
+  // Only on a refund through Razorpay (piece 38c): how far it got. Never Razorpay's ids.
+  razorpay?: { state: TenantRefundState };
 }
 
 // `row` is a REFUND, whose number, method and payee are always set (CHECK).
@@ -35,5 +39,8 @@ export function toMyRefund(row: MyRefundRow, tenantId: string, undone: boolean):
     reference: isMe ? tenantReference(row.reference) : null,
     payee: { name: row.payee!.user.name, isMe },
     undone,
+    ...(row.razorpayRefund === null
+      ? {}
+      : { razorpay: { state: tenantStateOf(row.razorpayRefund.state) } }),
   };
 }

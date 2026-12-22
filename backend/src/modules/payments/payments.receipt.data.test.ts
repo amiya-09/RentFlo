@@ -37,6 +37,7 @@ function row(
     reference: 'UTR 4021 7788 1290',
     reversedAt: null,
     paidBy: { user: { name: 'Priya Sharma' } },
+    razorpayRefunds: [],
     invoice: {
       number: 'INV-2026-000901',
       type: 'RENT',
@@ -74,6 +75,7 @@ describe('receiptData', () => {
         { label: 'Applied to INV-2026-000901', amount: '₹10,000' },
         { label: "Added to the lease's credit", amount: '₹5,000' },
       ],
+      refunds: [],
     });
   });
 

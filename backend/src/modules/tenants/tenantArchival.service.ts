@@ -83,7 +83,23 @@ async function readBlockers(tx: Prisma.TransactionClient, tenantId: string, toda
     select: { moveOutDate: true, flat: { select: { number: true } } },
     orderBy: { id: 'asc' },
   });
-  return { leases, invoices, deposits, credits, living };
+  // Refunds through Razorpay not finished yet (piece 38c): one that fails puts the money back on
+  // the lease, so the tenants would be owed it again.
+  const razorpayRefunds = await tx.razorpayRefund.findMany({
+    where: {
+      state: { in: ['REQUESTED', 'PENDING'] },
+      OR: [
+        { depositRefund: { deposit: { lease: onTheLease } } },
+        { creditRefund: { lease: onTheLease } },
+      ],
+    },
+    select: {
+      depositRefund: { select: { number: true } },
+      creditRefund: { select: { number: true } },
+    },
+    orderBy: { requestedAt: 'asc' },
+  });
+  return { leases, invoices, deposits, credits, living, razorpayRefunds };
 }
 
 // ReturnType<F> is the type a function returns; Awaited<P> unwraps a Promise. Together
@@ -99,7 +115,14 @@ function listed(items: string[]): string {
 }
 
 // One message naming every reason, or null when nothing blocks.
-function blockedMessage({ leases, invoices, deposits, credits, living }: Blockers): string | null {
+function blockedMessage({
+  leases,
+  invoices,
+  deposits,
+  credits,
+  living,
+  razorpayRefunds,
+}: Blockers): string | null {
   const reasons: string[] = [];
   const fixes: string[] = [];
   if (living.length > 0) {
@@ -135,6 +158,14 @@ function blockedMessage({ leases, invoices, deposits, credits, living }: Blocker
     );
     reasons.push(`credit not refunded: ${listed(names)}`);
     fixes.push('refund the credit');
+  }
+  if (razorpayRefunds.length > 0) {
+    // A deposit or credit refund: one of the two is always set (the query's OR).
+    const names = razorpayRefunds.map(
+      (refund) => (refund.depositRefund ?? refund.creditRefund)!.number!,
+    );
+    reasons.push(`refunds through Razorpay in progress: ${listed(names)}`);
+    fixes.push('wait for Razorpay to finish the refunds');
   }
   if (reasons.length === 0) {
     return null;

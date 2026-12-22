@@ -68,7 +68,7 @@ describe('POST /payments/:id/resolve-capture-problem', () => {
       captureProblem: expect.stringContaining('₹4,000'),
       captureResolvedAt: null,
       captureResolutionNote: null,
-      allowedActions: ['RESOLVE_CAPTURE_PROBLEM'],
+      allowedActions: ['RESOLVE_CAPTURE_PROBLEM', 'REFUND_CAPTURE_PROBLEM'],
     });
 
     const res = await resolve(flagged, { note: `  ${NOTE} ` });

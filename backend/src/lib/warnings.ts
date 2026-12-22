@@ -10,7 +10,9 @@ export type WarningCode =
   | 'UNBILLED_MONTHS' // ending a lease with months that never got a rent invoice (piece 26)
   | 'MOVE_OUT_DIFFERS_FROM_NOTICE' // ending on another day than the notice said (piece 26)
   | 'BACKDATED_START' // activation billed only the current month of a lease that began earlier (piece 22)
-  | 'UNPAID_INVOICES'; // a deposit settled while the tenants still owe what it couldn't pay (piece 27b)
+  | 'UNPAID_INVOICES' // a deposit settled while the tenants still owe what it couldn't pay (piece 27b)
+  | 'RAZORPAY_REFUSED' // a refund through Razorpay was refused when asked, and undone at once (piece 38c)
+  | 'RAZORPAY_NO_ANSWER'; // a refund through Razorpay is recorded, but Razorpay didn't answer: the poll asks again (piece 38c)
 
 export interface Warning {
   code: WarningCode;

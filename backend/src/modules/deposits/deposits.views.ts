@@ -24,6 +24,12 @@ import {
   type DepositOutcome,
   type DepositTotals,
 } from './deposits.rules.js';
+import {
+  isUnfinished,
+  razorpayInfoSelect,
+  toRazorpayInfo,
+  type RazorpayRefundInfo,
+} from '../refunds/razorpayRefund.views.js';
 
 // What the deposit list and the settlement screen show (piece 27b). One call gives the screen
 // everything: what is held, what the lease owes with a proposed deduction for each invoice,
@@ -92,6 +98,7 @@ export const depositDetailSelect = {
           invoice: { select: { id: true, number: true, type: true } },
         },
       },
+      razorpayRefund: { select: razorpayInfoSelect }, // piece 38c
     },
   },
 } satisfies Prisma.DepositSelect;
@@ -117,9 +124,10 @@ export interface DepositListItem {
 // What the Owner can do, named after the endpoints. Worked out from the same plan the actions
 // check against, so a button shown is a button that works.
 export type DepositAction = 'DEDUCT' | 'REFUND' | 'SETTLE';
-// A DEDUCTION: POST /payments/:paymentId/reverse. A REFUND (piece 27c):
-// POST /deposits/:id/refunds/:refundId/reverse.
-export type DepositEntryAction = 'REVERSE';
+// REVERSE a DEDUCTION: POST /payments/:paymentId/reverse. A REFUND the Owner paid (piece 27c):
+// POST /deposits/:id/refunds/:refundId/reverse. CHECK a refund through Razorpay that isn't
+// finished (piece 38c): POST /razorpay-refunds/:razorpay.id/check.
+export type DepositEntryAction = 'REVERSE' | 'CHECK';
 
 // A lease of the renewal chain, for a link: "from the lease of 1 Nov 2025".
 export interface ChainLeaseLink {
@@ -150,6 +158,9 @@ export interface DepositEntryView {
   payee: { id: string; name: string } | null;
   reversesId: string | null; // a REFUND_REVERSAL: the refund it undoes
   reversedById: string | null; // a REFUND: the row that undid it, if any
+  // Only on a refund through Razorpay (piece 38c): where Razorpay stands with it. Left out on
+  // every other row, rather than null, so the rows of piece 27c read exactly as they did.
+  razorpay?: RazorpayRefundInfo;
   // Transfers (piece 28): a TRANSFER_IN came from the lease this one renews, a TRANSFER_OUT
   // went to its renewal. Null on every other row.
   fromLease: ChainLeaseLink | null;
@@ -224,10 +235,15 @@ function toEntries(row: DepositDetailRow): DepositEntryView[] {
   return row.transactions.map((entry): DepositEntryView => {
     balance += entry.amountPaise;
     const { payment } = entry;
+    // A refund through Razorpay is undone by the app, only when Razorpay reports it failed.
     const undoable =
       settling &&
       ((entry.type === 'DEDUCTION' && payment !== null && payment.status === 'SUCCEEDED') ||
-        (entry.type === 'REFUND' && entry.reversedBy === null));
+        (entry.type === 'REFUND' && entry.reversedBy === null && entry.razorpayRefund === null));
+    const actions: DepositEntryAction[] = undoable ? ['REVERSE'] : [];
+    if (entry.razorpayRefund !== null && isUnfinished(entry.razorpayRefund.state)) {
+      actions.push('CHECK');
+    }
     return {
       id: entry.id,
       type: entry.type,
@@ -252,9 +268,10 @@ function toEntries(row: DepositDetailRow): DepositEntryView[] {
       payee: entry.payee === null ? null : { id: entry.payee.id, name: entry.payee.user.name },
       reversesId: entry.reversesId,
       reversedById: entry.reversedBy?.id ?? null,
+      ...(entry.razorpayRefund === null ? {} : { razorpay: toRazorpayInfo(entry.razorpayRefund) }),
       fromLease: entry.type === 'TRANSFER_IN' ? previous : null,
       toLease: entry.type === 'TRANSFER_OUT' ? renewal : null,
-      allowedActions: undoable ? ['REVERSE'] : [],
+      allowedActions: actions,
     };
   });
 }
@@ -300,7 +317,11 @@ export function toDepositDetail(row: DepositDetailRow, unpaid: UnpaidRow[]): Dep
     if (plan.refundDuePaise > 0) {
       allowedActions.push('REFUND');
     }
-    if (plan.canSettle) {
+    // Not while a refund through Razorpay may still fail and bring money back (piece 38c).
+    const waiting = row.transactions.some(
+      (entry) => entry.razorpayRefund !== null && isUnfinished(entry.razorpayRefund.state),
+    );
+    if (plan.canSettle && !waiting) {
       allowedActions.push('SETTLE');
     }
   }

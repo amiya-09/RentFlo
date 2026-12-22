@@ -181,11 +181,12 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | Security | `body-parser` 2.4.0 (one request could stop the API) and the other `npm audit` findings with a fix in range | `a41e027` | 1153 |
 | 37 | Portal: `GET /me/leases/:id/deposit`, `GET /me/leases/:id/credit`; deposit and credit on `/me/leases` | `1a9e643` | 1180 |
 | 38a (db) | Refunds through Razorpay, groundwork: `RazorpayRefund`, `Payment_not_refunded`, the client's `refundPayment` and `fetchPaymentRefunds`, `finishRazorpayRefund` (no endpoint yet) | `884dff8` | 1223 |
-| 38b | Hearing back about refunds: the webhook's `refund.*` events, the `reconcile-refunds` poll, `POST /razorpay-refunds/:id/check` | the commit that added this row | 1251 |
+| 38b | Hearing back about refunds: the webhook's `refund.*` events, the `reconcile-refunds` poll, `POST /razorpay-refunds/:id/check` | `d489071` | 1251 |
+| 38c | Refunds through Razorpay from the app: `method: 'RAZORPAY'` on deposit and credit refunds, `POST /payments/:id/refund-capture-problem`, the settle, resolve and archive guards, the views, the portal and the receipt line | the commit that added this row | 1278 |
 
 **Next:**
-- **38c:** RAZORPAY as a refund method on the deposit and credit endpoints (a Zod union on `method`, manual bodies unchanged), `POST /payments/:id/refund-capture-problem` with race R-cpdbl, `resolve-capture-problem` refused with `REFUND_IN_PROGRESS` while a refund is unfinished, the settle and archive guards, the receipt line, the views and the portal. About 45 tests. The plan, with the four changes approved on 2026-12-22, is in ARCHITECTURE §5 "Refunds through Razorpay" and Notion.
-- **Then the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
+- **Phase 5 is complete with 38c.** Still to do by me: the real test-mode run of refunds through Razorpay (the steps are in the 38c report): add `refund.created`, `refund.processed` and `refund.failed` to the dashboard webhook; a credit refund; a deposit refund through a recent rent payment; the poll finishing one with the webhook off; an amount above the payment's room refused by us; what Razorpay answers for a repeated idempotency key.
+- **Next, the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
 - Tenant email change is a later piece.
 
 ## 4. Auth design, pieces 1–7 (short)
@@ -491,6 +492,8 @@ Details and reasons are in ARCHITECTURE §1 (locks, "today", money), §2.4–2.7
 
 **Phase 5 (pieces 30–):**
 - A lesson, not a new feature: give each discriminant value its own union member. With `{ status: 'pending' | 'processed' } | { status: 'failed'; reason }`, ruling out `'pending'` and then `'processed'` still leaves the first member, because it isn't *exactly* either literal, so `report.reason` doesn't compile (`RefundReport` in `razorpayRefund.finish.ts`, piece 38a)
+- `z.discriminatedUnion('method', [manual, razorpay])`: the runtime side of a discriminated union. Zod reads `method` first and checks the body against that one member only, so its errors are about the right fields; `z.infer` gives the TypeScript union, which must be narrowed (`body.method === 'RAZORPAY'`) before `body.payeeTenantId` or `body.sourcePaymentId` compiles (`refundBodySchema` in `refunds.schemas.ts`, piece 38c)
+- A conditional spread for an optional property: `...(row.razorpayRefund === null ? {} : { razorpay: … })` adds the key only when there is something to say, so the type is `razorpay?: …` and older responses keep their exact shape (`deposits.views.ts`, `credit.service.ts`, `myRefunds.ts`, piece 38c)
 
 ## 9. Open items and known risks
 
@@ -516,8 +519,8 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
     - Roommates are asked too, because it's the same bill. Only this invoice counts, not the whole lease.
     - Checked before the Razorpay order is created, so a refusal leaves nothing behind. `canPay` stays true.
     - *Why not refuse:* the rest of the bill couldn't be paid online until the Owner acts, and the tenant would be overdue for something they didn't cause.
-  - **The REFUNDED receipt is gone (38a):** no payment is REFUNDED any more (`Payment_not_refunded`). 38c prints one line per refund through Razorpay instead ("Razorpay sent ₹5,000 back to the same account on 22 Dec 2026 as a refund of the lease's deposit (RFD-…)"), and the receipt stays valid.
-  - **38 adds refunding it.** Only an *unresolved* one: a resolved one has been dealt with, perhaps by recording it by hand. One recorded by hand but not resolved yet is still a trap: nothing links the two rows except that reference, so 38c refuses with 409 `RECORDED_BY_HAND` when a SUCCEEDED payment's reference holds the `pay_…` id. **38a:** at most one unfinished or processed refund per payment (`RazorpayRefund_one_capture_refund`), and a processed one resolves the problem.
+  - **The REFUNDED receipt is gone (38a):** no payment is REFUNDED any more (`Payment_not_refunded`). 38c prints one line per refund through Razorpay instead ("Razorpay sent ₹5,000 back to the same account on 22 December 2026 as a refund of the lease's deposit (RFD-…)"), and the receipt stays valid. **Done in piece 38c.**
+  - **38 adds refunding it.** Only an *unresolved* one: a resolved one has been dealt with, perhaps by recording it by hand. One recorded by hand but not resolved yet is still a trap: nothing links the two rows except that reference, so 38c refuses with 409 `RECORDED_BY_HAND` when a SUCCEEDED payment's reference holds the `pay_…` id. **38a:** at most one unfinished or processed refund per payment (`RazorpayRefund_one_capture_refund`), and a processed one resolves the problem. **Done in piece 38c:** `POST /payments/:id/refund-capture-problem`, `RECORDED_BY_HAND`, race R-cpdbl, and resolving refused with `REFUND_IN_PROGRESS` while its refund is unfinished.
 
 - **A webhook payment that fails our schema (32b, decided 2026-12-19)** is stored on its `WebhookEvent` (with `error`) and logged, then answered 200, like an unknown event type. Never 500: repeated failures make Razorpay disable the webhook. **Done in piece 32b** (ARCHITECTURE §4.4). The poll (34b) may stay loud, and does: the client throws a plain `Error`.
 - **The real run: done 2026-12-21, all six scenarios passed** (on my dev database, with Razorpay in test mode).

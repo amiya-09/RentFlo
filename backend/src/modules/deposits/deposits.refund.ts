@@ -8,13 +8,21 @@ import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { formatRupees } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
 import { lockTenantsForShare } from '../../lib/tenantLocks.js';
+import type { Warning } from '../../lib/warnings.js';
 import { applyLeaseCredit } from '../credit/credit.apply.js';
 import { lockLeaseChain, readLeaseChain } from '../leases/leases.chain.js';
 import { lockLeaseForUpdate } from '../leases/leases.locks.js';
 import {
+  readRazorpayRefundView,
+  type RazorpayRefundView,
+} from '../refunds/razorpayRefund.check.js';
+import { sendRazorpayRefund } from '../refunds/razorpayRefund.send.js';
+import { checkSource, sourcePayer, type RazorpaySource } from '../refunds/razorpayRefund.source.js';
+import {
   alreadyReversed,
   checkRecipientAndDay,
   findRefundReplay,
+  razorpayNotReversible,
   refundRequestIdError,
 } from '../refunds/refunds.checks.js';
 import type { RefundBody, ReverseRefundBody } from '../refunds/refunds.schemas.js';
@@ -41,6 +49,15 @@ export interface RefundResult {
   deposit: DepositDetail;
   refundId: string; // its row in deposit.statement
   created: boolean; // false: this requestId was used before, and that refund is returned
+  // Through Razorpay (piece 38c): where Razorpay stands with it now. null for one the Owner paid.
+  razorpayRefund: RazorpayRefundView | null;
+  warnings: Warning[]; // RAZORPAY_REFUSED (undone at once) or RAZORPAY_NO_ANSWER
+}
+
+interface Written {
+  refundId: string;
+  created: boolean;
+  razorpayRefundId: string | null; // its RazorpayRefund, when it goes through Razorpay
 }
 
 // "INV-2026-000012", "INV-2026-000012 and INV-2026-000013", "INV-2026-000012 and 2 more"
@@ -57,7 +74,7 @@ async function refundInTransaction(
   body: RefundBody,
   claims: AccessTokenClaims,
   ip: string,
-): Promise<{ refundId: string; created: boolean }> {
+): Promise<Written> {
   // Unlocked: only to learn which leases to lock. A deposit never moves to another lease, and a
   // lease's chain never changes. The whole chain, because what can be refunded depends on what
   // the older leases still owe (piece 28c): a charge raised on one meanwhile would be refunded.
@@ -70,7 +87,10 @@ async function refundInTransaction(
   }
   const { leaseId } = target;
   const chain = await readLeaseChain(tx, leaseId);
-  await lockTenantsForShare(tx, [body.payeeTenantId]);
+  // Through Razorpay the payee is whoever made the payment it goes back through.
+  const payeeTenantId =
+    body.method === 'RAZORPAY' ? await sourcePayer(tx, body) : body.payeeTenantId;
+  await lockTenantsForShare(tx, [payeeTenantId]);
   await lockLeaseChain(
     tx,
     chain.map((lease) => lease.id),
@@ -80,7 +100,7 @@ async function refundInTransaction(
   // now (the deposit settled meanwhile, say).
   const replay = await findRefundReplay(tx, { kind: 'DEPOSIT', depositId }, body);
   if (replay) {
-    return { refundId: replay.id, created: false };
+    return { refundId: replay.id, created: false, razorpayRefundId: replay.razorpayRefundId };
   }
 
   const deposit = await readSettlement(tx, depositId);
@@ -92,13 +112,25 @@ async function refundInTransaction(
   const settings = await readBillingSettings(tx);
   const now = new Date();
   const today = todayIn(settings.timezone, now); // after the locks (§1 "Today")
-  // A deposit is IN_SETTLEMENT only once its lease has ENDED, which has a last day (CHECK
-  // Lease_move_out).
-  await checkRecipientAndDay(tx, leaseId, body, {
-    lease: { ...lease, moveOutDate: lease.moveOutDate! },
-    today,
-    timeZone: settings.timezone,
-  });
+  // Through Razorpay: today, no reference, and a payment of this chain's to go back through.
+  // A payment on an older lease of the chain is fine: its lease is locked too.
+  let paidOn = today;
+  let reference: string | null = null;
+  let source: RazorpaySource | null = null;
+  if (body.method === 'RAZORPAY') {
+    const leaseIds = chain.map((link) => link.id);
+    source = await checkSource(tx, body, { leaseIds, leaseId, now });
+  } else {
+    // A deposit is IN_SETTLEMENT only once its lease has ENDED, which has a last day (CHECK
+    // Lease_move_out).
+    await checkRecipientAndDay(tx, leaseId, body, {
+      lease: { ...lease, moveOutDate: lease.moveOutDate! },
+      today,
+      timeZone: settings.timezone,
+    });
+    paidOn = body.paidOn;
+    reference = body.reference ?? null;
+  }
 
   // Waiting credit first, as settling will apply it: it pays what's owed and the rest joins
   // the deposit, where this refund can pay it back. Its own transaction would trap the Owner
@@ -128,11 +160,24 @@ async function refundInTransaction(
     amountPaise: body.amountPaise,
     number,
     requestId: body.requestId,
-    payeeTenantId: body.payeeTenantId,
+    payeeTenantId,
     refundMethod: body.method,
-    reference: body.reference ?? null,
-    occurredOn: body.paidOn,
+    reference,
+    occurredOn: paidOn,
   });
+  // Razorpay is asked once this commits (refundFromDeposit). Its id is the idempotency key.
+  const throughRazorpay =
+    source === null
+      ? null
+      : await tx.razorpayRefund.create({
+          data: {
+            paymentId: source.paymentId,
+            razorpayPaymentId: source.razorpayPaymentId,
+            depositTransactionId: entry.depositTransactionId,
+            amountPaise: body.amountPaise,
+          },
+          select: { id: true },
+        });
 
   await recordAudit(tx, {
     actorType: claims.role,
@@ -147,7 +192,8 @@ async function refundInTransaction(
       leaseId,
       number,
       method: body.method,
-      payeeTenantId: body.payeeTenantId,
+      payeeTenantId,
+      razorpayRefundRowId: throughRazorpay?.id ?? null,
       // The ledger rows this caused (SPEC rule 8): the REFUND, and the APPLIED rows and both
       // rows of a sweep from the waiting credit applied first.
       refund: entry,
@@ -155,7 +201,11 @@ async function refundInTransaction(
       creditSweep: sweep,
     },
   });
-  return { refundId: entry.depositTransactionId, created: true };
+  return {
+    refundId: entry.depositTransactionId,
+    created: true,
+    razorpayRefundId: throughRazorpay?.id ?? null,
+  };
 }
 
 export async function refundFromDeposit(
@@ -170,7 +220,24 @@ export async function refundFromDeposit(
   } catch (err) {
     throw refundRequestIdError(err) ?? err;
   }
-  return { deposit: await getDeposit(depositId), ...done };
+  const { razorpayRefundId, ...written } = done;
+  // Books first, then Razorpay (ARCHITECTURE §5 "Refunds through Razorpay"). Only when made now:
+  // a retry gets where it stands, and the poll sends one that was never sent.
+  const warnings =
+    razorpayRefundId !== null && done.created
+      ? await sendRazorpayRefund(razorpayRefundId, {
+          actorType: claims.role,
+          actorUserId: claims.userId,
+          ip,
+        })
+      : [];
+  return {
+    deposit: await getDeposit(depositId),
+    ...written,
+    razorpayRefund:
+      razorpayRefundId === null ? null : (await readRazorpayRefundView(razorpayRefundId)).view,
+    warnings,
+  };
 }
 
 // For a wrong amount, the wrong roommate, or a transfer that bounced: the opposite row goes in
@@ -198,12 +265,20 @@ async function reverseInTransaction(
 
   const refund = await tx.depositTransaction.findFirst({
     where: { id: refundId, depositId, type: 'REFUND' },
-    select: { amountPaise: true, number: true, reversedBy: { select: { id: true } } },
+    select: {
+      amountPaise: true,
+      number: true,
+      refundMethod: true,
+      reversedBy: { select: { id: true } },
+    },
   });
   if (refund === null) {
     throw notFound('Refund');
   }
   const number = refund.number!; // every REFUND has one (CHECK DepositTransaction_links)
+  if (refund.refundMethod === 'RAZORPAY') {
+    throw razorpayNotReversible(number);
+  }
   if (refund.reversedBy !== null) {
     throw alreadyReversed(number);
   }

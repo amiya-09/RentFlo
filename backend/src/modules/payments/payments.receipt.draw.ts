@@ -77,6 +77,10 @@ export function renderReceipt(data: ReceiptData): Promise<Buffer> {
       write(label, 'regular', 10, GREY, LEFT + 12, y, { width: 300 });
       y = write(amount, 'regular', 10, 'black', RIGHT - 180, y, right) + 4;
     }
+    // Refunds through Razorpay (piece 38c), each a sentence of its own.
+    for (const sentence of data.refunds) {
+      y = write(sentence, 'regular', 10, 'black', LEFT, y + 8, { width: WIDTH });
+    }
 
     const footer = 'This receipt was created by computer and needs no signature.';
     write(footer, 'regular', 8, GREY, LEFT, y + 26, { width: WIDTH });

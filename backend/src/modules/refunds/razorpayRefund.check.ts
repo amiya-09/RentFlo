@@ -37,7 +37,7 @@ export type RazorpayRefundCheck = { razorpayRefund: RazorpayRefundView; problem:
   | { kind: 'CAPTURE_PROBLEM'; payment: PaymentListItem }
 );
 
-async function readView(refundId: string) {
+export async function readRazorpayRefundView(refundId: string) {
   const row = await prisma.razorpayRefund.findUniqueOrThrow({
     where: { id: refundId },
     select: {
@@ -92,7 +92,7 @@ export async function checkRazorpayRefund(
   const problem = outcome.outcome === 'CONFLICT' ? outcome.problem : null;
 
   // What's stored now, not what this check did: right also when a webhook finished it first.
-  const { row, view } = await readView(refundId);
+  const { row, view } = await readRazorpayRefundView(refundId);
   const base = { razorpayRefund: view, problem };
   if (row.depositRefund !== null) {
     return { ...base, kind: 'DEPOSIT', deposit: await getDeposit(row.depositRefund.depositId) };

@@ -104,6 +104,12 @@ type Undone =
   | { kind: 'CREDIT'; creditTransactionId: string; type: 'REFUND_REVERSAL' | 'REFUND_RETURN' }
   | { kind: 'NOTHING' }; // a capture problem: its money was never in our books
 
+// Razorpay's words end a sentence of ours, and its descriptions don't always end in a full stop.
+export function withFullStop(text: string): string {
+  const trimmed = text.trim();
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
 // Puts the money back where the refund took it from. The reason is the app's own wording with
 // Razorpay's, never anything a person typed.
 async function undo(
@@ -113,7 +119,7 @@ async function undo(
   today: Date,
 ): Promise<{ undone: Undone; creditApplied: CreditApplication[] }> {
   const amountPaise = refund.amountPaise;
-  const note = `Razorpay couldn't send it: ${reason}`;
+  const note = `Razorpay couldn't send it: ${withFullStop(reason)}`;
   const { depositRefund, creditRefund } = refund;
 
   // A deposit still being settled takes it back, as 27c's reversal does.

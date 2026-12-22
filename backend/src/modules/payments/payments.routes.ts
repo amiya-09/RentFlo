@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../../middleware/requireAuth.js';
+import { refundCaptureProblemHandler } from '../refunds/razorpayRefunds.controller.js';
 import {
   checkPaymentHandler,
   getReceiptHandler,
@@ -20,3 +21,4 @@ paymentsRouter.get('/:id/receipt', getReceiptHandler);
 paymentsRouter.post('/:id/check', checkPaymentHandler);
 paymentsRouter.post('/:id/reverse', reversePaymentHandler);
 paymentsRouter.post('/:id/resolve-capture-problem', resolveCaptureProblemHandler);
+paymentsRouter.post('/:id/refund-capture-problem', refundCaptureProblemHandler); // piece 38c

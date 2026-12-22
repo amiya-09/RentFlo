@@ -171,7 +171,7 @@ describe('failed', () => {
     expect(rows.find((row) => row.type === 'REFUND_REVERSAL')).toMatchObject({
       amountPaise: 300_000,
       reversesId: ledgerId,
-      reason: "Razorpay couldn't send it: The beneficiary account is closed",
+      reason: "Razorpay couldn't send it: The beneficiary account is closed.", // a full stop added
     });
     expect(await stateOf(charge)).toEqual(['PAID', 100_000]);
     expect(await creditOn(s.leaseId)).toBe(200_000);
@@ -221,7 +221,7 @@ describe('failed after processed', () => {
     expect(returned).toMatchObject({
       amountPaise: 1_000_000,
       reason:
-        "Razorpay couldn't send it: Refund reversed by the bank The deposit was settled meanwhile, so the money is credit on the lease.",
+        "Razorpay couldn't send it: Refund reversed by the bank. The deposit was settled meanwhile, so the money is credit on the lease.",
     });
     const row = await razorpayRefundOf(id);
     expect(row).toMatchObject({ state: 'FAILED', returnCreditTransactionId: returned!.id });
@@ -358,11 +358,15 @@ describe('a capture problem`s refund', () => {
     });
   });
 
+  // Since 38c the API refuses to resolve a problem while its refund is on its way
+  // (REFUND_IN_PROGRESS), so this is written straight to the row: the second layer still holds.
   it('already resolved by hand: processed doesn`t overwrite the Owner`s note', async () => {
-    const { s, paymentId, refundId } = await problemRefund();
+    const { paymentId, refundId } = await problemRefund();
     const note = 'Checked in the dashboard: refunded there';
-    const res = await api(s.owner).post(`/payments/${paymentId}/resolve-capture-problem`, { note });
-    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    await prisma.payment.update({
+      where: { id: paymentId },
+      data: { captureResolvedAt: new Date(), captureResolutionNote: note },
+    });
     await finish(refundId, { status: 'processed', razorpayRefundId: 'rfnd_K' });
     expect(await prisma.payment.findUniqueOrThrow({ where: { id: paymentId } })).toMatchObject({
       captureResolutionNote: note,

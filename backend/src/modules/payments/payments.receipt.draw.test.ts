@@ -20,6 +20,7 @@ const DATA: ReceiptData = {
     { label: 'Applied to INV-2026-000901', amount: '₹10,000' },
     { label: "Added to the lease's credit", amount: '₹5,000' },
   ],
+  refunds: [],
 };
 const REVERSED: ReceiptData = {
   ...DATA,

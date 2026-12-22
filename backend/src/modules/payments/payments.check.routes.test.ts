@@ -159,7 +159,7 @@ describe('POST /payments/:id/check', () => {
       payment: {
         status: 'FAILED',
         captureProblem: expect.stringContaining('₹1 '),
-        allowedActions: ['RESOLVE_CAPTURE_PROBLEM'],
+        allowedActions: ['RESOLVE_CAPTURE_PROBLEM', 'REFUND_CAPTURE_PROBLEM'],
       },
       invoice: { paidPaise: 0, pendingPaise: 0 },
     });

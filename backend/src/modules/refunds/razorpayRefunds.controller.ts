@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { clientIp } from '../../lib/clientIp.js';
 import { parseIdParam } from '../../lib/validation.js';
 import { getAuth } from '../../middleware/requireAuth.js';
+import { refundCaptureProblem } from './captureProblemRefund.js';
 import { checkRazorpayRefund } from './razorpayRefund.check.js';
 
 // POST /razorpay-refunds/:id/check, no body. 200 { kind, razorpayRefund, problem, and the
@@ -9,4 +10,11 @@ import { checkRazorpayRefund } from './razorpayRefund.check.js';
 export async function checkRazorpayRefundHandler(req: Request, res: Response): Promise<void> {
   const refundId = parseIdParam(req.params, 'Refund');
   res.status(200).json(await checkRazorpayRefund(refundId, getAuth(req), clientIp(req)));
+}
+
+// POST /payments/:id/refund-capture-problem, no body (on the payments router). 201 { payment,
+// razorpayRefund, warnings }.
+export async function refundCaptureProblemHandler(req: Request, res: Response): Promise<void> {
+  const paymentId = parseIdParam(req.params, 'Payment');
+  res.status(201).json(await refundCaptureProblem(paymentId, getAuth(req), clientIp(req)));
 }

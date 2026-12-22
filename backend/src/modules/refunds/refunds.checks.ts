@@ -3,7 +3,7 @@ import { AppError, validationFailed, type ErrorDetail } from '../../lib/AppError
 import type { LeaseEndReason } from '../../../generated/prisma/enums.js';
 import { toDateOnly, todayIn } from '../../lib/dates.js';
 import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
-import type { RefundBody } from './refunds.schemas.js';
+import type { ManualRefundBody, RefundBody } from './refunds.schemas.js';
 
 // What both refunds check the same way (piece 27c). PRECONDITION for every function here:
 // the caller holds the lease FOR UPDATE.
@@ -24,12 +24,13 @@ export type RefundTarget =
 
 // The refund this requestId already made, or null. A retry sends the same refund again; the
 // same id on anything else (another amount, the other kind of refund) is a client bug, refused
-// rather than answered with a refund that isn't the one being asked for.
+// rather than answered with a refund that isn't the one being asked for. `razorpayRefundId`:
+// its RazorpayRefund, when it went through Razorpay (piece 38c).
 export async function findRefundReplay(
   tx: Prisma.TransactionClient,
   target: RefundTarget,
   body: RefundBody,
-): Promise<{ id: string } | null> {
+): Promise<{ id: string; razorpayRefundId: string | null } | null> {
   const select = {
     id: true,
     amountPaise: true,
@@ -37,6 +38,7 @@ export async function findRefundReplay(
     occurredOn: true,
     payeeTenantId: true,
     reference: true,
+    razorpayRefund: { select: { id: true, paymentId: true } },
   } as const;
   const [deposit, credit] = await Promise.all([
     tx.depositTransaction.findUnique({
@@ -56,17 +58,23 @@ export async function findRefundReplay(
     target.kind === 'DEPOSIT'
       ? deposit?.depositId === target.depositId
       : credit?.leaseId === target.leaseId;
+  // Through Razorpay, the day, the payee and the reference are the app's, not the body's: the
+  // payment it goes back through is what the Owner chose.
+  const sameDetails =
+    body.method === 'RAZORPAY'
+      ? stored.razorpayRefund?.paymentId === body.sourcePaymentId
+      : stored.occurredOn.getTime() === body.paidOn.getTime() &&
+        stored.payeeTenantId === body.payeeTenantId &&
+        stored.reference === (body.reference ?? null);
   const same =
     sameTarget &&
     stored.amountPaise === -body.amountPaise &&
     stored.refundMethod === body.method &&
-    stored.occurredOn.getTime() === body.paidOn.getTime() &&
-    stored.payeeTenantId === body.payeeTenantId &&
-    stored.reference === (body.reference ?? null);
+    sameDetails;
   if (!same) {
     throw requestIdUsed();
   }
-  return { id: stored.id };
+  return { id: stored.id, razorpayRefundId: stored.razorpayRefund?.id ?? null };
 }
 
 // The same requestId sent for another lease's refund at the same moment: findRefundReplay
@@ -103,11 +111,12 @@ function firstRefundDay(lease: EndedLease, timeZone: string): { day: Date; named
 }
 
 // The recipient is on this lease, and the day is between the first refund day and today,
-// both included. All problems at once, so the form can mark every field.
+// both included. All problems at once, so the form can mark every field. A refund the Owner
+// paid themselves; one through Razorpay is checked by checkSource.
 export async function checkRecipientAndDay(
   tx: Prisma.TransactionClient,
   leaseId: string,
-  body: RefundBody,
+  body: ManualRefundBody,
   { lease, today, timeZone }: { lease: EndedLease; today: Date; timeZone: string },
 ): Promise<void> {
   const member = await tx.leaseTenant.findUnique({
@@ -141,4 +150,14 @@ export async function checkRecipientAndDay(
 
 export function alreadyReversed(number: string): AppError {
   return new AppError(409, `${number} is already reversed.`, 'INVALID_STATUS');
+}
+
+// The Owner's reversal is for a refund they paid themselves and got wrong. One through Razorpay
+// is undone by the app, once, when Razorpay reports that it failed (finishRazorpayRefund).
+export function razorpayNotReversible(number: string): AppError {
+  return new AppError(
+    409,
+    `${number} went through Razorpay, so it's undone only if Razorpay reports that it failed. Check it to see where it stands.`,
+    'NOT_REVERSIBLE',
+  );
 }

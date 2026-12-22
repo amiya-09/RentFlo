@@ -22,6 +22,19 @@ export const receiptSelect = {
   reference: true,
   reversedAt: true,
   paidBy: { select: { user: { select: { name: true } } } },
+  // Refunds through Razorpay that went back through this payment (piece 38c), oldest first.
+  // Failed ones aren't read: they never happened, as far as the payer can tell.
+  razorpayRefunds: {
+    where: { state: { not: 'FAILED' } },
+    orderBy: { requestedAt: 'asc' },
+    select: {
+      state: true,
+      amountPaise: true,
+      processedAt: true,
+      depositRefund: { select: { number: true } },
+      creditRefund: { select: { number: true } },
+    },
+  },
   invoice: {
     select: {
       number: true,
@@ -72,6 +85,10 @@ export interface ReceiptData {
   rows: { label: string; value: string }[];
   amount: string;
   split: { label: string; amount: string }[]; // where the amount went; adds up to it
+  // One sentence per refund through Razorpay that went back through this payment (piece 38c).
+  // The receipt stays valid: the money did arrive, and the refund paid out the lease's deposit
+  // or credit, not this payment.
+  refunds: string[];
 }
 
 // Every method except the two that only move money between our own ledgers. A new payment method
@@ -112,6 +129,26 @@ function stampOf(
     return { word: 'REVERSED', sentence: `REVERSED${day}. This receipt is no longer valid.` };
   }
   return null;
+}
+
+// "Razorpay sent ₹5,000 back to the same account on 22 December 2026 as a refund of the lease's
+// deposit (RFD-2026-000007)." While Razorpay is still sending it: "on its way".
+function refundSentence(
+  refund: ReceiptRow['razorpayRefunds'][number],
+  timezone: string,
+): string | null {
+  const ledger = refund.depositRefund !== null ? 'deposit' : 'credit';
+  const number = refund.depositRefund?.number ?? refund.creditRefund?.number;
+  if (number === undefined || number === null) {
+    return null; // a capture problem's refund: that payment has no receipt
+  }
+  const amount = formatRupees(refund.amountPaise);
+  const what = `a refund of the lease's ${ledger} (${number})`;
+  if (refund.state === 'PROCESSED' && refund.processedAt !== null) {
+    const day = dayLabel(todayIn(timezone, refund.processedAt));
+    return `Razorpay sent ${amount} back to the same account on ${day} as ${what}.`;
+  }
+  return `${amount} is on its way back to the same account through Razorpay, as ${what}.`;
 }
 
 // One paragraph, however it was typed: every line break in a name or an address would otherwise
@@ -164,5 +201,8 @@ export function receiptData(
     ]
       .filter(({ paise }) => paise > 0)
       .map(({ label, paise }) => ({ label, amount: formatRupees(paise) })),
+    refunds: payment.razorpayRefunds
+      .map((refund) => refundSentence(refund, settings.timezone))
+      .filter((sentence) => sentence !== null),
   };
 }

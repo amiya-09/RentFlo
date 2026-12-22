@@ -17,7 +17,9 @@ export const REFUND_METHODS = [
   'BANK_TRANSFER',
 ] as const satisfies readonly OutgoingPaymentMethod[];
 
-export const refundBodySchema = z
+// A refund the Owner paid themselves: cash, UPI or a bank transfer (27c). Exactly the body it
+// always was.
+export const manualRefundBodySchema = z
   .strictObject({
     // Made once by the form when it opens and sent with every try, so a double click or a
     // retry returns the first refund instead of paying out twice (as for payments).
@@ -41,7 +43,27 @@ export const refundBodySchema = z
     }
   });
 
-export type RefundBody = z.infer<typeof refundBodySchema>;
+// A refund Razorpay sends back through one of the payee's online payments (piece 38c): to the
+// card or UPI account the money came from. So no payee (it's whoever paid), no day (today) and
+// no reference (Razorpay's id is kept on RazorpayRefund).
+export const razorpayRefundBodySchema = z.strictObject({
+  requestId: idSchema,
+  amountPaise: positivePaiseSchema,
+  method: z.literal('RAZORPAY'),
+  sourcePaymentId: idSchema,
+});
+
+// z.discriminatedUnion picks the schema by `method` before checking anything else, so an error
+// names the fields of the body the Owner meant, not of both. The runtime side of the
+// discriminated unions TypeScript already narrows: `if (body.method === 'RAZORPAY')`.
+export const refundBodySchema = z.discriminatedUnion('method', [
+  manualRefundBodySchema,
+  razorpayRefundBodySchema,
+]);
+
+export type ManualRefundBody = z.infer<typeof manualRefundBodySchema>;
+export type RazorpayRefundBody = z.infer<typeof razorpayRefundBodySchema>;
+export type RefundBody = z.infer<typeof refundBodySchema>; // ManualRefundBody | RazorpayRefundBody
 
 // POST …/refunds/:refundId/reverse
 export const reverseRefundBodySchema = z.strictObject({ reason: reasonSchema });
