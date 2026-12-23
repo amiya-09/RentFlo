@@ -2263,3 +2263,47 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 110. Why doesn't the Owner's Check obey the poll's pause?
 111. Why answer the Owner 503 and not 429 when Razorpay rate-limits us?
 112. Razorpay not answering no longer fails the BullMQ job. What do you lose, and what replaces it?
+113. The API sends money as integer paise and people type rupees. Where does the conversion happen, and why not `Math.round(parseFloat(x) * 100)`?
+114. Why does the client wrap only a `TypeError` from `fetch` as "no connection", and let an `AbortError` through?
+115. Your frontend types mirror the backend by hand. Why not import them, and how do you notice when they drift?
+116. Why is a calendar day kept as a "YYYY-MM-DD" string in the browser instead of a `Date`?
+117. Your component tests fake `fetch`. What do they prove, and what can only a run against the real API show?
+
+## 8. Frontend (the Owner UI track, from piece 39a)
+
+The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, React Hook Form + Zod, Tailwind and shadcn/ui (Base UI). Pieces 39–51 (HANDOFF §3). This section grows with each piece; it's the technical record, as §5 is for the API.
+
+**Layout** (`frontend/src/`): `lib/` (the API client, money, dates; auth and forms from 39b and 40), `api/` (one file per area: types and TanStack Query hooks), `pages/` (one folder per area), `components/` (shared; `components/ui/` is shadcn's generated code, left as generated and outside Prettier), `test/` (helpers).
+
+**The API client** (`lib/api.ts`, piece 39a)
+- `apiFetch<T>(path, { method, body, query, headers, signal })` calls `${VITE_API_BASE_URL}/api/v1${path}`. `VITE_API_BASE_URL` is empty in development: the Vite dev server proxies `/api` and `/health` to the backend with the path unchanged, which the refresh cookie's Path needs, and the browser sees one origin, so no CORS.
+- **`credentials: 'include'`** on every request, so the refresh cookie is sent and stored also when the API is on another origin in production. Only `/api/v1/auth/*` ever receives it (the cookie's Path).
+- **Query strings** leave out `null` and `undefined` (an unset filter is absent; the API reads an empty `?status=` as a 400). A body is sent as JSON with its `Content-Type`; a request without one has none.
+- **Responses are typed, not checked.** `T` is chosen by the caller and the JSON is returned `as T`. The types are written by hand in `src/api/`, mirroring §5's views. Importing them from `backend/src` would make the frontend typecheck backend code, Prisma's generated client included. Drift is caught by typed test fixtures and the click-through after each piece.
+- **Errors are checked**, because they are the one shape read without knowing the endpoint, and may not come from the API at all:
+
+  | What happened | Thrown |
+  |---|---|
+  | A non-2xx answer in our shape `{ error: { message, code?, details? } }` | `ApiError { status, code, message, details, retryAfterSeconds }`. `details` is `[]` when the server sent none; `retryAfterSeconds` comes from `Retry-After` in whole seconds (anything else, such as an HTTP date, is ignored rather than guessed) |
+  | A non-2xx answer in any other shape (a proxy's HTML 502) | `ApiError` with "The server gave an unexpected answer (HTTP 502). Try again in a minute." |
+  | `fetch` rejected with a `TypeError`: no answer (offline, API down, CORS) | `NetworkError`, with the `TypeError` as `cause`. For a write it means "we don't know whether it was saved" |
+  | `fetch` rejected with anything else (an `AbortError` when TanStack Query cancels, a bug) | Passed on unchanged, so a cancel isn't shown as an outage and a bug isn't hidden as one |
+  | 204 | Resolves to `undefined` (`apiFetch<void>`) |
+
+- Piece 39b adds the access token and the refresh after a 401.
+
+**Money** (`lib/money.ts`, piece 39a)
+- `formatPaise`: "₹1,50,000", "₹1,500.50", "-₹500". Exactly the backend's `formatRupees` (hand-written Indian grouping, no Intl), so an amount on a page and inside a server message read the same. It throws on anything that isn't whole paise: a rounded guess would hide a bug.
+- `parseRupeesToPaise`: what someone typed → `{ ok: true, paise } | { ok: false, message }`. Accepts "15000", "15,000", "1,50,000.5", a leading ₹ and spaces; refuses a third decimal ("Use at most 2 digits after the decimal point."), more than Int32 max ("The most is ₹2,14,74,836.47."), minus signs, exponents and misplaced commas. **No floating point:** the rupee and paise digits are read separately and combined as integers, because `1.13 * 100` is `112.99999999999999`. Zero passes; whether a field allows it is the form's rule.
+- `paiseToRupeesInput`: paise → what an input starts with ("15000.50", no grouping). Reads back to the same paise.
+
+**Dates** (`lib/dates.ts`, piece 39a)
+- **A calendar day stays a "YYYY-MM-DD" string.** `new Date('2026-12-23')` is UTC midnight, which a browser west of Greenwich shows as the 22nd. `formatDate` ("23 Dec 2026") and `formatMonth` ("December 2026") work on the digits, with the backend's fixed English month names; `isIsoDate` is the backend's rule (a real calendar day in exactly that form). Each throws on a malformed value rather than showing it.
+- **Instants** (timestamps such as `processedAt`) are shown in the **Owner's time zone** from Settings, not the browser's: `formatDateTime(iso, timeZone)` → "23 Dec 2026, 4:05 pm". Intl does the zone arithmetic; only its digits are used. `todayIn(timeZone)` is the backend's `todayIn`, for a default "paid on".
+
+**Testing** (piece 39a)
+- Vitest in jsdom (`vite.config.ts`'s `test` block), Testing Library and user-event, jest-dom's matchers (`src/test/setup.ts`).
+- **No test reaches a server.** `mockApi` (`src/test/mockApi.ts`) replaces `fetch` with a table of `"METHOD /path"` → reply (one reply for every call, or a list answered in order; `{ networkError: true }` rejects as a browser does offline). It records every request, so tests check what was sent: body, headers, query, credentials. An unexpected call fails the test with its name. Vitest restores the real `fetch` after each test (`unstubGlobals`).
+- `renderWithApp` renders a screen with a fresh QueryClient (retries off) and a MemoryRouter.
+- No MSW and no Playwright for now (decided with the plan, 2026-12-23): the fake is 80 lines, and the end-to-end check is the Owner's demo run.
+- **Mutants (39a):** 20 of 20 caught. *Money:* rupees × 100 in floating point; commas kept; the Int32 limit off by one; three decimals accepted; western grouping; paise not padded; fractions formatted. *Dates:* every hundredth year a leap year; 0 instead of 12 o'clock; today in UTC; month 13 accepted; 31 days in April. *Client:* every error called a NetworkError; cookies not sent cross-origin; details dropped; any Retry-After accepted; Retry-After ignored; null sent in the query; a 204 read as JSON; a Content-Type without a body.

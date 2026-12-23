@@ -41,6 +41,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
   - **Mutation checks:** for each guard it changes one thing in the source (a scratchpad script applies a `perl` substitution, runs the test file, restores the file from a backup and checks it is byte-identical with `cmp`). Every mutant is reported: caught, or survived with the reason (a missing test, which then gets added, or an equivalent mutant that can't change any result).
   - **Races:** each race pauses one request right after it reads its rows under its lock (`pauseAfter` on a function in another module, since `vi.mock` only intercepts calls between modules), then starts the competing request. It runs **10 times on the real code and 10 times on a mutant without the lock** it's about; the mutant must fail 10/10, usually with the CHECK it would otherwise break (a 500), and the real code must pass 10/10.
   - **CHECK mutants** (migration pieces): the CHECK is swapped for a looser one on the scratch database, the constraint test must fail, then the CHECK is restored.
+- **Frontend checks** (`frontend/`, since piece 39a): `npm test` (Vitest in jsdom; every test fakes `fetch` with `src/test/mockApi.ts`, so nothing reaches a server, a database or Redis), `npm run typecheck`, `npm run lint`, `npm run format:check` and `npm run build`. Claude Code runs all of them itself, mutants included (copies of `frontend/` in the scratchpad with `node_modules` linked). It never runs the app against my dev API: each piece ends with a short click-through for me.
 - **I** apply migrations to the dev database (`npx --no-install prisma migrate dev`, then `migrate diff` for drift), run the full `npm test` from my own terminal, and do **every commit and push** myself. Claude Code stops each piece with the git commands; commit messages have **no trailer**.
 - **claude.ai** reviews the plans and reports, explains them with the hotel analogy (below), and updates Notion. **Claude Code doesn't write to Notion**; it lists what to log.
 - **Refactors go in their own commit before the feature** that needs them. Claude Code stops after the refactor with the git commands, and builds the feature after I commit.
@@ -57,7 +58,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 - End every commit command with `git --no-pager show --stat --oneline HEAD && git status --short` (the status should print nothing).
 - **When a file moves**, Claude Code uses plain `mv`. The commit's `git add` then lists both the old path (which stages the deletion) and the new one, so git records a rename.
 - **Blame ignores the formatting commit:**
-  - `.git-blame-ignore-revs` at the repo root lists `b34ae9c` (the Prettier commit, formatting only).
+  - `.git-blame-ignore-revs` at the repo root lists `b34ae9c` (the Prettier commit, formatting only) and the frontend's formatting commit (just before 39a).
   - This clone has `git config blame.ignoreRevsFile .git-blame-ignore-revs`. **A fresh clone must run that line once.** GitHub reads the file on its own.
 - Remote: **https://github.com/amiya-09/RentFlo.git**, branch `main`.
 - Local path `~/Developer/RentFlo`. Never put the repo in iCloud Drive or a synced folder (iCloud eviction once hung npm, tsc and node).
@@ -67,6 +68,8 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 ## 3. Status
 
 **Phases 1 to 5 are complete, backend only: Auth, Property and tenants, Leases without money, Billing (pieces 18–28) and Online payments (pieces 30–38). Tests: 1293 (115 files).**
+
+**The Owner UI track (frontend) has started with piece 39a.** Frontend tests: 110 (4 files).
 
 **Phase 1:**
 
@@ -185,9 +188,16 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 38c | Refunds through Razorpay from the app: `method: 'RAZORPAY'` on deposit and credit refunds, `POST /payments/:id/refund-capture-problem`, the settle, resolve and archive guards, the views, the portal and the receipt line | `90e8d59` | 1278 |
 | 38d | Razorpay's HTTP 429 as its own outcome (`GatewayBusyError`, 503 `GATEWAY_BUSY`, warning `RAZORPAY_BUSY`); both polls stop at a 429, the refund poll pauses 15/30/60 minutes; no answer and 429 no longer fail the job; error lines after an hour; log wording | `20a83c1` | 1293 |
 
+**Owner UI (frontend, pieces 39–51; plan approved 2026-12-23):**
+
+| Piece | What | Commit | Frontend tests after |
+|---|---|---|---|
+| (style) | Frontend formatted with Prettier, the backend's config; `src/components/ui` (shadcn's generated code) left as generated | the commit before 39a | — |
+| 39a | Groundwork: React Hook Form, Zod 4, Vitest + Testing Library (jsdom), Prettier; `apiFetch`, `ApiError`, `NetworkError`; `money.ts`, `dates.ts`; `mockApi`, `renderWithApp` | the commit that added this row | 110 |
+
 **Next:**
 - **Phase 5 is complete with 38d,** and the real refund run is done (2026-12-23, §9). Its one finding, Razorpay's HTTP 429, is fixed in 38d.
-- **Next, the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
+- **Owner UI track (decided 2026-12-09, planned 2026-12-23):** the Owner UI for the MVP demo, driven by `allowedActions`, `warnings` and `error.details`. Next: **39b**, auth in the browser (token in memory, single-flight refresh, login, the app shell; `Retry-After` exposed through CORS). The design is in ARCHITECTURE §8.
 - Tenant email change is a later piece.
 
 ## 4. Auth design, pieces 1–7 (short)
@@ -464,8 +474,6 @@ Details and reasons are in ARCHITECTURE §1 (locks, "today", money), §2.4–2.7
 - `Awaited<ReturnType<typeof fn>>` (`Blockers` in tenant archival)
 
 **Phase 3 (pieces 13–17):**
-- A subclass of a subclass, and the order of `instanceof` checks (38d): `GatewayBusyError extends GatewayError`, so `instanceof GatewayError` is true for both, and the more specific class is checked first. Constructor parameters with defaults (`statusCode = 502`) let the subclass pass its own to `super`.
-- A default parameter value (38d): `reconcileRazorpayRefunds(now, state = newRefundPollState())`; a caller that leaves it out gets a fresh one, so the tests that don't care stay as they were.
 - `Map<K, V>`: a typed lookup from tenant id to its locked row (`byId` in `leases.service.ts` `lockRoster`)
 - `Partial<T>`: every field optional, so `delete` is allowed (`noRent` / `noDeposit` in `leases.routes.test.ts`)
 - `Set<T>`: unique values with a fast `has` check (`seen` in `leases.schemas.ts` `rosterDuplicates`; `wantedIds` in the roster diff, `replaceLeaseTenants`)
@@ -497,6 +505,14 @@ Details and reasons are in ARCHITECTURE §1 (locks, "today", money), §2.4–2.7
 - A lesson, not a new feature: give each discriminant value its own union member. With `{ status: 'pending' | 'processed' } | { status: 'failed'; reason }`, ruling out `'pending'` and then `'processed'` still leaves the first member, because it isn't *exactly* either literal, so `report.reason` doesn't compile (`RefundReport` in `razorpayRefund.finish.ts`, piece 38a)
 - `z.discriminatedUnion('method', [manual, razorpay])`: the runtime side of a discriminated union. Zod reads `method` first and checks the body against that one member only, so its errors are about the right fields; `z.infer` gives the TypeScript union, which must be narrowed (`body.method === 'RAZORPAY'`) before `body.payeeTenantId` or `body.sourcePaymentId` compiles (`refundBodySchema` in `refunds.schemas.ts`, piece 38c)
 - A conditional spread for an optional property: `...(row.razorpayRefund === null ? {} : { razorpay: … })` adds the key only when there is something to say, so the type is `razorpay?: …` and older responses keep their exact shape (`deposits.views.ts`, `credit.service.ts`, `myRefunds.ts`, piece 38c)
+- A subclass of a subclass, and the order of `instanceof` checks (38d): `GatewayBusyError extends GatewayError`, so `instanceof GatewayError` is true for both, and the more specific class is checked first. Constructor parameters with defaults (`statusCode = 502`) let the subclass pass its own to `super`.
+- A default parameter value (38d): `reconcileRazorpayRefunds(now, state = newRefundPollState())`; a caller that leaves it out gets a fresh one, so the tests that don't care stay as they were.
+
+**Owner UI (pieces 39–):**
+- `erasableSyntaxOnly` (frontend tsconfig): TypeScript that runs once its types are deleted. So no constructor parameter properties (`constructor(public readonly status: number)` generates an assignment); `ApiError` declares its fields and assigns them (`src/lib/api.ts`, 39a)
+- A type parameter only in the return type: `apiFetch<T>(path)` has no value of type `T` to infer from, so the caller names it, and `as T` is a promise, not a check. That's why responses are typed by hand and errors (the one shape read without knowing the endpoint) are checked with Zod (39a)
+- `as const` on an object literal keeps `ok: false` a literal, so the object fits the `ParsedPaise` union; without it `ok` widens to `boolean` and doesn't (`tooLarge` in `src/lib/money.ts`, 39a)
+- The DOM's own types: `RequestInit`, `RequestInfo | URL`, `Response`, `AbortSignal`, from `lib: ["DOM"]` in the tsconfig (`apiFetch`, `mockApi`, 39a)
 
 ## 9. Open items and known risks
 
@@ -567,6 +583,8 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
 - **The deployment must ship `backend/assets/` (piece 36).** The receipt fonts are there, and `tsc` copies no assets. `lib/pdf.ts` finds the nearest `assets/fonts` at or above its own folder, so either keep `assets/` beside `dist/` or copy it into `dist/`. Both were tried with a real build (`tsc --noEmit false --outDir dist`). Without it the API stops at startup with "No assets/fonts folder above …". Keep `OFL.txt` with the fonts: the licence asks for it. There's no build script yet; `npm start` runs `tsx`. A bundler would put everything in one file: the fonts still have to be shipped.
 - **Production must restart the API and the worker automatically (decided 2026-12-20).** An uncaught error stops a Node process, and it stays down until something starts it again. Use whatever the host offers (a restart policy in Docker, systemd or the platform), for both processes, with an alert on repeated restarts. **Don't add an `uncaughtException` handler that keeps running:** after an unknown error the state can't be trusted (open transactions, held locks, half-sent answers), so stopping and starting clean is the safe answer. Little is lost: open transactions roll back, the caller can send the request again, and the next scheduled job catches up. This is what limits the next bug like the `body-parser` one: one gzip request, without a login, stopped the API (GHSA-27r3-jxmh-p828, fixed; test in `src/app.test.ts`).
 - **`npm audit` shows 3 high findings, and that's expected (2026-12-20):** `effect`, and `@prisma/config` and `prisma` because of it. Only the Prisma CLI uses them, never the API or the worker, and not in the way the bug needs. Prisma 7.10.1 pins the old version; 7.11's development builds have the fixed one. Update when 7.11 is released, then run the audit again. Not `npm audit fix --force`: it goes back to Prisma 6. For updates, skip versions under 7 days old (`npm update <packages> --before=<date>`), because hijacked releases are usually found within days.
+- **Deploying the frontend and the API: the same site (decided 2026-12-23).** The refresh cookie is `SameSite=Strict`, so the browser sends it only when the app and the API are on the same *site*: one domain, subdomains of one domain (`app.example.com` and `api.example.com`), or a reverse proxy serving `/api` from the app's own origin. On two unrelated domains the cookie is never sent and every page load lands on login. **`CORS_ORIGIN` must list the app's exact origin** (scheme, host and port), or `requireTrustedOrigin` refuses logins and refreshes with 403. Set `VITE_API_BASE_URL` to the API's origin when it isn't the app's own.
+- **Frontend `npm audit`: 9 findings, all from before piece 39a (2026-12-23).** The lockfile committed with the scaffold had 19; installing 39a's libraries updated 10 within their ranges. Left: `vite` 8.3.0–8.3.6 (critical: remote code execution through a dev server reachable from the network, which `npm run dev` isn't unless started with `--host`), `react-router` / `react-router-dom` ≤ 7.18.4 (high; both are about server-side rendering, which this app doesn't do), and `shadcn` with its own `zod` 3, `ts-morph` and `minimatch` (the CLI that adds components, a dev dependency since 39a). All have fixes in range. To do: a security commit like `a41e027`, with versions at least 7 days old.
 - **Resend must exist before the first deploy.** In production `createMailer` throws at startup, on purpose.
 - **Login lockout:** anyone who knows an email can lock that login for 15 minutes. Planned fix: a stricter per-(email+IP) limit plus a higher per-email limit as the botnet cap.
 - **IPv6 gap:** limits count per address, not per /64, so an IPv6 attacker can rotate addresses. Fix if needed: bucket by /64.

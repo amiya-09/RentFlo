@@ -1,2 +1,4 @@
 # style: format backend with prettier (formatting only, no code changes)
 b34ae9cc236a664f1826f3cc0ae30cf5a0e192d9
+# style(frontend): format with prettier (formatting only, no code changes)
+e070233eef417dfa01b8e237cd98172dc7ae762a

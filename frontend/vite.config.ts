@@ -1,7 +1,9 @@
 import path from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+// From vitest/config rather than vite: the same function, but its type also knows the `test`
+// block below, so a typo there is a type error.
+import { defineConfig } from 'vitest/config';
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -19,5 +21,15 @@ export default defineConfig({
       '/api': 'http://localhost:4000',
       '/health': 'http://localhost:4000',
     },
+  },
+  test: {
+    // A browser-like DOM (document, window, fetch's Response) for component tests.
+    environment: 'jsdom',
+    // Adds jest-dom's matchers (toBeInTheDocument, …) and cleans the DOM after each test.
+    setupFiles: ['./src/test/setup.ts'],
+    // No test may reach a real server: tests stub `fetch` (src/test/mockApi.ts). Restoring
+    // every stub after each test means one test's fake can't leak into the next.
+    unstubGlobals: true,
+    restoreMocks: true,
   },
 });
