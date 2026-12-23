@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GatewayError } from '../../lib/AppError.js';
+import { GatewayBusyError, GatewayError } from '../../lib/AppError.js';
 import { signAccessToken } from '../../lib/jwt.js';
 import { prisma } from '../../lib/prisma.js';
 import { DEPOSIT, creditOn } from '../../test/depositHelpers.js';
@@ -219,6 +219,23 @@ describe('from the deposit', () => {
     ]);
     expect(res.body.razorpayRefund).toMatchObject({ state: 'REQUESTED', razorpayRefundId: null });
     expect(res.body.deposit.balancePaise).toBe(DEPOSIT - 1_000_000); // in the books already
+  });
+
+  it('Razorpay rate-limits us (429): still 201, REQUESTED, with its own warning; the poll sends it', async () => {
+    const s = await onlineLease();
+    await s.end();
+    fakeRazorpay.answerRefunds(new GatewayBusyError(60));
+    const res = await fromDeposit(s, 1_000_000);
+    expect(res.status).toBe(201);
+    expect(res.body.warnings).toEqual([
+      {
+        code: 'RAZORPAY_BUSY',
+        message:
+          "RFD-2026-000001 is recorded, but Razorpay is getting too many requests right now, so it isn't sent yet. The app sends it within the hour; you can also check it.",
+      },
+    ]);
+    expect(res.body.razorpayRefund).toMatchObject({ state: 'REQUESTED', razorpayRefundId: null });
+    expect(res.body.deposit.balancePaise).toBe(DEPOSIT - 1_000_000);
   });
 
   it('a retry with the same requestId gets the same refund and sends nothing; another source is refused', async () => {

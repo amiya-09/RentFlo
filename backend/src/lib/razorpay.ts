@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { razorpayEnv } from '../config/razorpayEnv.js';
-import { GatewayError, PaymentRefusedError } from './AppError.js';
+import { GatewayBusyError, GatewayError, PaymentRefusedError } from './AppError.js';
 
 // The only file that talks to Razorpay (piece 32a, ARCHITECTURE §5 "The Razorpay client"),
 // behind an interface (Strategy pattern, as the Mailer): callers know PaymentGateway, and
@@ -133,6 +133,17 @@ function whyNoAnswer(err: unknown, timeoutMs: number): string {
   return err.cause instanceof Error ? `${err.message}: ${err.cause.message}` : err.message;
 }
 
+// How long Razorpay asks us to wait after a 429 (piece 38d). Its docs promise no Retry-After
+// header, so this is only used when one comes, and only in its seconds form (the other form is a
+// date). Otherwise a minute, as our own message says.
+export const DEFAULT_RETRY_AFTER_SECONDS = 60;
+
+function retryAfterOf(header: string | null): number {
+  return header !== null && /^\d+$/.test(header.trim())
+    ? Number(header.trim())
+    : DEFAULT_RETRY_AFTER_SECONDS;
+}
+
 // Razorpay said no (a 4xx). Normally our mistake, so it ends as a 500; createOrder below turns
 // the one case a tenant can do something about into an answer for them. Not exported: callers
 // only ever see AppErrors they can act on, or an Error that is a bug.
@@ -166,8 +177,9 @@ export function createRazorpayGateway({
   // One request. `what` completes "Razorpay couldn't …" in logs and errors. A body makes it a
   // POST. No retry here: whoever calls knows whether repeating is safe.
   //
-  // GatewayError (502) means trying again may help. Anything else is our bug or our config, so
-  // it's a plain Error: a 500, which errorHandler logs.
+  // GatewayError (502) means trying again may help; GatewayBusyError (503, a GatewayError too)
+  // means trying again after a while will. Anything else is our bug or our config, so it's a
+  // plain Error: a 500, which errorHandler logs.
   async function call<S extends z.ZodType>(
     what: string,
     path: string,
@@ -177,6 +189,7 @@ export function createRazorpayGateway({
   ): Promise<z.infer<S>> {
     let status: number;
     let text: string;
+    let retryAfter: string | null;
     try {
       const res = await fetch(`${baseUrl}${path}`, {
         method: body === undefined ? 'GET' : 'POST',
@@ -185,6 +198,7 @@ export function createRazorpayGateway({
         signal: AbortSignal.timeout(timeoutMs), // runs until the whole body has arrived
       });
       status = res.status;
+      retryAfter = res.headers.get('retry-after');
       text = await res.text();
     } catch (err) {
       // Logged here, because errorHandler doesn't log an AppError.
@@ -197,7 +211,15 @@ export function createRazorpayGateway({
       const { data } = errorSchema.safeParse(json);
       const said = data === undefined ? '' : ` ${data.error.code}: ${data.error.description}`;
       const message = `Razorpay couldn't ${what}: HTTP ${status}${said}`;
-      if (status === 429 || status >= 500) {
+      // A warning, not an error: Razorpay is there and asking us to slow down.
+      if (status === 429) {
+        const seconds = retryAfterOf(retryAfter);
+        console.warn(
+          `Razorpay is rate-limiting us: couldn't ${what} (HTTP 429${said}). Retry after ${seconds} s.`,
+        );
+        throw new GatewayBusyError(seconds);
+      }
+      if (status >= 500) {
         console.error(message);
         throw new GatewayError();
       }

@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GatewayError } from '../../lib/AppError.js';
+import { GatewayBusyError, GatewayError } from '../../lib/AppError.js';
 import { prisma } from '../../lib/prisma.js';
 import { settledLease, settlementLease } from '../../test/depositHelpers.js';
 import { fakeRazorpay } from '../../test/fakeRazorpay.js';
 import { addCredit, addInvoice, expectLedgerConsistent } from '../../test/invoiceHelpers.js';
 import { addOnlineOrder, fail, moneyRows } from '../../test/onlinePaymentHelpers.js';
 import { api } from '../../test/propertyHelpers.js';
-import { reconcilePending, recheckFailed } from './payments.reconcile.js';
+import { paymentPollProblem, reconcilePending, recheckFailed } from './payments.reconcile.js';
 
 // Piece 34b: the two payment jobs, called as the worker calls them. NOW is 12:00 on 17 Dec in
 // India.
@@ -22,10 +22,20 @@ vi.mock('../../lib/mailer.js', async () => {
 
 const NOW = new Date('2026-12-17T06:30:00.000Z');
 const DAY = 24 * 60; // minutes
-const NOTHING = { checked: 0, applied: 0, mismatched: 0, released: 0, unchanged: 0, failed: 0 };
+const NOTHING = {
+  checked: 0,
+  applied: 0,
+  mismatched: 0,
+  released: 0,
+  unchanged: 0,
+  noAnswer: 0,
+  rateLimited: 0,
+  errors: 0,
+};
 
 let log: ReturnType<typeof vi.spyOn>;
 let errors: ReturnType<typeof vi.spyOn>;
+let warns: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -33,6 +43,7 @@ beforeEach(() => {
   fakeRazorpay.reset();
   log = vi.spyOn(console, 'log').mockImplementation(() => {});
   errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  warns = vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
 afterEach(() => {
@@ -96,7 +107,7 @@ describe('reconcilePending', () => {
     await expectLedgerConsistent(s.leaseId);
   });
 
-  it('one that fails doesn`t stop the others; logs hold ids and counts only', async () => {
+  it('no answer about one doesn`t stop the others, and isn`t a job failure; logs hold ids and counts only', async () => {
     const s = await settlementLease();
     const invoiceId = await addInvoice(s.leaseId, 921);
     const unlucky = await addOnlineOrder(invoiceId, 123_400, { ageMinutes: 50 });
@@ -104,18 +115,61 @@ describe('reconcilePending', () => {
     fakeRazorpay.addPayment(paid.orderId);
     fakeRazorpay.failNext(new GatewayError());
 
-    expect(await reconcilePending(NOW)).toEqual({ ...NOTHING, checked: 2, applied: 1, failed: 1 });
+    const run = await reconcilePending(NOW);
+    expect(run).toEqual({ ...NOTHING, checked: 2, applied: 1, noAnswer: 1 });
+    expect(paymentPollProblem(run)).toBeNull();
     expect(await statusOf(unlucky.id)).toBe('PENDING');
     expect(await statusOf(paid.id)).toBe('SUCCEEDED');
-    expect(errors).toHaveBeenCalledWith('Payment poll: payment failed', {
-      paymentId: unlucky.id,
-      error: expect.any(String),
-    });
-    const said = JSON.stringify([...log.mock.calls, ...errors.mock.calls]);
+    expect(warns).toHaveBeenCalledWith(
+      "Payment poll: couldn't check a payment: Razorpay didn't answer. The next run asks again.",
+      { paymentId: unlucky.id },
+    );
+    expect(errors).not.toHaveBeenCalled();
+    const said = JSON.stringify([...log.mock.calls, ...errors.mock.calls, ...warns.mock.calls]);
     for (const secret of ['Priya', 'priya@', '123400', '1,234']) {
       expect(said).not.toContain(secret);
     }
     expect(await reconcilePending(NOW)).toMatchObject({ checked: 1, released: 1 }); // the retry
+  });
+
+  // Piece 38d.
+  it('a 429 stops the run: the rest aren`t asked, nothing changes, and it isn`t a job failure', async () => {
+    const s = await settlementLease();
+    const invoiceId = await addInvoice(s.leaseId, 921);
+    const first = await addOnlineOrder(invoiceId, 100_000, { ageMinutes: 50 });
+    const second = await addOnlineOrder(invoiceId, 100_000, { ageMinutes: 40 });
+    fakeRazorpay.addPayment(second.orderId);
+    fakeRazorpay.failNext(new GatewayBusyError(60));
+
+    const run = await reconcilePending(NOW);
+    expect(run).toEqual({ ...NOTHING, checked: 2, rateLimited: 2 });
+    expect(paymentPollProblem(run)).toBeNull();
+    expect(fakeRazorpay.asked).toEqual([first.orderId]);
+    expect([await statusOf(first.id), await statusOf(second.id)]).toEqual(['PENDING', 'PENDING']);
+    expect(warns).toHaveBeenCalledWith(
+      "Payment poll: couldn't check a payment: Razorpay is rate-limiting us. Stopped this run.",
+      { paymentId: first.id, notAsked: 1 },
+    );
+    expect(errors).not.toHaveBeenCalled();
+    // No pause across runs for payments: the next one asks again.
+    expect(await reconcilePending(NOW)).toMatchObject({ checked: 2, applied: 1, rateLimited: 0 });
+  });
+
+  it('an unexpected error is counted apart, and fails the job', async () => {
+    const s = await settlementLease();
+    const invoiceId = await addInvoice(s.leaseId, 921);
+    const broken = await addOnlineOrder(invoiceId, 100_000, { ageMinutes: 50 });
+    fakeRazorpay.failNext(new Error('HTTP 401'));
+
+    const run = await reconcilePending(NOW);
+    expect(run).toEqual({ ...NOTHING, checked: 1, errors: 1 });
+    expect(paymentPollProblem(run)).toBe(
+      '1 of 1 payment(s) hit an unexpected error (logged above)',
+    );
+    expect(errors).toHaveBeenCalledWith('Payment poll: unexpected error while checking a payment', {
+      paymentId: broken.id,
+      error: 'HTTP 401',
+    });
   });
 });
 

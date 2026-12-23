@@ -51,7 +51,7 @@ it('R-check2: the poll and the Owner`s check find one capture at once; it counts
   const check = track(api(owner).post(`/payments/${id}/check`, {}));
 
   const run = await poll.promise;
-  expect(run).toMatchObject({ checked: 1, failed: 0 });
+  expect(run).toMatchObject({ checked: 1, noAnswer: 0, rateLimited: 0, errors: 0 });
   expect(run.applied + run.unchanged).toBe(1); // which of the two applies it doesn't matter
   const res = await check.promise;
   expect(res.status, JSON.stringify(res.body)).toBe(200);

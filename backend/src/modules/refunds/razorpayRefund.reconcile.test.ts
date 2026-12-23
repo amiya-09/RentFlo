@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GatewayBusyError } from '../../lib/AppError.js';
 import { prisma } from '../../lib/prisma.js';
 import { DEPOSIT, creditOn } from '../../test/depositHelpers.js';
 import { fakeRazorpay } from '../../test/fakeRazorpay.js';
@@ -12,7 +13,12 @@ import {
   razorpayRefundOf,
   throughRazorpay,
 } from '../../test/razorpayRefundHelpers.js';
-import { reconcileRazorpayRefunds, type RefundPollRun } from './razorpayRefund.reconcile.js';
+import {
+  newRefundPollState,
+  reconcileRazorpayRefunds,
+  refundPollProblem,
+  type RefundPollRun,
+} from './razorpayRefund.reconcile.js';
 import { NO_REASON_GIVEN } from './razorpayRefund.report.js';
 
 // Piece 38b: the refund poll, called as the worker calls it. NOW is 12:00 on 17 Dec in India.
@@ -31,11 +37,15 @@ const NOTHING: RefundPollRun = {
   failed: 0,
   unchanged: 0,
   conflicts: 0,
+  noAnswer: 0,
+  rateLimited: 0,
   errors: 0,
+  pausedUntil: null,
 };
 const REASON = 'Your account does not have enough balance to carry out the refund operation.';
 
 let errors: ReturnType<typeof vi.spyOn>;
+let warns: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -43,6 +53,7 @@ beforeEach(() => {
   fakeRazorpay.reset();
   vi.spyOn(console, 'log').mockImplementation(() => {});
   errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  warns = vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
 afterEach(() => {
@@ -50,8 +61,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// Errors and warnings, as one text.
 function logged(): string {
-  return errors.mock.calls
+  return [...errors.mock.calls, ...warns.mock.calls]
     .flat()
     .map((value: unknown) => JSON.stringify(value))
     .join('\n');
@@ -244,19 +256,17 @@ describe('what the poll won`t act on', () => {
     );
   });
 
-  it('Razorpay not answering stops one refund, not the others', async () => {
+  it('Razorpay not answering stops one refund, not the others, and isn`t a job failure', async () => {
     const { s, id: first } = await depositRefund();
     const second = await throughRazorpay('DEPOSIT', await s.refund(500_000), s.sourceId);
     await requestedAgo(first, 10);
     await requestedAgo(second, 5);
     fakeRazorpay.failNext(); // the oldest is asked first
 
-    expect(await reconcileRazorpayRefunds(NOW)).toEqual({
-      ...NOTHING,
-      checked: 2,
-      processed: 1,
-      errors: 1,
-    });
+    const run = await reconcileRazorpayRefunds(NOW);
+    expect(run).toEqual({ ...NOTHING, checked: 2, processed: 1, noAnswer: 1 });
+    expect(refundPollProblem(run)).toBeNull();
+    expect(errors).not.toHaveBeenCalled();
     expect(await razorpayRefundOf(first)).toMatchObject({ state: 'REQUESTED' });
     expect(await razorpayRefundOf(second)).toMatchObject({ state: 'PROCESSED' });
     expect(logged()).toContain(first);
@@ -265,5 +275,132 @@ describe('what the poll won`t act on', () => {
     expect(await reconcileRazorpayRefunds(NOW)).toEqual({ ...NOTHING, checked: 1, processed: 1 });
     expect(fakeRazorpay.refundRequests).toEqual([second, first]);
     await expectLedgerConsistent(s.leaseId);
+  });
+});
+
+// Piece 38d: Razorpay's HTTP 429, and Razorpay silent for long. `state` is what the worker keeps
+// between runs.
+describe('Razorpay rate-limits us, or stays silent', () => {
+  const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+  const busy = (seconds = 60) => fakeRazorpay.failNext(new GatewayBusyError(seconds));
+
+  it('a 429 stops the run: nothing changes, nothing more is asked, and the next run goes ahead', async () => {
+    const { s, id: first } = await depositRefund();
+    const second = await throughRazorpay('DEPOSIT', await s.refund(500_000), s.sourceId);
+    await requestedAgo(first, 10);
+    await requestedAgo(second, 5);
+    const before = await moneyRows();
+    const state = newRefundPollState();
+    busy();
+
+    const run = await reconcileRazorpayRefunds(NOW, state);
+    expect(run).toEqual({ ...NOTHING, checked: 2, rateLimited: 2, pausedUntil: at(15) });
+    expect(refundPollProblem(run)).toBeNull();
+    expect(fakeRazorpay.refundLists).toHaveLength(1);
+    expect(fakeRazorpay.refundRequests).toEqual([]);
+    expect(await moneyRows()).toEqual(before);
+    expect(warns).toHaveBeenCalledWith(
+      "Refund poll: couldn't check a refund: Razorpay is rate-limiting us. Stopped this run.",
+      { refundId: first, notAsked: 1 },
+    );
+    expect(errors).not.toHaveBeenCalled();
+
+    expect(await reconcileRazorpayRefunds(at(15), state)).toEqual({
+      ...NOTHING,
+      checked: 2,
+      processed: 2,
+    });
+    expect(state).toMatchObject({ streak: 0, pausedUntil: null });
+    await expectLedgerConsistent(s.leaseId);
+  });
+
+  it('backs off 15, 30, then 60 minutes; from the 4th in a row one error line; a clean run resets it', async () => {
+    const { id } = await depositRefund();
+    await requestedAgo(id, 10);
+    const state = newRefundPollState();
+    const run = (minutes: number) => reconcileRazorpayRefunds(at(minutes), state);
+    const loud =
+      'Refund poll has been rate-limited by Razorpay for over an hour; 1 refund(s) waiting';
+
+    // The schedule started this run 30 s late and the next one on time: that one still goes ahead.
+    busy();
+    expect((await run(0.5)).pausedUntil).toEqual(at(15.5));
+    busy();
+    expect((await run(15)).pausedUntil).toEqual(at(45)); // 2nd in a row: one run skipped
+    expect(await run(30)).toEqual({ ...NOTHING, checked: 1, rateLimited: 1, pausedUntil: at(45) });
+    busy();
+    expect((await run(45)).pausedUntil).toEqual(at(105)); // 3rd: an hour
+    for (const minutes of [60, 75, 90]) {
+      expect(await run(minutes)).toMatchObject({ rateLimited: 1, pausedUntil: at(105) });
+    }
+    expect(fakeRazorpay.refundLists).toHaveLength(3); // skipped runs asked nothing
+    expect(errors).not.toHaveBeenCalled();
+
+    busy();
+    expect((await run(105)).pausedUntil).toEqual(at(165)); // 4th: never above an hour
+    expect(errors.mock.calls).toEqual([[loud]]);
+
+    expect(await run(165)).toEqual({ ...NOTHING, checked: 1, processed: 1 });
+    expect(state).toMatchObject({ streak: 0, pausedUntil: null });
+  });
+
+  it('a longer Retry-After wins over the step, up to an hour', async () => {
+    const { id } = await depositRefund();
+    await requestedAgo(id, 10);
+    busy(1800);
+    expect((await reconcileRazorpayRefunds(NOW, newRefundPollState())).pausedUntil).toEqual(at(30));
+    busy(7200);
+    expect((await reconcileRazorpayRefunds(NOW, newRefundPollState())).pausedUntil).toEqual(at(60));
+  });
+
+  it('no answer about a refund for an hour: one error line a run, until it answers', async () => {
+    const { id } = await depositRefund();
+    await requestedAgo(id, 10);
+    const state = newRefundPollState();
+    for (const minutes of [0, 15, 30, 45]) {
+      fakeRazorpay.failNext();
+      expect(await reconcileRazorpayRefunds(at(minutes), state)).toMatchObject({ noAnswer: 1 });
+    }
+    expect(errors).not.toHaveBeenCalled();
+    expect(state.pausedUntil).toBeNull(); // no answer isn't a reason to back off
+
+    fakeRazorpay.failNext();
+    const run = await reconcileRazorpayRefunds(at(60), state);
+    expect(refundPollProblem(run)).toBeNull();
+    expect(errors.mock.calls).toEqual([
+      [
+        "Refund poll: Razorpay hasn't answered about 1 refund(s) for over an hour",
+        { refundIds: [id] },
+      ],
+    ]);
+
+    expect(await reconcileRazorpayRefunds(at(75), state)).toMatchObject({ processed: 1 });
+    expect(state.noAnswerSince.size).toBe(0);
+  });
+
+  it('nothing due forgets the backoff and the silences', async () => {
+    const state = {
+      pausedUntil: at(60),
+      streak: 3,
+      noAnswerSince: new Map([['finished-meanwhile', NOW]]),
+    };
+    expect(await reconcileRazorpayRefunds(NOW, state)).toEqual(NOTHING);
+    expect(state).toEqual(newRefundPollState());
+  });
+
+  it('an unexpected error is counted apart, and fails the job; the others are still checked', async () => {
+    const { s, id: first } = await depositRefund();
+    const second = await throughRazorpay('DEPOSIT', await s.refund(500_000), s.sourceId);
+    await requestedAgo(first, 10);
+    await requestedAgo(second, 5);
+    fakeRazorpay.failNext(new Error('HTTP 401'));
+
+    const run = await reconcileRazorpayRefunds(NOW);
+    expect(run).toEqual({ ...NOTHING, checked: 2, processed: 1, errors: 1 });
+    expect(refundPollProblem(run)).toBe('1 of 2 refund(s) hit an unexpected error (logged above)');
+    expect(errors).toHaveBeenCalledWith('Refund poll: unexpected error while checking a refund', {
+      refundId: first,
+      error: 'HTTP 401',
+    });
   });
 });

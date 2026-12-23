@@ -16,6 +16,7 @@ export type ErrorCode =
   | 'EMAIL_TAKEN' // another user (tenant or Owner) already has this email
   | 'INVITE_NOT_ALLOWED' // tenant archived, login disabled, or already set a password (see message)
   | 'GATEWAY_ERROR' // Razorpay didn't answer, or is having trouble → try again
+  | 'GATEWAY_BUSY' // Razorpay is rate-limiting us (its HTTP 429); nothing changed → wait Retry-After seconds, then try again (piece 38d)
   | 'PAYMENT_REFUSED' // Razorpay won't create an order for this payment (e.g. above our account's maximum) → a smaller amount, or ask the Owner
   | 'EMAIL_SEND_FAILED' // the change was saved but the email provider failed → retry
   | 'INVALID_INVITE' // invite token unknown, expired, used or replaced → ask for a new invite
@@ -99,9 +100,33 @@ export class RateLimitedError extends AppError {
 // from a bug with `instanceof`. The message says nothing about money: only the caller knows
 // whether any could have moved.
 export class GatewayError extends AppError {
-  constructor(message = "Razorpay didn't answer. Try again in a minute.") {
-    super(502, message, 'GATEWAY_ERROR');
+  // The status and code are for GatewayBusyError below; everyone else leaves them out.
+  constructor(
+    message = "Razorpay didn't answer. Try again in a minute.",
+    statusCode = 502,
+    code: ErrorCode = 'GATEWAY_ERROR',
+  ) {
+    super(statusCode, message, code);
     this.name = 'GatewayError';
+  }
+}
+
+// Razorpay answered, with HTTP 429: too many requests from our account (piece 38d). Not "didn't
+// answer": it's there and asking us to slow down, so the polls back off instead of carrying on.
+//
+// A GatewayError too, so every place that already treats "no clear answer" correctly (a refund
+// stays REQUESTED, checkout's "you haven't been charged") stays correct without a change. Where
+// the difference matters, check this class first: `instanceof GatewayError` is true for both.
+//
+// 503 and not 429: a 429 would tell the Owner's screen that *they* sent too many requests.
+// errorHandler sends `retryAfterSeconds` as Retry-After.
+export class GatewayBusyError extends GatewayError {
+  constructor(
+    public readonly retryAfterSeconds: number,
+    message = 'Razorpay is getting too many requests from us right now. Nothing changed. Try again in a minute.',
+  ) {
+    super(message, 503, 'GATEWAY_BUSY');
+    this.name = 'GatewayBusyError';
   }
 }
 

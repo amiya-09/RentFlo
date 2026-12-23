@@ -1,7 +1,7 @@
 import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { ZodError } from 'zod';
 import { env } from '../config/env.js';
-import { AppError, RateLimitedError, type ErrorDetail } from '../lib/AppError.js';
+import { AppError, GatewayBusyError, RateLimitedError, type ErrorDetail } from '../lib/AppError.js';
 
 // express.json() (body-parser) rejects client mistakes, like malformed JSON or a body
 // over the size limit, with an error carrying a 4xx `status` and `expose: true`
@@ -39,7 +39,7 @@ export const notFoundHandler: RequestHandler = (req, res) => {
 export const errorHandler: ErrorRequestHandler = (err: unknown, _req, res, _next) => {
   // `err` is `unknown`: anything can be thrown in JS, so we narrow it with instanceof.
   if (err instanceof AppError) {
-    if (err instanceof RateLimitedError) {
+    if (err instanceof RateLimitedError || err instanceof GatewayBusyError) {
       // Tell the client when to retry, and keep proxies from caching the refusal.
       res.set({ 'Retry-After': String(err.retryAfterSeconds), 'Cache-Control': 'no-store' });
     }

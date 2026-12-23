@@ -3,12 +3,15 @@ import { createJobRedis } from './lib/jobRedis.js';
 import { prisma } from './lib/prisma.js';
 import { runMonthlyBilling, type BillingRun } from './modules/billing/monthlyBilling.js';
 import {
+  paymentPollProblem,
   reconcilePending,
   recheckFailed,
   type ReconcileRun,
 } from './modules/payments/payments.reconcile.js';
 import {
+  newRefundPollState,
   reconcileRazorpayRefunds,
+  refundPollProblem,
   type RefundPollRun,
 } from './modules/refunds/razorpayRefund.reconcile.js';
 
@@ -92,13 +95,20 @@ const billingWorker = new Worker<undefined, BillingRun>(
   { connection: connections.billingWorker, concurrency: 1 },
 );
 
+// The refund poll's backoff after Razorpay's 429s (piece 38d), kept between runs. In memory: a
+// restart forgets it, which costs one call at most.
+const refundPollState = newRefundPollState();
+
 const paymentsWorker = new Worker<undefined, ReconcileRun | RefundPollRun>(
   PAYMENTS_QUEUE,
   async (job) => {
+    // As for billing: everything was tried, and the next run tries again. Only an unexpected
+    // error fails the job; Razorpay not answering or rate-limiting us doesn't (piece 38d).
     if (job.name === REFUNDS_JOB) {
-      const run = await reconcileRazorpayRefunds(new Date());
-      if (run.errors > 0) {
-        throw new Error(`${job.name}: ${run.errors} of ${run.checked} refund(s) failed`);
+      const run = await reconcileRazorpayRefunds(new Date(), refundPollState);
+      const problem = refundPollProblem(run);
+      if (problem !== null) {
+        throw new Error(problem);
       }
       return run;
     }
@@ -106,9 +116,9 @@ const paymentsWorker = new Worker<undefined, ReconcileRun | RefundPollRun>(
       job.name === RECHECK_JOB
         ? await recheckFailed(new Date())
         : await reconcilePending(new Date());
-    // As for billing: every payment was tried, and the next run tries the failed ones again.
-    if (run.failed > 0) {
-      throw new Error(`${job.name}: ${run.failed} of ${run.checked} payment(s) failed`);
+    const problem = paymentPollProblem(run);
+    if (problem !== null) {
+      throw new Error(problem);
     }
     return run;
   },
@@ -119,8 +129,9 @@ for (const [name, worker] of [
   ['Billing', billingWorker],
   ['Payments', paymentsWorker],
 ] as const) {
-  worker.on('failed', (_job, err) => {
-    console.error(`${name} job failed:`, err.message);
+  // Named after the job, not the queue: the payments queue runs the refund poll too.
+  worker.on('failed', (job, err) => {
+    console.error(`${job?.name ?? `${name} job`} failed:`, err.message);
   });
   worker.on('error', (err) => {
     console.error(`${name} worker error:`, err.message);

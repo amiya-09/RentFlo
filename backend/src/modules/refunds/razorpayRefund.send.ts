@@ -1,4 +1,4 @@
-import { GatewayError } from '../../lib/AppError.js';
+import { GatewayBusyError, GatewayError } from '../../lib/AppError.js';
 import { formatRupees } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
 import { razorpay, type RefundAnswer } from '../../lib/razorpay.js';
@@ -36,6 +36,16 @@ export async function sendRazorpayRefund(refundId: string, actor: Actor): Promis
   } catch (err) {
     if (!(err instanceof GatewayError)) {
       throw err; // our bug or our config: a 500, and the poll will try again
+    }
+    // First: a GatewayBusyError is a GatewayError too. Razorpay turned the request away before
+    // making anything, and the poll sends it with the same key once it may (piece 38d).
+    if (err instanceof GatewayBusyError) {
+      return [
+        {
+          code: 'RAZORPAY_BUSY',
+          message: `${what} is recorded, but Razorpay is getting too many requests right now, so it isn't sent yet. The app sends it within the hour; you can also check it.`,
+        },
+      ];
     }
     // REQUESTED, and older than 2 minutes the poll looks for it and sends it again with the
     // same key, which can't make a second refund.

@@ -61,7 +61,7 @@ it('R-rsend2: two lookups find nothing and both send: one refund at Razorpay, fi
 
   expect(res.status, JSON.stringify(res.body)).toBe(200);
   expect(res.body).toMatchObject({ problem: null, razorpayRefund: { state: 'PROCESSED' } });
-  expect(run).toMatchObject({ checked: 1, errors: 0, conflicts: 0 });
+  expect(run).toMatchObject({ checked: 1, noAnswer: 0, rateLimited: 0, errors: 0, conflicts: 0 });
   expect(run.processed + run.unchanged).toBe(1);
   expect(fakeRazorpay.refundRequests).toEqual([id, id]); // both sent, with the same key
   expect(fakeRazorpay.refunds).toHaveLength(1); // and Razorpay made one refund

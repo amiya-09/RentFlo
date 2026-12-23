@@ -1,4 +1,5 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
+import { GatewayBusyError, GatewayError } from '../../lib/AppError.js';
 import { prisma } from '../../lib/prisma.js';
 import { SYSTEM } from '../invoices/invoices.issue.js';
 import { CHECKOUT_MINUTES } from './payments.rules.js';
@@ -28,7 +29,21 @@ export interface ReconcileRun {
   mismatched: number; // the daily re-check counts one again for as long as it looks at it
   released: number;
   unchanged: number;
-  failed: number; // threw; the next run tries again
+  noAnswer: number; // Razorpay didn't answer; the next run asks again (piece 38d)
+  rateLimited: number; // not checked: Razorpay is rate-limiting us, so the run stopped (38d)
+  errors: number; // anything else: a bug. Only these fail the job
+}
+
+// Why the worker should fail this run's job, or null (piece 38d). As for refunds: Razorpay not
+// answering or rate-limiting us is expected now and then, and the next run is the retry.
+//
+// No pause across runs here, unlike the refund poll: a payment is released 45 to 75 minutes after
+// its order, and a roommate waiting to pay would wait longer. The 15-minute schedule is the
+// backoff; a refund takes days anyway.
+export function paymentPollProblem(run: ReconcileRun): string | null {
+  return run.errors === 0
+    ? null
+    : `${run.errors} of ${run.checked} payment(s) hit an unexpected error (logged above)`;
 }
 
 async function syncAll(
@@ -47,10 +62,13 @@ async function syncAll(
     mismatched: 0,
     released: 0,
     unchanged: 0,
-    failed: 0,
+    noAnswer: 0,
+    rateLimited: 0,
+    errors: 0,
   };
-  // One at a time, each on its own: one that throws doesn't stop the others.
-  for (const { id } of payments) {
+  // One at a time, each on its own: one that throws doesn't stop the others. Except a 429: every
+  // further call would spend the limit tenants' checkouts need, so the run stops there.
+  for (const [index, { id }] of payments.entries()) {
     try {
       const outcome = await syncOrder(id, {
         now,
@@ -59,9 +77,30 @@ async function syncAll(
       });
       run[COUNT_KEY[outcome]] += 1;
     } catch (err) {
-      run.failed += 1;
       // The payment id only: no names or amounts in logs.
-      console.error(`${job}: payment failed`, {
+      if (err instanceof GatewayBusyError) {
+        run.rateLimited = payments.length - index; // this one and the ones not asked
+        console.warn(
+          `${job}: couldn't check a payment: Razorpay is rate-limiting us. Stopped this run.`,
+          {
+            paymentId: id,
+            notAsked: payments.length - index - 1,
+          },
+        );
+        break;
+      }
+      if (err instanceof GatewayError) {
+        run.noAnswer += 1;
+        console.warn(
+          `${job}: couldn't check a payment: Razorpay didn't answer. The next run asks again.`,
+          {
+            paymentId: id,
+          },
+        );
+        continue;
+      }
+      run.errors += 1;
+      console.error(`${job}: unexpected error while checking a payment`, {
         paymentId: id,
         error: err instanceof Error ? err.message : String(err),
       });

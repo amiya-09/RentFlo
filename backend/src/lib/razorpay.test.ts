@@ -4,7 +4,7 @@ import express from 'express';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { errorHandler } from '../middleware/errorHandler.js';
-import { AppError, GatewayError } from './AppError.js';
+import { AppError, GatewayBusyError, GatewayError } from './AppError.js';
 import { createRazorpayGateway } from './razorpay.js';
 
 // The real client against a small HTTP server on this machine standing in for Razorpay, so
@@ -46,15 +46,16 @@ afterAll(() => {
 beforeEach(() => {
   seen = [];
   vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function reply(status: number, body: unknown) {
+function reply(status: number, body: unknown, headers: Record<string, string> = {}) {
   answer = (res) => {
-    res.writeHead(status, { 'Content-Type': 'application/json' });
+    res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
     res.end(typeof body === 'string' ? body : JSON.stringify(body));
   };
 }
@@ -65,6 +66,10 @@ function gateway(change: { baseUrl?: string; timeoutMs?: number } = {}) {
 
 function logged(): string {
   return vi.mocked(console.error).mock.calls.flat().map(String).join('\n');
+}
+
+function warned(): string {
+  return vi.mocked(console.warn).mock.calls.flat().map(String).join('\n');
 }
 
 // The error a call ends in.
@@ -212,11 +217,11 @@ describe('when Razorpay doesn`t answer properly', () => {
   it.each([
     [500, { error: { code: 'SERVER_ERROR', description: 'Please try again shortly.' } }],
     [503, '<html>Service Unavailable</html>'],
-    [429, { error: { code: 'BAD_REQUEST_ERROR', description: 'Too many requests' } }],
   ])('HTTP %i: GATEWAY_ERROR', async (status, body) => {
     reply(status, body);
     const err = await fetchIt();
     expect(err).toBeInstanceOf(GatewayError);
+    expect(err).not.toBeInstanceOf(GatewayBusyError);
     expect(err).toMatchObject({
       statusCode: 502,
       code: 'GATEWAY_ERROR',
@@ -226,6 +231,49 @@ describe('when Razorpay doesn`t answer properly', () => {
     if (typeof body !== 'string') {
       expect(logged()).toContain(`${body.error.code}: ${body.error.description}`);
     }
+  });
+
+  // Piece 38d: Razorpay is there, and asks us to slow down.
+  const tooMany = { error: { code: 'BAD_REQUEST_ERROR', description: 'Too many requests' } };
+
+  it.each([
+    ['30', 30],
+    [' 120 ', 120],
+    [undefined, 60],
+    ['Wed, 23 Dec 2026 10:00:00 GMT', 60], // the date form isn't read
+    ['soon', 60],
+  ])(
+    'HTTP 429 with Retry-After %j: GATEWAY_BUSY, wait %i s, logged as a warning',
+    async (header, seconds) => {
+      reply(429, tooMany, header === undefined ? {} : { 'Retry-After': header });
+      const err = await fetchIt();
+      expect(err).toBeInstanceOf(GatewayBusyError);
+      expect(err).toBeInstanceOf(GatewayError); // so every "no clear answer" path still holds
+      expect(err).toMatchObject({
+        statusCode: 503,
+        code: 'GATEWAY_BUSY',
+        retryAfterSeconds: seconds,
+        message:
+          'Razorpay is getting too many requests from us right now. Nothing changed. Try again in a minute.',
+      });
+      expect(warned()).toBe(
+        `Razorpay is rate-limiting us: couldn't list the payments of order_1 (HTTP 429 BAD_REQUEST_ERROR: Too many requests). Retry after ${seconds} s.`,
+      );
+      expect(logged()).toBe('');
+    },
+  );
+
+  it('HTTP 429 reaches the client as 503 with Retry-After', async () => {
+    const app = express();
+    app.get('/', async (_req, res) => {
+      res.json(await gateway().fetchOrderPayments('order_1'));
+    });
+    app.use(errorHandler);
+    reply(429, tooMany, { 'Retry-After': '45' });
+    const res = await request(app).get('/');
+    expect(res.status).toBe(503);
+    expect(res.headers['retry-after']).toBe('45');
+    expect(res.body.error.code).toBe('GATEWAY_BUSY');
   });
 
   it.each([
@@ -280,13 +328,14 @@ describe('when Razorpay doesn`t answer properly', () => {
     for (const [status, body] of [
       [401, { error: {} }],
       [500, ''],
+      [429, ''],
       [200, 'x'],
     ] as const) {
       reply(status, body);
       const err = await fetchIt();
       said.push(err.message, err.stack ?? '');
     }
-    said.push((await fetchIt({ baseUrl: 'http://127.0.0.1:1/v1' })).message, logged());
+    said.push((await fetchIt({ baseUrl: 'http://127.0.0.1:1/v1' })).message, logged(), warned());
     for (const secret of [keySecret, encoded]) {
       expect(said.join('\n')).not.toContain(secret);
     }

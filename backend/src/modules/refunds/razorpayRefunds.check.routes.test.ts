@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GatewayBusyError } from '../../lib/AppError.js';
 import { prisma } from '../../lib/prisma.js';
 import { DEPOSIT } from '../../test/depositHelpers.js';
 import { fakeRazorpay } from '../../test/fakeRazorpay.js';
@@ -183,6 +184,19 @@ describe('POST /razorpay-refunds/:id/check', () => {
     const res = await check(s.owner, id);
     expect(res.status).toBe(502);
     expect(res.body.error.code).toBe('GATEWAY_ERROR');
+    expect(await moneyRows()).toEqual(before);
+    expect(await razorpayRefundOf(id)).toMatchObject({ state: 'REQUESTED' });
+  });
+
+  it('Razorpay rate-limits us (429): 503 GATEWAY_BUSY with Retry-After, nothing changed', async () => {
+    const { s, id } = await depositRefund();
+    await requestedAgo(id, 3);
+    const before = await moneyRows();
+    fakeRazorpay.failNext(new GatewayBusyError(30));
+    const res = await check(s.owner, id);
+    expect(res.status).toBe(503);
+    expect(res.headers['retry-after']).toBe('30');
+    expect(res.body.error.code).toBe('GATEWAY_BUSY');
     expect(await moneyRows()).toEqual(before);
     expect(await razorpayRefundOf(id)).toMatchObject({ state: 'REQUESTED' });
   });

@@ -182,10 +182,11 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 37 | Portal: `GET /me/leases/:id/deposit`, `GET /me/leases/:id/credit`; deposit and credit on `/me/leases` | `1a9e643` | 1180 |
 | 38a (db) | Refunds through Razorpay, groundwork: `RazorpayRefund`, `Payment_not_refunded`, the client's `refundPayment` and `fetchPaymentRefunds`, `finishRazorpayRefund` (no endpoint yet) | `884dff8` | 1223 |
 | 38b | Hearing back about refunds: the webhook's `refund.*` events, the `reconcile-refunds` poll, `POST /razorpay-refunds/:id/check` | `d489071` | 1251 |
-| 38c | Refunds through Razorpay from the app: `method: 'RAZORPAY'` on deposit and credit refunds, `POST /payments/:id/refund-capture-problem`, the settle, resolve and archive guards, the views, the portal and the receipt line | the commit that added this row | 1278 |
+| 38c | Refunds through Razorpay from the app: `method: 'RAZORPAY'` on deposit and credit refunds, `POST /payments/:id/refund-capture-problem`, the settle, resolve and archive guards, the views, the portal and the receipt line | `90e8d59` | 1278 |
+| 38d | Razorpay's HTTP 429 as its own outcome (`GatewayBusyError`, 503 `GATEWAY_BUSY`, warning `RAZORPAY_BUSY`); both polls stop at a 429, the refund poll pauses 15/30/60 minutes; no answer and 429 no longer fail the job; error lines after an hour; log wording | the commit that added this row | 1293 |
 
 **Next:**
-- **Phase 5 is complete with 38c.** The real test-mode run of refunds through Razorpay is done (2026-12-23, §9). It found one thing to fix: Razorpay's HTTP 429 is treated as "didn't answer" and logged as a failure. Planned as piece 38d, waiting for my OK.
+- **Phase 5 is complete with 38c,** and the real refund run is done (2026-12-23, §9). Its one finding, Razorpay's HTTP 429, is fixed in 38d.
 - **Next, the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
 - Tenant email change is a later piece.
 
@@ -463,6 +464,8 @@ Details and reasons are in ARCHITECTURE §1 (locks, "today", money), §2.4–2.7
 - `Awaited<ReturnType<typeof fn>>` (`Blockers` in tenant archival)
 
 **Phase 3 (pieces 13–17):**
+- A subclass of a subclass, and the order of `instanceof` checks (38d): `GatewayBusyError extends GatewayError`, so `instanceof GatewayError` is true for both, and the more specific class is checked first. Constructor parameters with defaults (`statusCode = 502`) let the subclass pass its own to `super`.
+- A default parameter value (38d): `reconcileRazorpayRefunds(now, state = newRefundPollState())`; a caller that leaves it out gets a fresh one, so the tests that don't care stay as they were.
 - `Map<K, V>`: a typed lookup from tenant id to its locked row (`byId` in `leases.service.ts` `lockRoster`)
 - `Partial<T>`: every field optional, so `delete` is allowed (`noRent` / `noDeposit` in `leases.routes.test.ts`)
 - `Set<T>`: unique values with a fast `has` check (`seen` in `leases.schemas.ts` `rosterDuplicates`; `wantedIds` in the roster diff, `replaceLeaseTenants`)
@@ -532,7 +535,7 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
   - **Seen working:** a deposit refund through Razorpay (RFD-2026-000001), PROCESSED by the Owner's Check; a credit refund (RFD-2026-000004), PROCESSED by the webhook alone; the receipt line, with no stamp; an amount above the payment's room refused with 400 at `sourcePaymentId`; a cash refund and settle unchanged (FULLY_REFUNDED).
   - **A webhook with no secret set** had every refund event refused with 400, and nothing was stored: the signature check holds.
   - **A repeated idempotency key, measured:** identical body → 200 with the original refund; any difference → 409. No duplicate either way (ARCHITECTURE §5).
-  - **Found: HTTP 429 from Razorpay.** RFD-2026-000005 (REQUESTED) got "Too many requests" on three polls in a row (twice listing refunds, once sending). It stayed safely REQUESTED, and the Owner's Check then sent it (PROCESSED). But the 429 counted as "didn't answer", and the logs said "refund failed" and "Payments job failed". Piece 38d.
+  - **Found: HTTP 429 from Razorpay.** RFD-2026-000005 (REQUESTED) got "Too many requests" on three polls in a row (twice listing refunds, once sending). It stayed safely REQUESTED, and the Owner's Check then sent it (PROCESSED). But the 429 counted as "didn't answer", and the logs said "refund failed" and "Payments job failed". **Fixed in piece 38d** (ARCHITECTURE §5 "Rate limits and silence").
 - **How the real run is set up:**
   - **Before starting the tunnel, check `curl -s localhost:4000/health` answers our JSON.** Once another project held port 4000, so the tunnel would have pointed Razorpay at the wrong app.
   - **Never `source .env`.** An unquoted value with spaces runs as a command. To use one key in the shell, read just that line, e.g. `grep '^RAZORPAY_KEY_ID=' .env | cut -d= -f2-`.
