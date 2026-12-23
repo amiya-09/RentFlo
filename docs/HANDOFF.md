@@ -185,7 +185,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 38c | Refunds through Razorpay from the app: `method: 'RAZORPAY'` on deposit and credit refunds, `POST /payments/:id/refund-capture-problem`, the settle, resolve and archive guards, the views, the portal and the receipt line | the commit that added this row | 1278 |
 
 **Next:**
-- **Phase 5 is complete with 38c.** Still to do by me: the real test-mode run of refunds through Razorpay (the steps are in the 38c report): add `refund.created`, `refund.processed` and `refund.failed` to the dashboard webhook; a credit refund; a deposit refund through a recent rent payment; the poll finishing one with the webhook off; an amount above the payment's room refused by us; what Razorpay answers for a repeated idempotency key.
+- **Phase 5 is complete with 38c.** The real test-mode run of refunds through Razorpay is done (2026-12-23, §9). It found one thing to fix: Razorpay's HTTP 429 is treated as "didn't answer" and logged as a failure. Planned as piece 38d, waiting for my OK.
 - **Next, the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
 - Tenant email change is a later piece.
 
@@ -528,14 +528,22 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
   - **By accident:** the access token had expired, so `verify` got a 401, and the webhook still finished the payment.
   - **The dev database was missing migration `20261219190000_capture_resolution`.** Creating a lease answered 500 but saved the draft: `createLease` commits, then reads the lease back for the answer, and the read failed. So after a 500 on a create, look before trying again.
   - **Two failed tries on one order, one `payment.failed` row. Not explained yet, and no money depends on it** (ARCHITECTURE §4.4). To find out: compare the order's failed payments in Razorpay's dashboard with the stored rows.
+- **The refund real run: done 2026-12-23** (dev database, test mode).
+  - **Seen working:** a deposit refund through Razorpay (RFD-2026-000001), PROCESSED by the Owner's Check; a credit refund (RFD-2026-000004), PROCESSED by the webhook alone; the receipt line, with no stamp; an amount above the payment's room refused with 400 at `sourcePaymentId`; a cash refund and settle unchanged (FULLY_REFUNDED).
+  - **A webhook with no secret set** had every refund event refused with 400, and nothing was stored: the signature check holds.
+  - **A repeated idempotency key, measured:** identical body → 200 with the original refund; any difference → 409. No duplicate either way (ARCHITECTURE §5).
+  - **Found: HTTP 429 from Razorpay.** RFD-2026-000005 (REQUESTED) got "Too many requests" on three polls in a row (twice listing refunds, once sending). It stayed safely REQUESTED, and the Owner's Check then sent it (PROCESSED). But the 429 counted as "didn't answer", and the logs said "refund failed" and "Payments job failed". Piece 38d.
 - **How the real run is set up:**
+  - **Before starting the tunnel, check `curl -s localhost:4000/health` answers our JSON.** Once another project held port 4000, so the tunnel would have pointed Razorpay at the wrong app.
+  - **Never `source .env`.** An unquoted value with spaces runs as a command. To use one key in the shell, read just that line, e.g. `grep '^RAZORPAY_KEY_ID=' .env | cut -d= -f2-`.
+  - **Confirm the dashboard webhook has its secret set,** the same as `RAZORPAY_WEBHOOK_SECRET`. Without it, every event is refused with 400 and nothing is stored.
   - **Data:** a test tenant with a password on an active lease made for this, with a few unpaid invoices. The payments stay in the database.
   - **Running:** `docker compose up -d`, then `npm run dev` and `npm run worker` in `backend/`.
   - **The page** is one `index.html` outside the repo (`~/Developer/rentflo-checkout-page/`), never committed. It's served at `http://localhost:5173`, the only address CORS allows. It holds no secret.
   - **Six scenarios:** pay; fail, then pay in the same window; close the window and pay the same amount; close it and leave; pay with the webhook disabled, so the poll finishes it; two tabs with two amounts, both paid.
   - **Our account must pay Razorpay's fee.** If customers pay it, the captured amount differs and every payment becomes `NEEDS_CHECK`. The first scenario shows it.
   - Razorpay needs a public address, so a tunnel (its docs suggest zrok; it blocks ngrok.io). The path is `/api/v1/webhooks/razorpay`. `razorpay` is refused only in the *domain*.
-  - Enter the same secret as `RAZORPAY_WEBHOOK_SECRET`, and subscribe to `payment.captured`, `order.paid` and `payment.failed` only.
+  - Enter the same secret as `RAZORPAY_WEBHOOK_SECRET`, and subscribe to `payment.captured`, `order.paid` and `payment.failed`, and since 38c `refund.created`, `refund.processed` and `refund.failed`.
   - After changing the secret, Razorpay retries older messages with the old one: those get a 400, and the poll recovers the payments.
   - **If Razorpay disables the webhook after repeated 500s:** fix the cause, then enable it again by hand in the dashboard. The poll recovers missed payments meanwhile.
   - What needs a look: `SELECT * FROM "WebhookEvent" WHERE error IS NOT NULL`. No screen shows it yet, except a mismatch, which is on the payment; the dashboard (Phase 6) could count them.
