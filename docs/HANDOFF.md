@@ -66,7 +66,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 ## 3. Status
 
-**Phases 1 to 4 are complete, backend only: Auth, Property and tenants, Leases without money, and Billing (pieces 18–28). Phase 5 (online payments) has started. Tests: 1251 (112 files).**
+**Phases 1 to 5 are complete, backend only: Auth, Property and tenants, Leases without money, Billing (pieces 18–28) and Online payments (pieces 30–38). Tests: 1293 (115 files).**
 
 **Phase 1:**
 
@@ -183,10 +183,10 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 38a (db) | Refunds through Razorpay, groundwork: `RazorpayRefund`, `Payment_not_refunded`, the client's `refundPayment` and `fetchPaymentRefunds`, `finishRazorpayRefund` (no endpoint yet) | `884dff8` | 1223 |
 | 38b | Hearing back about refunds: the webhook's `refund.*` events, the `reconcile-refunds` poll, `POST /razorpay-refunds/:id/check` | `d489071` | 1251 |
 | 38c | Refunds through Razorpay from the app: `method: 'RAZORPAY'` on deposit and credit refunds, `POST /payments/:id/refund-capture-problem`, the settle, resolve and archive guards, the views, the portal and the receipt line | `90e8d59` | 1278 |
-| 38d | Razorpay's HTTP 429 as its own outcome (`GatewayBusyError`, 503 `GATEWAY_BUSY`, warning `RAZORPAY_BUSY`); both polls stop at a 429, the refund poll pauses 15/30/60 minutes; no answer and 429 no longer fail the job; error lines after an hour; log wording | the commit that added this row | 1293 |
+| 38d | Razorpay's HTTP 429 as its own outcome (`GatewayBusyError`, 503 `GATEWAY_BUSY`, warning `RAZORPAY_BUSY`); both polls stop at a 429, the refund poll pauses 15/30/60 minutes; no answer and 429 no longer fail the job; error lines after an hour; log wording | `20a83c1` | 1293 |
 
 **Next:**
-- **Phase 5 is complete with 38c,** and the real refund run is done (2026-12-23, §9). Its one finding, Razorpay's HTTP 429, is fixed in 38d.
+- **Phase 5 is complete with 38d,** and the real refund run is done (2026-12-23, §9). Its one finding, Razorpay's HTTP 429, is fixed in 38d.
 - **Next, the Owner UI track (decided 2026-12-09):** the Owner UI for the MVP demo in one pass, driven by `allowedActions`, `warnings` and `error.details`.
 - Tenant email change is a later piece.
 
