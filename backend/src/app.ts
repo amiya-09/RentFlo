@@ -24,7 +24,9 @@ app.set('trust proxy', env.TRUST_PROXY);
 
 // credentials: true lets a frontend on another origin (in production) send and receive
 // the refresh cookie. In dev the Vite proxy makes everything same-origin anyway.
-app.use(cors({ origin: env.CORS_ORIGIN, credentials: true }));
+// exposedHeaders: a page on another origin can read only a few "safe" response headers;
+// Retry-After isn't one, so without this the UI couldn't count down after a 429 or 503.
+app.use(cors({ origin: env.CORS_ORIGIN, credentials: true, exposedHeaders: ['Retry-After'] }));
 // Before express.json(), which would replace the raw bytes a webhook's signature covers.
 app.use('/api/v1/webhooks', webhooksRouter);
 app.use(express.json());

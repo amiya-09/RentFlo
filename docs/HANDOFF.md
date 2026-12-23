@@ -69,7 +69,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 **Phases 1 to 5 are complete, backend only: Auth, Property and tenants, Leases without money, Billing (pieces 18–28) and Online payments (pieces 30–38). Tests: 1293 (115 files).**
 
-**The Owner UI track (frontend) has started with piece 39a.** Frontend tests: 110 (4 files).
+**The Owner UI track (frontend) is under way: 39a and 39b.** Frontend tests: 204 (13 files).
 
 **Phase 1:**
 
@@ -194,11 +194,12 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 |---|---|---|---|
 | (style) | Frontend formatted with Prettier, the backend's config; `src/components/ui` (shadcn's generated code) left as generated | `e070233` | — |
 | 39a | Groundwork: React Hook Form, Zod 4, Vitest + Testing Library (jsdom), Prettier; `apiFetch`, `ApiError`, `NetworkError`; `money.ts`, `dates.ts`; `mockApi`, `renderWithApp` | `61c3e53` | 110 |
-| Security | Frontend `npm audit` to 0: `vite` 8.4.4, `react-router-dom` 7.18.7, `shadcn` 4.24.1 (lockfile only, all at least 7 days old). Backend unchanged: its 4 high findings are all in the Prisma CLI (§9) | the commit that added this row | 110 |
+| Security | Frontend `npm audit` to 0: `vite` 8.4.4, `react-router-dom` 7.18.7, `shadcn` 4.24.1 (lockfile only, all at least 7 days old). Backend unchanged: its 4 high findings are all in the Prisma CLI (§9) | `8482052` | 110 |
+| 39b | Auth in the browser: the token in memory (`session.ts`), single-flight refresh, 401 → refresh → send again once (never for `/auth/*`), `AuthProvider`, `RequireOwner`, the login page with the Retry-After countdown, log out and log out everywhere, `AppShell`; `applyApiError`, `useRetryAfter`. 39a's client moved to `http.ts`. TanStack Query: reads retried twice on no answer or a 5xx, writes never (`lib/queryClient.ts`). Backend: `Retry-After` exposed through CORS (+1 backend test: 1294) | the commit that added this row | 204 |
 
 **Next:**
 - **Phase 5 is complete with 38d,** and the real refund run is done (2026-12-23, §9). Its one finding, Razorpay's HTTP 429, is fixed in 38d.
-- **Owner UI track (decided 2026-12-09, planned 2026-12-23):** the Owner UI for the MVP demo, driven by `allowedActions`, `warnings` and `error.details`. Next: **39b**, auth in the browser (token in memory, single-flight refresh, login, the app shell; `Retry-After` exposed through CORS). The design is in ARCHITECTURE §8.
+- **Owner UI track (decided 2026-12-09, planned 2026-12-23):** the Owner UI for the MVP demo, driven by `allowedActions`, `warnings` and `error.details`. Next: **40**, the form kit (`FormErrorBanner`, `WarningsNotice`, `MoneyInput`, `DateInput`, `ConfirmDialog`, `useRequestId`, `StatusBadge`, `LoadMore`) with Settings as its first form. `applyApiError` and `useRetryAfter` already exist (39b). The design is in ARCHITECTURE §8.
 - Tenant email change is a later piece.
 
 ## 4. Auth design, pieces 1–7 (short)
@@ -514,6 +515,10 @@ Details and reasons are in ARCHITECTURE §1 (locks, "today", money), §2.4–2.7
 - A type parameter only in the return type: `apiFetch<T>(path)` has no value of type `T` to infer from, so the caller names it, and `as T` is a promise, not a check. That's why responses are typed by hand and errors (the one shape read without knowing the endpoint) are checked with Zod (39a)
 - `as const` on an object literal keeps `ok: false` a literal, so the object fits the `ParsedPaise` union; without it `ok` widens to `boolean` and doesn't (`tooLarge` in `src/lib/money.ts`, 39a)
 - The DOM's own types: `RequestInit`, `RequestInfo | URL`, `Response`, `AbortSignal`, from `lib: ["DOM"]` in the tsconfig (`apiFetch`, `mockApi`, 39a)
+- `keyof T & string`: the union of a type's property names, without number and symbol keys, so `applyApiError(err, setError, ['email', 'pasword'])` is a type error (`src/lib/forms.ts`, 39b)
+- A typed React context, `createContext<AuthContextValue | null>(null)`, with a hook that turns the `null` (no provider) into a clear error, so callers get a non-null value (`useAuth` in `src/lib/auth.ts`, 39b)
+- `useState<AuthState>(…)` with a discriminated union: the state can only be one of the four shapes, and `user` is readable only after checking `status === 'signedIn'` (`AuthProvider`, 39b)
+- React's types for children and elements: `ReactNode` (anything renderable) for a provider's children, `ReactElement` (one element) for what a test renders (39b)
 
 ## 9. Open items and known risks
 
@@ -586,7 +591,7 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
 - **Backend `npm audit` shows 4 high findings, and that's expected (checked 2026-12-23):** all four come from the Prisma CLI (`prisma`, a devDependency), which only `npx prisma …` runs. Nothing in `src/` or `generated/` imports `prisma`, `prisma/config` or anything below them, so neither the API nor the worker loads them.
   - `effect` ≤ 3.22.0 (a ReDoS in `Schema.TemplateLiteral`), with `@prisma/config` and `prisma` listed because of it (since 2026-12-20). Not used in the way the bug needs.
   - **`mysql2` ≤ 3.24.6** (new, GHSA-f763-mv98-7rv9: SQL injection when a **MySQL** server runs in `NO_BACKSLASH_ESCAPES` mode). `prisma` 7.10.1 pins exactly `mysql2@3.24.4`, for the CLI's MySQL support and Prisma Studio. We connect only to Postgres, so the code path is never reached.
-  - **No fix in range:** 7.10.1 is the newest Prisma 7 (no stable 7.11), and the only fix is **Prisma 8.0.1** (a major version, released 2026-12-22), which is what `npm audit fix --force` would install. Plan Prisma 8 as its own piece once it is at least 7 days old; it changes the CLI, the client and the generator, so it needs the full test suite. Never `--force`.
+  - **No fix in range:** 7.10.1 is the newest Prisma 7 (no stable 7.11), and the only fix is **Prisma 8.0.1** (a major version, released 2026-12-22), which is what `npm audit fix --force` would install. **Plan Prisma 8 as its own piece before the first deployment** (decided 2026-12-23), once 8.x is at least 7 days old; it changes the CLI, the client and the generator, so it needs the full test suite. Never `--force`.
   - For updates, skip versions under 7 days old (`npm update <packages> --before=<date>`), because hijacked releases are usually found within days.
 - **Frontend `npm audit`: 0 (2026-12-23).** The 9 findings from the scaffold's lockfile were fixed in range: `vite` 8.4.4 (was 8.3.4; the critical one: remote code execution through a dev server reachable from the network), `react-router-dom` and `react-router` 7.18.7 (two server-side-rendering bugs, which this app doesn't use), `shadcn` 4.24.1 (its own `zod` 3, `ts-morph` and `minimatch`).
 - **Resend must exist before the first deploy.** In production `createMailer` throws at startup, on purpose.

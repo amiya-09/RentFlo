@@ -1035,7 +1035,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - Router-level on `/api/v1/auth`, so every state-changing auth route gets it. Skips GET, HEAD and OPTIONS.
 - An `Origin` header that is present and not in `CORS_ORIGIN` (including `null`) → 403 `UNTRUSTED_ORIGIN`. A missing `Origin` is allowed: browsers always send it on cross-site POSTs (the CSRF case); curl and servers don't.
 - A second layer on top of `SameSite=Strict`. It also blocks **login CSRF** (a hostile page logging your browser into the attacker's account), which SameSite doesn't cover because login needs no cookie.
-- `cors()` has `credentials: true` so a cross-origin production frontend can send and receive the cookie.
+- `cors()` has `credentials: true` so a cross-origin production frontend can send and receive the cookie, and (since piece 39b) `exposedHeaders: ['Retry-After']`, without which a page on another origin can't read the header and couldn't count down after a 429 or 503 (test in `src/app.test.ts`).
 
 **Sessions (refresh tokens)** (`src/modules/auth/session.store.ts`)
 - A *family* is one login on one device. The refresh token is 32 random bytes (base64url); Redis stores only its SHA-256. Each refresh replaces the token but keeps the family.
@@ -2268,15 +2268,22 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 115. Your frontend types mirror the backend by hand. Why not import them, and how do you notice when they drift?
 116. Why is a calendar day kept as a "YYYY-MM-DD" string in the browser instead of a `Date`?
 117. Your component tests fake `fetch`. What do they prove, and what can only a run against the real API show?
+118. Where does the access token live in the browser, and how does a page reload stay logged in?
+119. Why is the refresh single-flight, and what would two refreshes with one cookie do here?
+120. Why is it safe to send a POST again after a 401, why only once, and why never for `/auth/*`?
+121. What is an open redirect, and how does the login page's `from` avoid one?
+122. Why does logout wait for the server before dropping the token?
+123. Why count Retry-After down against a deadline instead of subtracting one each second?
+124. Why does the app retry a failed read but never a failed write, and which errors does it retry?
 
 ## 8. Frontend (the Owner UI track, from piece 39a)
 
 The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, React Hook Form + Zod, Tailwind and shadcn/ui (Base UI). Pieces 39–51 (HANDOFF §3). This section grows with each piece; it's the technical record, as §5 is for the API.
 
-**Layout** (`frontend/src/`): `lib/` (the API client, money, dates; auth and forms from 39b and 40), `api/` (one file per area: types and TanStack Query hooks), `pages/` (one folder per area), `components/` (shared; `components/ui/` is shadcn's generated code, left as generated and outside Prettier), `test/` (helpers).
+**Layout** (`frontend/src/`): `lib/` (the API client in three layers, `http.ts` → `session.ts` → `api.ts`; the auth context, form helpers, money, dates), `api/` (one file per area: types and TanStack Query hooks), `pages/` (one folder per area), `components/` (shared; `components/ui/` is shadcn's generated code, left as generated and outside Prettier), `test/` (helpers).
 
-**The API client** (`lib/api.ts`, piece 39a)
-- `apiFetch<T>(path, { method, body, query, headers, signal })` calls `${VITE_API_BASE_URL}/api/v1${path}`. `VITE_API_BASE_URL` is empty in development: the Vite dev server proxies `/api` and `/health` to the backend with the path unchanged, which the refresh cookie's Path needs, and the browser sees one origin, so no CORS.
+**The API client: one request** (`lib/http.ts`, piece 39a; was `lib/api.ts`'s `apiFetch` until 39b split it)
+- `sendRequest<T>(path, { method, body, query, headers, signal })` calls `${VITE_API_BASE_URL}/api/v1${path}`. `VITE_API_BASE_URL` is empty in development: the Vite dev server proxies `/api` and `/health` to the backend with the path unchanged, which the refresh cookie's Path needs, and the browser sees one origin, so no CORS.
 - **`credentials: 'include'`** on every request, so the refresh cookie is sent and stored also when the API is on another origin in production. Only `/api/v1/auth/*` ever receives it (the cookie's Path).
 - **Query strings** leave out `null` and `undefined` (an unset filter is absent; the API reads an empty `?status=` as a 400). A body is sent as JSON with its `Content-Type`; a request without one has none.
 - **Responses are typed, not checked.** `T` is chosen by the caller and the JSON is returned `as T`. The types are written by hand in `src/api/`, mirroring §5's views. Importing them from `backend/src` would make the frontend typecheck backend code, Prisma's generated client included. Drift is caught by typed test fixtures and the click-through after each piece.
@@ -2290,7 +2297,31 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
   | `fetch` rejected with anything else (an `AbortError` when TanStack Query cancels, a bug) | Passed on unchanged, so a cancel isn't shown as an outage and a bug isn't hidden as one |
   | 204 | Resolves to `undefined` (`apiFetch<void>`) |
 
-- Piece 39b adds the access token and the refresh after a 401.
+- Screens never call it directly: they call `apiFetch` (below), which adds the access token. Only `session.ts` calls it, for the `/auth` requests that work by password or cookie. Three files so imports run one way: `http.ts` ← `session.ts` ← `api.ts`.
+
+**Auth in the browser** (`lib/session.ts`, `lib/api.ts`, `lib/auth.ts`, `components/AuthProvider.tsx`, `RequireOwner.tsx`, `AppShell.tsx`, `pages/LoginPage.tsx`; piece 39b)
+- **The access token lives in `session.ts`'s memory only** (§5 Auth). The refresh cookie `rf_rt` is HttpOnly with Path `/api/v1/auth`: page JavaScript never sees it, and the browser sends it only there.
+- **Page load:** `AuthProvider` calls `POST /auth/refresh` before anything needs a login, and the app shows "Checking your session…" (never the login form, so it doesn't flash) until it answers: 200 → signed in, with the token and `user`; 401 → signed out; no answer or a 5xx → "Couldn't reach the server" with Try again, because "couldn't check" isn't "logged out".
+- **Single-flight refresh** (`refreshSession`): one shared promise while a refresh is running. StrictMode's double effect, or several queries getting 401 at once, send one request. A second request with the same cookie would get 409 `REFRESH_CONFLICT` (rotated a moment ago) or, after the server's 10-second grace, look like a stolen cookie and revoke the session.
+- **409 `REFRESH_CONFLICT`** (another tab rotated the cookie): wait 500 ms, then try once more. The other tab's answer carries the new cookie and may not have reached the browser yet; sending at once could carry the old one again. A second conflict is thrown.
+- **`apiFetch`: a 401 `TOKEN_EXPIRED` or `INVALID_TOKEN` → refresh → send the request again, once.**
+  - Safe for a POST: `requireAuth` refused it before any handler ran, so nothing was written.
+  - **Never for `/auth` or anything under it** (login, refresh, logout, logout-all, invite accept). Their 401 means a wrong password or no session; a refresh can't fix that, and a wrong password would rotate the cookie for nothing. "Log out everywhere" needs a fresh token after a quiet quarter of an hour, so it refreshes first on purpose (`logoutEverywhere`), not by this retry.
+  - Not `UNAUTHENTICATED` (no token sent): the app refreshes before any screen runs, so that's a bug, not an expiry.
+  - The token changed while the request was out (another request refreshed): sent again with the new one, no second refresh.
+  - The refresh says there is no session: `endSession()` → `AuthProvider` empties the query cache and shows the login page with "Your session has ended. Please log in again.", remembering the page. The refresh got no answer: that error is thrown and the session is left alone.
+  - The second answer is final, whatever it is: no loop.
+- **`RequireOwner`** is a layout route around every Owner screen: checking → the spinner; unreachable → Try again; signed out → `/login?from=<this page>` (`replace`, so Back doesn't return to it); a TENANT session → "This is the Owner's app" with Log out (not logged out automatically: it's their session, and the portal will use it); the Owner → the screen. A `never` check makes a new state a compile error until handled.
+- **Login** (`LoginPage`, React Hook Form + Zod with the backend's rules: email trimmed, ≤ 254, valid; password 1–128). Errors through `applyApiError` (`lib/forms.ts`): field details under their inputs, anything else in the banner as the server wrote it (`INVALID_CREDENTIALS`, `LOGIN_DISABLED`, `RATE_LIMITED`). 429 disables the button with "Try again in N s" (`useRetryAfter`). A tenant's correct password is logged out again at once, with "That's a tenant account…". After login the app goes to `from` if it is a page of this app (`safeFrom`): `//host`, `/\host`, `https://…` and `/login…` go to Home instead, so a crafted link can't send the freshly logged-in Owner to another site (an open redirect).
+- **`useRetryAfter`** counts against a deadline on the clock, re-read every 250 ms, rather than subtracting one per tick: browsers slow timers in background tabs, and a tab that comes back must show the real time left.
+- **Logout** (`AppShell`): `POST /auth/logout`, and only when the server has ended the session is the token dropped and the query cache emptied (a failed logout leaves the cookie working, so it says "Couldn't log out" and stays). **Log out everywhere** asks first (an alert dialog), then refresh → `POST /auth/logout-all` → the login page. Pages already open on other devices keep working until their access token expires (up to 15 minutes; §6).
+- **TanStack Query retries** (`lib/queryClient.ts`, `createQueryClient`, used by `main.tsx`):
+  - **Reads (queries):** no answer (`NetworkError`) or a 5xx is tried twice more, 1 s then 2 s later. A 4xx isn't (it won't change). Anything else is a bug in the app and isn't either: a retry would only hide it for 3 seconds.
+  - **Writes (mutations): never sent again by the library** (`retry: 0`, written out though it's TanStack Query's default, so a later version can't change it). A write with no answer or a 5xx may have been saved; sending it again could record a payment twice. The screen says so and the Owner decides (piece 40: retry by hand with the same `requestId` where there is one).
+  - The one automatic resend of a write is `apiFetch`'s after a 401 `TOKEN_EXPIRED` or `INVALID_TOKEN` (above): `requireAuth` refused it before any handler ran.
+  - `queryClient.test.ts` checks these with the app's real client, through `apiFetch` and the fake API, on fake timers. Screen tests (`renderWithApp`) turn retries off.
+- **Navigation** lists only screens that exist; each piece adds its own, as `allowedActions` never offers an action whose endpoint isn't built.
+- **Another tab logs out:** this tab finds out at its next refresh. No BroadcastChannel for now.
 
 **Money** (`lib/money.ts`, piece 39a)
 - `formatPaise`: "₹1,50,000", "₹1,500.50", "-₹500". Exactly the backend's `formatRupees` (hand-written Indian grouping, no Intl), so an amount on a page and inside a server message read the same. It throws on anything that isn't whole paise: a rounded guess would hide a bug.
@@ -2304,6 +2335,9 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
 **Testing** (piece 39a)
 - Vitest in jsdom (`vite.config.ts`'s `test` block), Testing Library and user-event, jest-dom's matchers (`src/test/setup.ts`).
 - **No test reaches a server.** `mockApi` (`src/test/mockApi.ts`) replaces `fetch` with a table of `"METHOD /path"` → reply (one reply for every call, or a list answered in order; `{ networkError: true }` rejects as a browser does offline). It records every request, so tests check what was sent: body, headers, query, credentials. An unexpected call fails the test with its name. Vitest restores the real `fetch` after each test (`unstubGlobals`).
-- `renderWithApp` renders a screen with a fresh QueryClient (retries off) and a MemoryRouter.
+- `mockApi` also takes a function as a reply, called with the request, which may wait before answering (to hold a request in flight while the test does something else).
+- `renderWithApp` renders a screen with a fresh QueryClient (retries off), a MemoryRouter and the `AuthProvider`: signed in as a test Owner by default (no refresh call), or `auth: 'refresh'` to start as a page load does. `LocationProbe` shows the router's address, so tests check where a redirect went.
+- **Headings are real headings:** shadcn's `CardTitle` is a `<div>`, so pages put an `<h1>` inside it; the tests find pages by role and name, as a screen reader would.
 - No MSW and no Playwright for now (decided with the plan, 2026-12-23): the fake is 80 lines, and the end-to-end check is the Owner's demo run.
 - **Mutants (39a):** 20 of 20 caught. *Money:* rupees × 100 in floating point; commas kept; the Int32 limit off by one; three decimals accepted; western grouping; paise not padded; fractions formatted. *Dates:* every hundredth year a leap year; 0 instead of 12 o'clock; today in UTC; month 13 accepted; 31 days in April. *Client:* every error called a NetworkError; cookies not sent cross-origin; details dropped; any Retry-After accepted; Retry-After ignored; null sent in the query; a 204 read as JSON; a Content-Type without a body.
+- **Mutants (39b):** 26 of 26 caught, plus the backend's (Retry-After not exposed: caught). *apiFetch:* `/auth/*` refreshed; `/authors` counted as an auth route; `UNAUTHENTICATED` refreshed; no retry after the refresh; retrying in a loop; the session not ended; the retry sent with the old token; a refresh although the token was already replaced. *Session:* not single-flight; no retry on `REFRESH_CONFLICT`; the retry without waiting; 401 thrown instead of "no session"; the token dropped before the server ended the session; logout-all without refreshing first. *Provider and guard:* the cache kept on logout, and when the session ends; a tenant's login kept; "unreachable" shown as logged out; the page we were going to forgotten; a tenant let in. *Login and shell:* `//host` accepted as `from`; the button usable during Retry-After; field details not placed; unknown paths dropped; a new error keeping the old countdown; log out everywhere without asking. The loop mutant first hung the run (a chain of promises never yields to the timers, so even the test timeout can't fire); its test now lets the fake refresh answer only once, so a second refresh fails at once (4.5 s). *Retries (after the click-through):* 9 of 9 caught: mutations retried twice, or by the query rule; queries tried 3 or 1 more times; 4xx retried; no answer not retried; `>` for `>=` on the count; the old rule (anything but a 4xx, so app bugs too); query retries off. Removing `mutations: { retry: 0 }` alone survives, as expected: 0 is the library's default, and the line is there so a later version can't change it.

@@ -1,212 +1,195 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockApi } from '@/test/mockApi';
-import { ApiError, NetworkError, apiFetch, apiUrl } from './api';
+import { TEST_OWNER } from '@/test/renderWithApp';
+import { refusal, sessionReply } from '@/test/replies';
+import { ApiError, NetworkError, apiFetch } from './api';
+import { forgetSession, getAccessToken, login, onSessionEnded, refreshSession } from './session';
 
-// Runs `promise`, which must reject, and returns what it rejected with, so a test can look
-// at the error's fields. `expect(…).rejects` checks one property at a time; this gets all.
-async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
-  try {
-    await promise;
-  } catch (err) {
-    return err;
-  }
-  throw new Error('Expected the promise to reject, but it resolved');
+const PAGE = { items: [], nextCursor: null };
+
+// Logs in through the fake API, so the module holds `token`.
+async function loggedInWith(token: string) {
+  mockApi({ 'POST /api/v1/auth/login': sessionReply(TEST_OWNER, token) });
+  await login('owner@example.com', 'pw');
 }
 
-describe('apiFetch: requests', () => {
-  it('GETs under /api/v1 with cookies allowed, and returns the JSON body', async () => {
-    const api = mockApi({ 'GET /api/v1/buildings': { body: { items: [], nextCursor: null } } });
+beforeEach(() => {
+  forgetSession();
+});
 
-    const page = await apiFetch<{ items: unknown[]; nextCursor: string | null }>('/buildings');
+describe('apiFetch: the access token', () => {
+  it('sends the token as a Bearer header', async () => {
+    await loggedInWith('token-A');
+    const api = mockApi({ 'GET /api/v1/buildings': { body: PAGE } });
 
-    expect(page).toEqual({ items: [], nextCursor: null });
-    expect(api.requests).toHaveLength(1);
-    expect(api.requests[0]).toMatchObject({
-      method: 'GET',
-      path: '/api/v1/buildings',
-      credentials: 'include',
-      body: undefined,
-    });
-    expect(api.requests[0]?.headers).toEqual({ accept: 'application/json' });
+    await expect(apiFetch('/buildings')).resolves.toEqual(PAGE);
+    expect(api.requests[0]?.headers['authorization']).toBe('Bearer token-A');
   });
 
-  it('sends a body as JSON, with its Content-Type, and extra headers', async () => {
-    const api = mockApi({ 'POST /api/v1/buildings': { status: 201, body: { id: 'b1' } } });
+  it('sends no Authorization header when there is no token', async () => {
+    const api = mockApi({ 'GET /api/v1/buildings': { body: PAGE } });
 
-    const created = await apiFetch<{ id: string }>('/buildings', {
-      method: 'POST',
-      body: { name: 'Sunrise', addressLine2: null },
-      headers: { Authorization: 'Bearer t' },
-    });
-
-    expect(created).toEqual({ id: 'b1' });
-    expect(api.requests[0]?.body).toEqual({ name: 'Sunrise', addressLine2: null });
-    expect(api.requests[0]?.headers).toEqual({
-      accept: 'application/json',
-      'content-type': 'application/json',
-      authorization: 'Bearer t',
-    });
-  });
-
-  it('builds the query string, leaving out null and undefined', async () => {
-    const api = mockApi({ 'GET /api/v1/leases': { body: { items: [], nextCursor: null } } });
-
-    await apiFetch('/leases', {
-      query: { status: 'ACTIVE', needsEnding: true, limit: 50, flatId: undefined, cursor: null },
-    });
-
-    expect(api.requests[0]?.query).toEqual({ status: 'ACTIVE', needsEnding: 'true', limit: '50' });
-  });
-
-  it('apiUrl encodes values and has no "?" without a query', () => {
-    expect(apiUrl('/tenants')).toBe('/api/v1/tenants');
-    expect(apiUrl('/tenants', { search: 'a b&c' })).toBe('/api/v1/tenants?search=a+b%26c');
-  });
-
-  it('a 204 resolves to undefined', async () => {
-    mockApi({ 'DELETE /api/v1/flats/f1': { status: 204 } });
-
-    await expect(apiFetch<void>('/flats/f1', { method: 'DELETE' })).resolves.toBeUndefined();
+    await apiFetch('/buildings');
+    expect(api.requests[0]?.headers['authorization']).toBeUndefined();
   });
 });
 
-describe('apiFetch: refusals become ApiError', () => {
-  it('keeps status, code, message and the field details', async () => {
-    const details = [
-      { path: ['endDate'], message: 'End date must be after the start date' },
-      { path: ['coTenantIds', 1], message: 'This tenant is archived.' },
-    ];
-    mockApi({
-      'POST /api/v1/leases': {
-        status: 400,
-        body: { error: { message: 'Validation failed', code: 'VALIDATION', details } },
-      },
+describe('apiFetch: 401 → refresh → send again, once', () => {
+  it.each(['TOKEN_EXPIRED', 'INVALID_TOKEN'])(
+    '%s: refreshes, then sends the same request with the new token',
+    async (code) => {
+      await loggedInWith('token-old');
+      const api = mockApi({
+        'POST /api/v1/leases/l1/notice': [refusal(401, code), { body: { lease: { id: 'l1' } } }],
+        'POST /api/v1/auth/refresh': sessionReply(TEST_OWNER, 'token-new'),
+      });
+
+      const body = { moveOutDate: '2027-01-31' };
+      await expect(apiFetch('/leases/l1/notice', { method: 'POST', body })).resolves.toEqual({
+        lease: { id: 'l1' },
+      });
+
+      expect(api.requests.map((r) => [r.path, r.headers['authorization']])).toEqual([
+        ['/api/v1/leases/l1/notice', 'Bearer token-old'],
+        ['/api/v1/auth/refresh', undefined],
+        ['/api/v1/leases/l1/notice', 'Bearer token-new'],
+      ]);
+      expect(api.requests[2]?.body).toEqual(body);
+    },
+  );
+
+  it('a 401 on the second try is thrown: no second refresh, no loop', async () => {
+    await loggedInWith('token-old');
+    const api = mockApi({
+      'GET /api/v1/buildings': refusal(401, 'INVALID_TOKEN'),
+      // One reply only: a second refresh fails the test at once instead of looping for ever.
+      'POST /api/v1/auth/refresh': [sessionReply(TEST_OWNER, 'token-new')],
     });
 
-    const err = await rejectionOf(apiFetch('/leases', { method: 'POST', body: {} }));
-
-    expect(err).toBeInstanceOf(ApiError);
-    expect(err).toBeInstanceOf(Error);
-    expect(err).toMatchObject({
-      name: 'ApiError',
-      status: 400,
-      code: 'VALIDATION',
-      message: 'Validation failed',
-      details,
-      retryAfterSeconds: undefined,
-    });
-  });
-
-  it('a refusal without details has details [], and one without a code has code undefined', async () => {
-    mockApi({
-      'POST /api/v1/leases/l1/end': {
-        status: 409,
-        body: { error: { message: 'A payment is in progress.', code: 'PAYMENT_IN_PROGRESS' } },
-      },
-      'GET /api/v1/nowhere': {
-        status: 404,
-        body: { error: { message: 'Route not found: GET /api/v1/nowhere' } },
-      },
-    });
-
-    const conflict = await rejectionOf(apiFetch('/leases/l1/end', { method: 'POST', body: {} }));
-    expect(conflict).toMatchObject({ status: 409, code: 'PAYMENT_IN_PROGRESS', details: [] });
-
-    const notFound = await rejectionOf(apiFetch('/nowhere'));
-    expect(notFound).toMatchObject({ status: 404, code: undefined, details: [] });
+    await expect(apiFetch('/buildings')).rejects.toMatchObject({ code: 'INVALID_TOKEN' });
+    expect(api.requests.map((r) => r.path)).toEqual([
+      '/api/v1/buildings',
+      '/api/v1/auth/refresh',
+      '/api/v1/buildings',
+    ]);
   });
 
   it.each([
-    ['45', 45],
-    [' 30 ', 30],
-    ['0', 0],
-    ['Wed, 23 Dec 2026 10:00:00 GMT', undefined], // an HTTP date: not guessed at
-    ['soon', undefined],
-    ['-5', undefined],
-    ['1.5', undefined],
-  ])('Retry-After %j → retryAfterSeconds %s', async (header, seconds) => {
+    ['401 UNAUTHENTICATED (no token was sent)', refusal(401, 'UNAUTHENTICATED')],
+    ['403 FORBIDDEN', refusal(403, 'FORBIDDEN')],
+    ['400 with details', refusal(400, 'VALIDATION')],
+  ])('%s is thrown without a refresh', async (_name, reply) => {
+    const api = mockApi({ 'GET /api/v1/buildings': reply });
+
+    await expect(apiFetch('/buildings')).rejects.toBeInstanceOf(ApiError);
+    expect(api.requests).toHaveLength(1);
+  });
+
+  it('a wrong password on /auth/login never triggers a refresh', async () => {
+    const api = mockApi({
+      'POST /api/v1/auth/login': refusal(401, 'INVALID_CREDENTIALS', 'Incorrect email or password'),
+    });
+
+    await expect(
+      apiFetch('/auth/login', { method: 'POST', body: { email: 'a@b.c', password: 'x' } }),
+    ).rejects.toMatchObject({ status: 401, code: 'INVALID_CREDENTIALS' });
+    expect(api.requests.map((r) => r.path)).toEqual(['/api/v1/auth/login']);
+  });
+
+  it.each(['/auth/logout-all', '/auth/me', '/auth/invite/accept', '/auth'])(
+    'no route under /auth refreshes, even on TOKEN_EXPIRED (%s)',
+    async (path) => {
+      const api = mockApi({ [`POST /api/v1${path}`]: refusal(401, 'TOKEN_EXPIRED') });
+
+      await expect(apiFetch(path, { method: 'POST' })).rejects.toMatchObject({ status: 401 });
+      expect(api.requests).toHaveLength(1);
+    },
+  );
+
+  it('a path that only starts with "auth" is not an auth route', async () => {
+    const api = mockApi({
+      'GET /api/v1/authors': [refusal(401, 'TOKEN_EXPIRED'), { body: PAGE }],
+      'POST /api/v1/auth/refresh': sessionReply(TEST_OWNER, 'token-new'),
+    });
+
+    await expect(apiFetch('/authors')).resolves.toEqual(PAGE);
+    expect(api.requests).toHaveLength(3);
+  });
+
+  it('no session left: ends it (the app shows login) and throws the 401', async () => {
+    await loggedInWith('token-old');
+    const ended = vi.fn();
+    const unsubscribe = onSessionEnded(ended);
+    const api = mockApi({
+      'GET /api/v1/buildings': refusal(401, 'TOKEN_EXPIRED'),
+      'POST /api/v1/auth/refresh': refusal(401, 'SESSION_EXPIRED'),
+    });
+
+    await expect(apiFetch('/buildings')).rejects.toMatchObject({ code: 'TOKEN_EXPIRED' });
+
+    expect(ended).toHaveBeenCalledTimes(1);
+    expect(getAccessToken()).toBeNull();
+    expect(api.requests).toHaveLength(2);
+    unsubscribe();
+  });
+
+  it('a refresh that gets no answer is thrown as NetworkError, and the session is not ended', async () => {
+    await loggedInWith('token-old');
+    const ended = vi.fn();
+    const unsubscribe = onSessionEnded(ended);
     mockApi({
-      'POST /api/v1/razorpay-refunds/r1/check': {
-        status: 503,
-        headers: { 'Retry-After': header },
-        body: { error: { message: 'Razorpay is busy.', code: 'GATEWAY_BUSY' } },
+      'GET /api/v1/buildings': refusal(401, 'TOKEN_EXPIRED'),
+      'POST /api/v1/auth/refresh': { networkError: true },
+    });
+
+    await expect(apiFetch('/buildings')).rejects.toBeInstanceOf(NetworkError);
+    expect(ended).not.toHaveBeenCalled();
+    expect(getAccessToken()).toBe('token-old');
+    unsubscribe();
+  });
+
+  it('several 401s at once share one refresh', async () => {
+    await loggedInWith('token-old');
+    const api = mockApi({
+      'GET /api/v1/buildings': [refusal(401, 'TOKEN_EXPIRED'), { body: PAGE }],
+      'GET /api/v1/tenants': [refusal(401, 'TOKEN_EXPIRED'), { body: PAGE }],
+      'GET /api/v1/leases': [refusal(401, 'TOKEN_EXPIRED'), { body: PAGE }],
+      'POST /api/v1/auth/refresh': sessionReply(TEST_OWNER, 'token-new'),
+    });
+
+    await Promise.all([apiFetch('/buildings'), apiFetch('/tenants'), apiFetch('/leases')]);
+
+    expect(api.requests.filter((r) => r.path === '/api/v1/auth/refresh')).toHaveLength(1);
+    const retries = api.requests.slice(-3).map((r) => r.headers['authorization']);
+    expect(retries).toEqual(['Bearer token-new', 'Bearer token-new', 'Bearer token-new']);
+  });
+
+  it('a token already replaced while the request was out: sent again without another refresh', async () => {
+    await loggedInWith('token-old');
+    let answer!: () => void; // assigned inside the Promise below, before anything calls it
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const api = mockApi({
+      'GET /api/v1/buildings': async (request) => {
+        if (request.headers['authorization'] === 'Bearer token-old') {
+          await held;
+          return refusal(401, 'TOKEN_EXPIRED');
+        }
+        return { body: PAGE };
       },
+      'POST /api/v1/auth/refresh': sessionReply(TEST_OWNER, 'token-new'),
     });
 
-    const err = await rejectionOf(apiFetch('/razorpay-refunds/r1/check', { method: 'POST' }));
+    const pending = apiFetch('/buildings');
+    await refreshSession(); // another request refreshed meanwhile
+    answer(); // now the first request's 401 arrives
 
-    expect(err).toMatchObject({ status: 503, code: 'GATEWAY_BUSY', retryAfterSeconds: seconds });
-  });
-
-  it('no Retry-After header → retryAfterSeconds undefined', async () => {
-    mockApi({
-      'POST /api/v1/auth/login': {
-        status: 429,
-        body: { error: { message: 'Too many attempts.', code: 'RATE_LIMITED' } },
-      },
-    });
-
-    const err = await rejectionOf(apiFetch('/auth/login', { method: 'POST', body: {} }));
-
-    expect(err).toMatchObject({ status: 429, retryAfterSeconds: undefined });
-  });
-
-  it('a body that is not JSON (a proxy page) gets a general message with the status', async () => {
-    mockApi({ 'GET /api/v1/tenants': { status: 502, text: '<html>Bad Gateway</html>' } });
-
-    const err = await rejectionOf(apiFetch('/tenants'));
-
-    expect(err).toBeInstanceOf(ApiError);
-    expect(err).toMatchObject({
-      status: 502,
-      code: undefined,
-      details: [],
-      message: 'The server gave an unexpected answer (HTTP 502). Try again in a minute.',
-    });
-  });
-
-  it('JSON that is not our error shape gets the same general message', async () => {
-    mockApi({ 'GET /api/v1/tenants': { status: 500, body: { message: 'boom' } } });
-
-    const err = await rejectionOf(apiFetch('/tenants'));
-
-    expect(err).toMatchObject({
-      status: 500,
-      message: 'The server gave an unexpected answer (HTTP 500). Try again in a minute.',
-    });
-  });
-});
-
-describe('apiFetch: no answer, and cancelled requests', () => {
-  it('no answer at all is a NetworkError that keeps the cause', async () => {
-    mockApi({ 'POST /api/v1/invoices/i1/payments': { networkError: true } });
-
-    const err = await rejectionOf(apiFetch('/invoices/i1/payments', { method: 'POST', body: {} }));
-
-    expect(err).toBeInstanceOf(NetworkError);
-    expect(err).not.toBeInstanceOf(ApiError);
-    expect(err).toMatchObject({
-      name: 'NetworkError',
-      message: "Couldn't reach the server. Check your connection and try again.",
-    });
-    expect((err as NetworkError).cause).toBeInstanceOf(TypeError);
-  });
-
-  it('a cancelled request rejects with the AbortError itself, not a NetworkError', async () => {
-    const abort = new DOMException('The operation was aborted.', 'AbortError');
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(abort));
-
-    const err = await rejectionOf(apiFetch('/buildings', { signal: AbortSignal.abort() }));
-
-    expect(err).toBe(abort);
-  });
-
-  it('any other error from fetch (a bug) passes through unchanged', async () => {
-    mockApi({}); // no routes: the fake throws a plain Error naming the call
-
-    const err = await rejectionOf(apiFetch('/buildings'));
-
-    expect(err).not.toBeInstanceOf(NetworkError);
-    expect(err).toMatchObject({ message: 'mockApi: no reply for GET /api/v1/buildings (call 1)' });
+    await expect(pending).resolves.toEqual(PAGE);
+    expect(api.requests.map((r) => [r.path, r.headers['authorization']])).toEqual([
+      ['/api/v1/buildings', 'Bearer token-old'],
+      ['/api/v1/auth/refresh', undefined],
+      ['/api/v1/buildings', 'Bearer token-new'],
+    ]);
   });
 });

@@ -1,10 +1,25 @@
 import { Route, Routes } from 'react-router-dom';
+import { AppShell } from '@/components/AppShell';
+import { RequireOwner } from '@/components/RequireOwner';
 import HealthPage from '@/pages/HealthPage';
+import HomePage from '@/pages/HomePage';
+import LoginPage from '@/pages/LoginPage';
+import NotFoundPage from '@/pages/NotFoundPage';
 
+// Routes without a `path` are layout routes: they render around their children (through an
+// <Outlet />) without adding to the URL. RequireOwner guards everything inside it, and
+// AppShell draws the frame. Only /login is outside.
 export default function App() {
   return (
     <Routes>
-      <Route path="/" element={<HealthPage />} />
+      <Route path="/login" element={<LoginPage />} />
+      <Route element={<RequireOwner />}>
+        <Route element={<AppShell />}>
+          <Route index element={<HomePage />} />
+          <Route path="status" element={<HealthPage />} />
+          <Route path="*" element={<NotFoundPage />} />
+        </Route>
+      </Route>
     </Routes>
   );
 }

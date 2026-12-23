@@ -3,7 +3,9 @@ import type { AddressInfo } from 'node:net';
 import { connect } from 'node:net';
 import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import request from 'supertest';
 import { app } from './app.js';
+import { ALLOWED_ORIGIN } from './test/authHelpers.js';
 
 // GHSA-27r3-jxmh-p828, fixed in body-parser 2.4.0. With 2.3.0 one request, without a login,
 // stopped the API: gzip data that is complete, then more bytes. The body is read and answered
@@ -54,4 +56,16 @@ it.each([
     socket.destroy();
     server.close();
   }
+});
+
+// The frontend reads Retry-After to count down after a 429 or 503. A browser lets a page read
+// a header from another origin only when the answer names it in Access-Control-Expose-Headers,
+// so production (app and API on different origins) needs it on every answer to the app.
+it('lets the app read Retry-After across origins, with the cookie allowed', async () => {
+  const res = await request(app).get('/api/v1/buildings').set('Origin', ALLOWED_ORIGIN);
+
+  expect(res.status).toBe(401); // refused before any database work: no token
+  expect(res.headers['access-control-allow-origin']).toBe(ALLOWED_ORIGIN);
+  expect(res.headers['access-control-allow-credentials']).toBe('true');
+  expect(res.headers['access-control-expose-headers']).toBe('Retry-After');
 });

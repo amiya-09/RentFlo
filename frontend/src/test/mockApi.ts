@@ -11,8 +11,10 @@ import { vi } from 'vitest';
 //   …
 //   expect(api.requests[0]?.body).toEqual({ name: 'Sunrise' });
 //
-// One reply answers every call to its route; a list answers the calls in order. A call past
-// the end of a list, or to a route not in the table, fails the test with a message naming it. vite.config.ts restores the real `fetch`
+// One reply answers every call to its route; a list answers the calls in order; a function
+// is called with each request and may wait before replying (to hold a request "in flight"
+// while the test does something else). A call past the end of a list, or to a route not in
+// the table, fails the test with a message naming it. vite.config.ts restores the real `fetch`
 // after each test (`unstubGlobals`).
 
 export type Reply =
@@ -33,7 +35,9 @@ export interface RecordedRequest {
   credentials: RequestCredentials | undefined;
 }
 
-export function mockApi(routes: Record<string, Reply | Reply[]>) {
+export type ReplyFn = (request: RecordedRequest) => Reply | Promise<Reply>;
+
+export function mockApi(routes: Record<string, Reply | Reply[] | ReplyFn>) {
   const requests: RecordedRequest[] = [];
   const used = new Map<string, number>();
 
@@ -41,20 +45,26 @@ export function mockApi(routes: Record<string, Reply | Reply[]>) {
     const url = new URL(String(input), 'http://localhost');
     const method = init.method ?? 'GET';
     const key = `${method} ${url.pathname}`;
-    requests.push({
+    const request: RecordedRequest = {
       method,
       path: url.pathname,
       query: Object.fromEntries(url.searchParams),
       headers: Object.fromEntries(new Headers(init.headers)),
       body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined,
       credentials: init.credentials,
-    });
+    };
+    requests.push(request);
 
     const route = routes[key];
     const count = used.get(key) ?? 0;
     used.set(key, count + 1);
     // A single reply answers every call to its route; a list answers one call each.
-    const reply = Array.isArray(route) ? route[count] : route;
+    const reply =
+      typeof route === 'function'
+        ? await route(request)
+        : Array.isArray(route)
+          ? route[count]
+          : route;
     if (reply === undefined) {
       // Not a TypeError on purpose: apiFetch would report that as "no connection".
       throw new Error(`mockApi: no reply for ${key} (call ${count + 1})`);
