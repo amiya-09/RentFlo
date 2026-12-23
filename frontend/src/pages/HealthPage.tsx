@@ -1,10 +1,10 @@
-import { useQuery } from '@tanstack/react-query'
-import { Badge } from '@/components/ui/badge'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { fetchHealth, type ServiceStatus } from '@/lib/api'
+import { useQuery } from '@tanstack/react-query';
+import { Badge } from '@/components/ui/badge';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { fetchHealth, type ServiceStatus } from '@/lib/api';
 
 function StatusBadge({ status }: { status: ServiceStatus }) {
-  return <Badge variant={status === 'up' ? 'default' : 'destructive'}>{status}</Badge>
+  return <Badge variant={status === 'up' ? 'default' : 'destructive'}>{status}</Badge>;
 }
 
 export default function HealthPage() {
@@ -12,7 +12,7 @@ export default function HealthPage() {
     queryKey: ['health'],
     queryFn: fetchHealth,
     retry: false,
-  })
+  });
 
   return (
     <main className="mx-auto flex min-h-screen max-w-md items-center p-4">
@@ -50,5 +50,5 @@ export default function HealthPage() {
         </CardContent>
       </Card>
     </main>
-  )
+  );
 }
