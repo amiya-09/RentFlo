@@ -121,4 +121,36 @@ describe('ConfirmDialog', () => {
 
     expect(await screen.findByRole('button', { name: 'Try again in 30 s' })).toBeDisabled();
   });
+
+  it('errorAction: its button shows under the refusal it is for, and only then', async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi
+      .fn<() => Promise<unknown>>()
+      .mockRejectedValueOnce(new ApiError(409, 'It has history.', 'DELETE_BLOCKED'))
+      .mockRejectedValueOnce(new ApiError(409, 'Already gone.', 'NOT_FOUND'));
+    render(
+      <ConfirmDialog
+        open
+        onOpenChange={() => undefined}
+        title="Delete Sunrise Apartments?"
+        description="For good."
+        confirmLabel="Delete building"
+        destructive
+        onConfirm={onConfirm}
+        errorAction={(error) =>
+          error instanceof ApiError && error.code === 'DELETE_BLOCKED' ? (
+            <Button>Archive instead</Button>
+          ) : null
+        }
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'Archive instead' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Delete building' }));
+    expect(await screen.findByRole('button', { name: 'Archive instead' })).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: 'Delete building' }));
+    expect(await screen.findByText('Already gone.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Archive instead' })).not.toBeInTheDocument();
+  });
 });

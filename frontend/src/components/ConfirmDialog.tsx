@@ -22,6 +22,8 @@ import { useRetryAfter } from '@/lib/useRetryAfter';
 // - It failed: the dialog stays open with the reason, so the Owner can try again or cancel.
 //   A 429 or 503 counts down on the button.
 // `children` sits between the question and the buttons: a preview's numbers or warnings.
+// `errorAction` adds a button under a refusal that has its own way out: DELETE_BLOCKED →
+// "Archive instead". Given the error, it returns the button, or null for none.
 export function ConfirmDialog({
   open,
   onOpenChange,
@@ -31,6 +33,7 @@ export function ConfirmDialog({
   pendingLabel = 'Working…',
   destructive = false,
   onConfirm,
+  errorAction,
   children,
 }: {
   open: boolean;
@@ -41,6 +44,7 @@ export function ConfirmDialog({
   pendingLabel?: string;
   destructive?: boolean;
   onConfirm: () => Promise<unknown>;
+  errorAction?: (error: unknown) => ReactNode;
   children?: ReactNode;
 }) {
   const [pending, setPending] = useState(false);
@@ -84,7 +88,9 @@ export function ConfirmDialog({
           <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
         {children}
-        <FormErrorBanner message={error === null ? null : errorText(error)} />
+        <FormErrorBanner message={error === null ? null : errorText(error)}>
+          {error !== null && errorAction?.(error)}
+        </FormErrorBanner>
         <AlertDialogFooter>
           <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
           <AlertDialogAction

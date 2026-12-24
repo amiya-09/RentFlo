@@ -69,7 +69,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 **Phases 1 to 5 are complete, backend only: Auth, Property and tenants, Leases without money, Billing (pieces 18–28) and Online payments (pieces 30–38). Tests: 1293 (115 files).**
 
-**The Owner UI track (frontend) is under way: 39a, 39b and 40.** Frontend tests: 271 (20 files).
+**The Owner UI track (frontend) is under way: 39a, 39b, 40 and 41.** Frontend tests: 329 (26 files).
 
 **Phase 1:**
 
@@ -196,11 +196,12 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 39a | Groundwork: React Hook Form, Zod 4, Vitest + Testing Library (jsdom), Prettier; `apiFetch`, `ApiError`, `NetworkError`; `money.ts`, `dates.ts`; `mockApi`, `renderWithApp` | `61c3e53` | 110 |
 | Security | Frontend `npm audit` to 0: `vite` 8.4.4, `react-router-dom` 7.18.7, `shadcn` 4.24.1 (lockfile only, all at least 7 days old). Backend unchanged: its 4 high findings are all in the Prisma CLI (§9) | `8482052` | 110 |
 | 39b | Auth in the browser: the token in memory (`session.ts`), single-flight refresh, 401 → refresh → send again once (never for `/auth/*`), `AuthProvider`, `RequireOwner`, the login page with the Retry-After countdown, log out and log out everywhere, `AppShell`; `applyApiError`, `useRetryAfter`. 39a's client moved to `http.ts`. TanStack Query: reads retried twice on no answer or a 5xx, writes never (`lib/queryClient.ts`). Backend: `Retry-After` exposed through CORS (+1 backend test: 1294) | `d6a5063` | 204 |
-| 40 | The form kit: `FormErrorBanner`, `SubmitButton`, `WarningsNotice`, `MoneyInput` + `rupeesSchema`, `DateInput` + `isoDateSchema`, `ConfirmDialog`, `useRequestId`, `StatusBadge`, `usePagedList` + `LoadMore`, `LoadError`; the Settings page (only changed fields sent). shadcn `textarea` and `native-select` added | the commit that added this row | 271 |
+| 40 | The form kit: `FormErrorBanner`, `SubmitButton`, `WarningsNotice`, `MoneyInput` + `rupeesSchema`, `DateInput` + `isoDateSchema`, `ConfirmDialog`, `useRequestId`, `StatusBadge`, `usePagedList` + `LoadMore`, `LoadError`; the Settings page (only changed fields sent). shadcn `textarea` and `native-select` added | `c0a94b4` | 271 |
+| 41 | Buildings and floors: the list (`?archived` in the address, paged), add and edit a building (only changed fields), the building's page with its floors (archived ones behind a tick box), add and edit a floor in a dialog, archive and unarchive with the `cascade` counts, `ARCHIVE_BLOCKED` in the dialog, delete with `DELETE_BLOCKED` → "Archive instead". `usePropertyWrite` refreshes the area on settle. Kit: `ConfirmDialog`'s `errorAction`, `DoneNotice`, `noticeFrom`; typed fixtures. shadcn `dialog` and `table` added | the commit that added this row | 329 |
 
 **Next:**
 - **Phase 5 is complete with 38d,** and the real refund run is done (2026-12-23, §9). Its one finding, Razorpay's HTTP 429, is fixed in 38d.
-- **Owner UI track (decided 2026-12-09, planned 2026-12-23):** the Owner UI for the MVP demo, driven by `allowedActions`, `warnings` and `error.details`. Next: **41**, buildings and floors (list with `?archived`, create and edit, detail with floors, archive and unarchive with the `cascade` counts, `ARCHIVE_BLOCKED`, delete with `DELETE_BLOCKED` → "Archive it instead"), the first screens built on the form kit (40). The design is in ARCHITECTURE §8.
+- **Owner UI track (decided 2026-12-09, planned 2026-12-23):** the Owner UI for the MVP demo, driven by `allowedActions`, `warnings` and `error.details`. Next: **42**, flats (list filtered by building, floor and occupancy with each row's current lease; create under a floor with the `FLAT_NUMBER_IN_BUILDING` warning; edit, archive; detail with the current lease and history), linked from a building's floors. The design is in ARCHITECTURE §8.
 - Tenant email change is a later piece.
 
 ## 4. Auth design, pieces 1–7 (short)
@@ -525,6 +526,12 @@ Details and reasons are in ARCHITECTURE §1 (locks, "today", money), §2.4–2.7
 - A generic component: `MoneyInput<T extends FieldValues, TOut>` takes the form's `control` and a `name` that must be one of that form's fields (`Path<T>`) (`src/components/MoneyInput.tsx`, 40)
 - A discriminated union of props: `{ kind: 'lease'; status: LeaseStatus } | { kind: 'deposit'; status: DepositStatus } | …`, so `<StatusBadge kind="deposit" status="PAID" />` is a type error; a `switch` narrows each branch, because one `BADGES[props.kind][props.status]` can't be checked (`src/components/StatusBadge.tsx`, 40)
 - `null as string | null`: widening a literal so an infinite query's first page parameter (no cursor) and later ones (a cursor) share one type (`usePagedList`, 40)
+- `Pick<Building, 'name' | …>` and an intersection `A & B`: `NewBuilding` is the typed fields without `addressLine2`, `&` an `addressLine2` that may be left out but is never null (`src/api/property.ts`, 41)
+- A generic hook whose types come from its argument: `usePropertyWrite((id: string) => apiFetch<FloorArchival>(…))` gives a mutation taking a string and resolving to `FloorArchival`, with nothing written in angle brackets (`src/api/property.ts`, 41)
+- Narrowing `unknown` step by step: `typeof state === 'object' && state !== null && 'notice' in state && typeof state.notice === 'string'`; after `in`, TypeScript knows the key exists, after `typeof` its type (`noticeFrom`, `src/lib/routeNotice.ts`, 41)
+- `as const satisfies readonly BuildingField[]`: the list keeps its exact names (for `applyApiError`'s field check) and is checked to hold only real fields (`BUILDING_FIELDS`, 41)
+- Narrowing in a loop: in `buildingChangesOf`, after `if (field === 'addressLine2')`, the `else` branch knows `field` is one of the other five, all strings on both sides, so `changes[field] = values[field]` type-checks (41)
+- An inferred type predicate: `[line1, line2].filter((line) => line !== null)` is `string[]`, not `(string | null)[]`; TypeScript 5.5+ works out the filter's predicate itself (`addressOf`, 41)
 
 ## 9. Open items and known risks
 
