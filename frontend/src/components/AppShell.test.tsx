@@ -32,7 +32,7 @@ describe('AppShell', () => {
       within(nav)
         .getAllByRole('link')
         .map((a) => a.textContent),
-    ).toEqual(['Home', 'System status']);
+    ).toEqual(['Home', 'Settings', 'System status']);
     expect(within(nav).getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page');
   });
 

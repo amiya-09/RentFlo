@@ -1,5 +1,8 @@
 import type { FieldValues, Path, UseFormSetError } from 'react-hook-form';
+import { z } from 'zod';
 import { ApiError, NetworkError } from './api';
+import { isIsoDate } from './dates';
+import { parseRupeesToPaise } from './money';
 
 // Puts a refused request's messages where the person will see them (ARCHITECTURE §8):
 // - each `details` entry whose path starts with one of `fields` goes under that input, via
@@ -40,4 +43,43 @@ export function applyApiError<T extends FieldValues>(
     }
   }
   return unplaced.length === 0 ? null : unplaced.join(' ');
+}
+
+// The one message to show for a failed action that has no fields of its own: a confirm
+// dialog, a "Load more", a page that couldn't load. applyApiError with no fields, so every
+// detail joins the text.
+export function errorText(err: unknown): string {
+  return applyApiError<FieldValues>(err, () => undefined, []) ?? '';
+}
+
+// A money field. The form holds what the person typed ("15,000.50"), so the input shows
+// exactly that while they edit; this schema turns it into paise on submit (150050), which is
+// what the API takes. The field is still named like the body's key (`rentPaise`), so a
+// server error at ["rentPaise"] lands under it with no renaming.
+//
+// `z.NEVER` after an issue: the transform has nothing to return for bad input, and Zod
+// stops there; it's typed `never`, so the schema's output stays `number`.
+export function rupeesSchema({ allowZero = false }: { allowZero?: boolean } = {}) {
+  return z.string().transform((text, ctx) => {
+    const parsed = parseRupeesToPaise(text);
+    if (!parsed.ok) {
+      ctx.addIssue({ code: 'custom', message: parsed.message });
+      return z.NEVER;
+    }
+    if (!allowZero && parsed.paise === 0) {
+      ctx.addIssue({ code: 'custom', message: 'Enter an amount above ₹0.' });
+      return z.NEVER;
+    }
+    return parsed.paise;
+  });
+}
+
+// A calendar day, "YYYY-MM-DD", as a date input gives it (an empty string when blank).
+// `abort: true` stops at a blank: "Enter a date." is the whole story, not one of two
+// messages.
+export function isoDateSchema(emptyMessage = 'Enter a date.') {
+  return z
+    .string()
+    .min(1, { error: emptyMessage, abort: true })
+    .refine(isIsoDate, 'Enter a real date, like 23 Dec 2026.');
 }

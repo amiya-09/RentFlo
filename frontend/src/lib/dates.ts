@@ -133,3 +133,18 @@ export function todayIn(timeZone: string, now: Date = new Date()): string {
   const { year, month, day } = partsIn(timeZone, now);
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
+
+// An IANA time zone name the browser knows ("Asia/Kolkata", "UTC"), as the backend's
+// isTimeZoneName checks it: Intl refuses an unknown name. Offsets ("+05:30") are refused on
+// purpose, as there: a zone follows daylight saving rules, a fixed offset doesn't.
+export function isTimeZoneName(name: string): boolean {
+  if (name.startsWith('+') || name.startsWith('-')) {
+    return false;
+  }
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: name });
+    return true;
+  } catch {
+    return false;
+  }
+}

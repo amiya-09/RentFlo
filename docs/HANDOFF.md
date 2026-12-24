@@ -69,7 +69,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 **Phases 1 to 5 are complete, backend only: Auth, Property and tenants, Leases without money, Billing (pieces 18–28) and Online payments (pieces 30–38). Tests: 1293 (115 files).**
 
-**The Owner UI track (frontend) is under way: 39a and 39b.** Frontend tests: 204 (13 files).
+**The Owner UI track (frontend) is under way: 39a, 39b and 40.** Frontend tests: 271 (20 files).
 
 **Phase 1:**
 
@@ -195,11 +195,12 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | (style) | Frontend formatted with Prettier, the backend's config; `src/components/ui` (shadcn's generated code) left as generated | `e070233` | — |
 | 39a | Groundwork: React Hook Form, Zod 4, Vitest + Testing Library (jsdom), Prettier; `apiFetch`, `ApiError`, `NetworkError`; `money.ts`, `dates.ts`; `mockApi`, `renderWithApp` | `61c3e53` | 110 |
 | Security | Frontend `npm audit` to 0: `vite` 8.4.4, `react-router-dom` 7.18.7, `shadcn` 4.24.1 (lockfile only, all at least 7 days old). Backend unchanged: its 4 high findings are all in the Prisma CLI (§9) | `8482052` | 110 |
-| 39b | Auth in the browser: the token in memory (`session.ts`), single-flight refresh, 401 → refresh → send again once (never for `/auth/*`), `AuthProvider`, `RequireOwner`, the login page with the Retry-After countdown, log out and log out everywhere, `AppShell`; `applyApiError`, `useRetryAfter`. 39a's client moved to `http.ts`. TanStack Query: reads retried twice on no answer or a 5xx, writes never (`lib/queryClient.ts`). Backend: `Retry-After` exposed through CORS (+1 backend test: 1294) | the commit that added this row | 204 |
+| 39b | Auth in the browser: the token in memory (`session.ts`), single-flight refresh, 401 → refresh → send again once (never for `/auth/*`), `AuthProvider`, `RequireOwner`, the login page with the Retry-After countdown, log out and log out everywhere, `AppShell`; `applyApiError`, `useRetryAfter`. 39a's client moved to `http.ts`. TanStack Query: reads retried twice on no answer or a 5xx, writes never (`lib/queryClient.ts`). Backend: `Retry-After` exposed through CORS (+1 backend test: 1294) | `d6a5063` | 204 |
+| 40 | The form kit: `FormErrorBanner`, `SubmitButton`, `WarningsNotice`, `MoneyInput` + `rupeesSchema`, `DateInput` + `isoDateSchema`, `ConfirmDialog`, `useRequestId`, `StatusBadge`, `usePagedList` + `LoadMore`, `LoadError`; the Settings page (only changed fields sent). shadcn `textarea` and `native-select` added | the commit that added this row | 271 |
 
 **Next:**
 - **Phase 5 is complete with 38d,** and the real refund run is done (2026-12-23, §9). Its one finding, Razorpay's HTTP 429, is fixed in 38d.
-- **Owner UI track (decided 2026-12-09, planned 2026-12-23):** the Owner UI for the MVP demo, driven by `allowedActions`, `warnings` and `error.details`. Next: **40**, the form kit (`FormErrorBanner`, `WarningsNotice`, `MoneyInput`, `DateInput`, `ConfirmDialog`, `useRequestId`, `StatusBadge`, `LoadMore`) with Settings as its first form. `applyApiError` and `useRetryAfter` already exist (39b). The design is in ARCHITECTURE §8.
+- **Owner UI track (decided 2026-12-09, planned 2026-12-23):** the Owner UI for the MVP demo, driven by `allowedActions`, `warnings` and `error.details`. Next: **41**, buildings and floors (list with `?archived`, create and edit, detail with floors, archive and unarchive with the `cascade` counts, `ARCHIVE_BLOCKED`, delete with `DELETE_BLOCKED` → "Archive it instead"), the first screens built on the form kit (40). The design is in ARCHITECTURE §8.
 - Tenant email change is a later piece.
 
 ## 4. Auth design, pieces 1–7 (short)
@@ -519,6 +520,11 @@ Details and reasons are in ARCHITECTURE §1 (locks, "today", money), §2.4–2.7
 - A typed React context, `createContext<AuthContextValue | null>(null)`, with a hook that turns the `null` (no provider) into a clear error, so callers get a non-null value (`useAuth` in `src/lib/auth.ts`, 39b)
 - `useState<AuthState>(…)` with a discriminated union: the state can only be one of the four shapes, and `user` is readable only after checking `status === 'signedIn'` (`AuthProvider`, 39b)
 - React's types for children and elements: `ReactNode` (anything renderable) for a provider's children, `ReactElement` (one element) for what a test renders (39b)
+- `Partial<Omit<Settings, 'updatedAt'>>`: utility types built from another type, so the PATCH body follows `Settings` when a field is added (`SettingsChanges`, `src/api/settings.ts`, 40)
+- A schema whose input and output differ: `rupeesSchema` takes text and gives paise, so the form declares three types, `useForm<z.input<typeof schema>, unknown, z.output<typeof schema>>`; `z.NEVER` (typed `never`) ends a transform that has nothing to return (`src/lib/forms.ts`, 40)
+- A generic component: `MoneyInput<T extends FieldValues, TOut>` takes the form's `control` and a `name` that must be one of that form's fields (`Path<T>`) (`src/components/MoneyInput.tsx`, 40)
+- A discriminated union of props: `{ kind: 'lease'; status: LeaseStatus } | { kind: 'deposit'; status: DepositStatus } | …`, so `<StatusBadge kind="deposit" status="PAID" />` is a type error; a `switch` narrows each branch, because one `BADGES[props.kind][props.status]` can't be checked (`src/components/StatusBadge.tsx`, 40)
+- `null as string | null`: widening a literal so an infinite query's first page parameter (no cursor) and later ones (a cursor) share one type (`usePagedList`, 40)
 
 ## 9. Open items and known risks
 

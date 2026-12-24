@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { formatDate, formatDateTime, formatMonth, isIsoDate, todayIn } from './dates';
+import {
+  formatDate,
+  formatDateTime,
+  formatMonth,
+  isIsoDate,
+  isTimeZoneName,
+  todayIn,
+} from './dates';
 
 describe('isIsoDate', () => {
   it.each(['2026-12-23', '2024-02-29', '2000-02-29', '2026-01-31', '2026-04-30'])(
@@ -80,5 +87,15 @@ describe('todayIn', () => {
 
   it('pads month and day to two digits', () => {
     expect(todayIn('UTC', new Date('2027-01-05T08:00:00.000Z'))).toBe('2027-01-05');
+  });
+});
+
+describe('isTimeZoneName: the backend rule', () => {
+  it.each(['Asia/Kolkata', 'UTC', 'Europe/London', 'America/New_York'])('%s is a zone', (name) => {
+    expect(isTimeZoneName(name)).toBe(true);
+  });
+
+  it.each(['Mars/Olympus', '', 'Kolkata', '+05:30', '-08:00'])('%j is not', (name) => {
+    expect(isTimeZoneName(name)).toBe(false);
   });
 });

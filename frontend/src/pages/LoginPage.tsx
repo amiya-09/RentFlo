@@ -3,10 +3,11 @@ import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { Navigate, useSearchParams } from 'react-router-dom';
 import { z } from 'zod';
+import { FormErrorBanner } from '@/components/FormErrorBanner';
 import { FullPageMessage } from '@/components/FullPageMessage';
 import { NotOwnerNotice } from '@/components/NotOwnerNotice';
+import { SubmitButton } from '@/components/SubmitButton';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
@@ -86,11 +87,7 @@ export default function LoginPage() {
                   <AlertDescription>Your session has ended. Please log in again.</AlertDescription>
                 </Alert>
               )}
-              {banner !== null && (
-                <Alert variant="destructive">
-                  <AlertDescription>{banner}</AlertDescription>
-                </Alert>
-              )}
+              <FormErrorBanner message={banner} />
               <Field data-invalid={errors.email !== undefined}>
                 <FieldLabel htmlFor="email">Email</FieldLabel>
                 <Input
@@ -113,13 +110,13 @@ export default function LoginPage() {
                 />
                 <FieldError errors={[errors.password]} />
               </Field>
-              <Button type="submit" disabled={isSubmitting || waitSeconds > 0}>
-                {waitSeconds > 0
-                  ? `Try again in ${waitSeconds} s`
-                  : isSubmitting
-                    ? 'Logging in…'
-                    : 'Log in'}
-              </Button>
+              <SubmitButton
+                pending={isSubmitting}
+                pendingText="Logging in…"
+                waitSeconds={waitSeconds}
+              >
+                Log in
+              </SubmitButton>
             </FieldGroup>
           </form>
         </CardContent>

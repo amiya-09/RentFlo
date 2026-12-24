@@ -5,6 +5,7 @@ import HealthPage from '@/pages/HealthPage';
 import HomePage from '@/pages/HomePage';
 import LoginPage from '@/pages/LoginPage';
 import NotFoundPage from '@/pages/NotFoundPage';
+import SettingsPage from '@/pages/SettingsPage';
 
 // Routes without a `path` are layout routes: they render around their children (through an
 // <Outlet />) without adding to the URL. RequireOwner guards everything inside it, and
@@ -16,6 +17,7 @@ export default function App() {
       <Route element={<RequireOwner />}>
         <Route element={<AppShell />}>
           <Route index element={<HomePage />} />
+          <Route path="settings" element={<SettingsPage />} />
           <Route path="status" element={<HealthPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>

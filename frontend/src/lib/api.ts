@@ -2,7 +2,7 @@ import { API_BASE_URL, ApiError, sendRequest, type ApiRequestOptions } from './h
 import { endSession, getAccessToken, refreshSession } from './session';
 
 // What screens use. One import for the call and the errors they catch.
-export { ApiError, NetworkError, type ErrorDetail } from './http';
+export { ApiError, NetworkError, type ErrorDetail, type QueryValue } from './http';
 
 // /auth and anything under it. These never trigger a refresh: login, refresh, logout and
 // invite accept work by password, invite token or cookie, so their 401 means "wrong
