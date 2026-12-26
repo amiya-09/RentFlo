@@ -36,6 +36,7 @@ import LeasesPage from '@/pages/leases/LeasesPage';
 import NewLeasePage from '@/pages/leases/NewLeasePage';
 import PaymentsPage from '@/pages/payments/PaymentsPage';
 import RecordPaymentPage from '@/pages/payments/RecordPaymentPage';
+import RefundsPage from '@/pages/refunds/RefundsPage';
 import SettingsPage from '@/pages/SettingsPage';
 import EditTenantPage from '@/pages/tenants/EditTenantPage';
 import NewTenantPage from '@/pages/tenants/NewTenantPage';
@@ -89,6 +90,7 @@ export default function App() {
           <Route path="deposits" element={<DepositsPage />} />
           <Route path="deposits/:id" element={<DepositPage />} />
           <Route path="deposits/:id/refund" element={<RefundDepositPage />} />
+          <Route path="refunds" element={<RefundsPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="status" element={<HealthPage />} />
           <Route path="*" element={<NotFoundPage />} />

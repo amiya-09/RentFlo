@@ -27,6 +27,7 @@ const NAV = [
   { to: '/invoices', label: 'Invoices', end: false },
   { to: '/payments', label: 'Payments', end: false },
   { to: '/deposits', label: 'Deposits', end: false },
+  { to: '/refunds', label: 'Refunds', end: false },
   { to: '/settings', label: 'Settings', end: false },
   { to: '/status', label: 'System status', end: false },
 ] as const;

@@ -1,5 +1,6 @@
 import type { TenantDetail } from '@/api/tenants';
 import type { CreditEntry } from '@/api/credit';
+import type { Dashboard, DashboardCounts } from '@/api/dashboard';
 import type { DepositDetail, DepositEntry, DepositListItem, SettlementRow } from '@/api/deposits';
 import type { InvoiceDetail, InvoiceListItem } from '@/api/invoices';
 import type {
@@ -11,7 +12,7 @@ import type {
   LeaseDetail,
 } from '@/api/leases';
 import type { PaymentListItem } from '@/api/payments';
-import type { RazorpayRefundView } from '@/api/refunds';
+import type { RazorpayRefundListItem, RazorpayRefundView } from '@/api/refunds';
 import type { Building, BuildingDetail, Flat, FlatDetail, Floor } from '@/api/property';
 
 // Typed factories for API rows (ARCHITECTURE §8 Testing): a test names only what matters to
@@ -540,6 +541,55 @@ export function aCreditEntry(overrides: Partial<CreditEntry> = {}): CreditEntry 
     refund: null,
     reversedById: null,
     allowedActions: [],
+    ...overrides,
+  };
+}
+
+// Nothing waiting, unless the test says so.
+export function aDashboard(
+  counts: Partial<DashboardCounts> = {},
+  unbilledMonths: Dashboard['unbilledMonths'] = [],
+): Dashboard {
+  return {
+    counts: {
+      leasesNeedingEnding: 0,
+      leasesExpiring: 0,
+      renewalsReady: 0,
+      rentUnbilled: 0,
+      leasesWithCreditToRefund: 0,
+      overdueInvoices: 0,
+      captureProblems: 0,
+      depositsInSettlement: 0,
+      unfinishedRefunds: 0,
+      ...counts,
+    },
+    unbilledMonths,
+  };
+}
+
+// A row of the refunds list: ₹10,000 of a deposit that Razorpay hasn't confirmed.
+export function aRefundRow(
+  overrides: Partial<RazorpayRefundListItem> = {},
+): RazorpayRefundListItem {
+  return {
+    id: '0190b5a0-0000-7000-8000-00000000bb01',
+    kind: 'DEPOSIT',
+    number: 'RFD-2026-000001',
+    state: 'REQUESTED',
+    amountPaise: 1_000_000,
+    razorpayRefundId: null,
+    failureReason: null,
+    returnedAsCredit: false,
+    requestedAt: '2026-12-26T10:00:00.000Z',
+    processedAt: null,
+    failedAt: null,
+    payee: { id: TENANT_ID, name: 'Priya Sharma' },
+    depositId: DEPOSIT_ID,
+    lease: { id: LEASE_ID },
+    flat: { id: FLAT_ID, number: '101' },
+    building: { id: BUILDING_ID, name: 'Sunrise Apartments' },
+    invoice: { id: INVOICE_ID, number: 'INV-2026-000001' },
+    allowedActions: ['CHECK'],
     ...overrides,
   };
 }

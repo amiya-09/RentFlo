@@ -18,6 +18,10 @@ function renderShell(route = '/') {
   );
 }
 
+// What was asked of /auth. The home page behind the shell reads its counts too.
+const authRequests = (api: ReturnType<typeof mockApi>) =>
+  api.requests.filter((request) => request.path.startsWith('/api/v1/auth/'));
+
 beforeEach(() => {
   forgetSession();
 });
@@ -41,6 +45,7 @@ describe('AppShell', () => {
       'Invoices',
       'Payments',
       'Deposits',
+      'Refunds',
       'Settings',
       'System status',
     ]);
@@ -61,7 +66,7 @@ describe('AppShell', () => {
     await user.click(screen.getByRole('button', { name: 'Log out' }));
 
     expect(await screen.findByRole('heading', { name: 'Log in to RentFlo' })).toBeVisible();
-    expect(api.requests.map((r) => r.path)).toEqual(['/api/v1/auth/logout']);
+    expect(authRequests(api).map((r) => r.path)).toEqual(['/api/v1/auth/logout']);
     expect(queryClient.getQueryData(['tenants'])).toBeUndefined();
     // Logged out on purpose: no "your session has ended".
     expect(screen.queryByText('Your session has ended. Please log in again.')).toBeNull();
@@ -89,7 +94,7 @@ describe('AppShell', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
 
     expect(screen.queryByRole('alertdialog')).toBeNull();
-    expect(api.requests).toEqual([]);
+    expect(authRequests(api)).toEqual([]);
   });
 
   it('Log out everywhere, confirmed: refresh, then logout-all with the fresh token', async () => {
@@ -104,7 +109,7 @@ describe('AppShell', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Log out everywhere' }));
 
     expect(await screen.findByRole('heading', { name: 'Log in to RentFlo' })).toBeVisible();
-    expect(api.requests.map((r) => [r.path, r.headers['authorization']])).toEqual([
+    expect(authRequests(api).map((r) => [r.path, r.headers['authorization']])).toEqual([
       ['/api/v1/auth/refresh', undefined],
       ['/api/v1/auth/logout-all', 'Bearer token-fresh'],
     ]);

@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/api';
-import { fetchAllPages, type Warning } from './common';
+import { fetchAllPages, usePagedList, type Warning } from './common';
 import type { LeaseDetail } from './leases';
 import { useMoneyWrite } from './money';
 import type { PaymentListItem } from './payments';
@@ -37,6 +37,35 @@ export interface CheckedRefund {
   kind: RefundKind;
   razorpayRefund: RazorpayRefundView;
   problem: string | null; // Razorpay's answer can't be about this refund: nothing changed
+}
+
+// ── Every refund through Razorpay in one list (piece 51) ──
+
+export interface RazorpayRefundListItem extends RazorpayRefundInfo {
+  kind: RefundKind;
+  number: string | null; // RFD-…; null for a capture problem
+  amountPaise: number;
+  requestedAt: string;
+  processedAt: string | null;
+  failedAt: string | null;
+  payee: { id: string; name: string } | null; // who the money goes to
+  depositId: string | null; // a deposit's refund
+  lease: { id: string };
+  flat: { id: string; number: string };
+  building: { id: string; name: string };
+  invoice: { id: string; number: string }; // what the payment it goes back through was for
+  allowedActions: 'CHECK'[];
+}
+
+// GET /razorpay-refunds' filter. Left out: finished and unfinished.
+export interface RefundFilters {
+  unfinished?: boolean;
+}
+
+export function useRazorpayRefunds(filters: RefundFilters) {
+  return usePagedList<RazorpayRefundListItem>(['refunds', 'list'], '/razorpay-refunds', {
+    ...filters,
+  });
 }
 
 export function useCheckRefund() {

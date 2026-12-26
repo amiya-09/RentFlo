@@ -63,7 +63,8 @@ describe('RequireOwner and the session on page load', () => {
     await user.click(screen.getByRole('button', { name: 'Try again' }));
 
     expect(await screen.findByRole('heading', { name: 'Welcome, Asha Owner' })).toBeVisible();
-    expect(api.requests).toHaveLength(2);
+    const refreshes = api.requests.filter(({ path }) => path === '/api/v1/auth/refresh');
+    expect(refreshes).toHaveLength(2);
   });
 
   it("a tenant's session sees that this is the Owner's app, and can log out", async () => {

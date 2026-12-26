@@ -875,6 +875,8 @@ The analytics cache uses cache-aside keys like `analytics:summary:2026-10`, dele
 - `notBillable` in practice means a rent that rounds to ₹0.
 - `previousMonthUnbilled` is **read only**: live leases with a billable day last month and no RENT invoice for it (the worker was down across a month boundary). The job never bills them; the Owner generates them from the lease page (piece 21). One `count` query.
 
+**The rules are in `billing.rules.ts` since piece 50**, moved out of the job unchanged: `unbilledIn(month)` (rule 2 as a filter), `generationDayHasCome` (rule 1) and `monthsDue(today, generationDay)`. `GET /leases?rentUnbilled=true` and the dashboard ask with the same functions what the job missed, so they can't disagree with it (§5 "Dashboard").
+
 **Logging:** one line per run that bills, `Monthly billing { month, previousMonthUnbilled, created, exists, notBillable, skipped, failed, ms }`, plus one `Monthly billing: lease failed { leaseId, error }` per failure. Ids and counts only: no names, emails or amounts (a test checks the log output for the tenant's name).
 
 **The worker**
@@ -1262,7 +1264,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 ### Leases
 | Method | Path | Who | Purpose |
 |---|---|---|---|
-| GET | /leases | O | List (`?status&flatId&tenantId&expiringWithinDays&needsEnding&creditToRefund`) — `tenantId` matches any roster member. **Built (piece 13; `expiringWithinDays` piece 15; `needsEnding` piece 26b; `creditToRefund` piece 34a)** |
+| GET | /leases | O | List (`?status&flatId&tenantId&expiringWithinDays&needsEnding&creditToRefund&rentUnbilled&renewalReady`) — `tenantId` matches any roster member. **Built (piece 13; `expiringWithinDays` piece 15; `needsEnding` piece 26b; `creditToRefund` piece 34a; `rentUnbilled` and `renewalReady` piece 50)** |
 | POST | /leases | O | Create a DRAFT `{flatId, primaryTenantId, coTenantIds[], …terms}`. **Built (piece 13)** |
 | GET | /leases/:id | O | Detail with roster, invoices, deposit, credit. **Built (piece 13)** with the roster; **piece 20** adds `invoices` (the latest 12, newest first), `invoiceSummary` and the `RAISE_CHARGE` action (§5 Invoices); **piece 21** adds `GENERATE_RENT` (ACTIVE, NOTICE, ENDED); **piece 22** adds `deposit`; **piece 24** adds `creditBalancePaise`; **piece 25b** adds `payments` (the latest 12, newest first) |
 | PATCH | /leases/:id | O | Edit terms (DRAFT only). **Built (piece 14)** |
@@ -2034,6 +2036,39 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 | POST | /announcements/:id/archive | O | Archive |
 | GET | /me/announcements | T | Published, unexpired, for buildings of my live leases plus global ones |
 
+### Dashboard
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| GET | /dashboard | O | How many things wait for the Owner (`?expiringWithinDays=0–365`, 30 if left out). **Built (piece 50)** |
+| GET | /razorpay-refunds | O | Every refund through Razorpay, newest first (`?unfinished&limit&cursor`). **Built (piece 50)** |
+
+**`GET /dashboard`** (`src/modules/dashboard/`) → `{ counts, unbilledMonths: [{ month: "2026-12", leases }] }`. Read-only, no table of its own. Each count is a list's own filter counted:
+
+| Count | The list it equals |
+|---|---|
+| `leasesNeedingEnding` | `GET /leases?needsEnding=true` |
+| `leasesExpiring` | `GET /leases?expiringWithinDays=N` |
+| `renewalsReady` | `GET /leases?renewalReady=true` |
+| `rentUnbilled` | `GET /leases?rentUnbilled=true` |
+| `leasesWithCreditToRefund` | `GET /leases?creditToRefund=true` |
+| `overdueInvoices` | `GET /invoices?overdue=true` |
+| `captureProblems` | `GET /payments?captureProblem=true` |
+| `depositsInSettlement` | `GET /deposits?status=IN_SETTLEMENT` |
+| `unfinishedRefunds` | `GET /razorpay-refunds?unfinished=true` |
+
+- **A count and its list can't disagree, because they are one function.** `leaseWhere` (`leases.filters.ts`), `invoiceWhere`, `paymentWhere`, `depositWhere` and `refundWhere` turn a list's query into a Prisma `where`; the list adds paging, the dashboard counts it. A test reads every list one row at a time and compares.
+- **One snapshot, one today:** all the counts run in one REPEATABLE READ transaction, with the settings and the clock read once. At READ COMMITTED a lease ended between two counts could be in both or in neither.
+- **`expiringWithinDays`** is a parameter so that the page sends the number its own list uses.
+- **`GET /leases?rentUnbilled=true`:** live leases with a day to bill and no RENT invoice, in any status (a VOID one waived the month), for **last month, or this month once the generation day has come**. It's how the Owner notices that the worker is down; last month alone would stay silent for weeks. Rows carry `unbilledMonths` (`["2026-11", "2026-12"]`), and only with this filter. At most two extra queries, whatever the number of rows.
+  - *"Generate rent" can clear it:* `POST /invoices/generate` bills any month up to the current one, also before the generation day.
+  - *On the generation day itself* the count is high until the job's first run of the day (half past midnight): the rent is due and not billed yet.
+  - *Months before last month* aren't counted: the lease's "Generate rent" page lists them, and ending the lease warns about them (`UNBILLED_MONTHS`). Ended leases aren't either.
+  - *A rent that rounds to ₹0* is never billed (`notBillable`), so such a lease would stay on the list. It takes a rent of a few paise, so it doesn't happen in practice.
+- **`GET /leases?renewalReady=true`:** renewal drafts whose old lease is live and whose `activatableFrom` has come. `activatableFrom` works on one renewal; a filter needs a bound for the start date, so `lastReadyStart(today)` is the same rule turned round: the 1st of next month. A test compares the two for every pair of days over 16 months.
+- **`GET /razorpay-refunds`:** a row is the refund's `RazorpayRefundInfo` plus `kind` (DEPOSIT, CREDIT, CAPTURE_PROBLEM), `number` (null for a capture problem), `amountPaise`, its three times, `payee`, `depositId`, `lease`, `flat`, `building`, the `invoice` its payment was for, and `allowedActions` (`CHECK` while unfinished). The lease is the one the refund is on: a renewed lease's deposit can go back through a payment of the lease before it.
+- **Late online payments aren't counted.** `GET /payments?lateCapture=true` lists them, but nothing marks one as dealt with: the money became credit, and the payment stays "late" for good. The count would only ever grow, and a number that never goes down is one people stop reading. What a late payment leaves to do is counted already, as credit to refund on an ended lease.
+- **Mutants (50):** 77 of 77 caught, in three lanes, each checking its unmutated control first. *Months:* a VOID month not billed; any invoice type counted as rent; each end of the month off by one; a day after the generation day, or always; last month or this month left out; the start and move-out days off by one. *Time:* UTC's or India's today instead of the Owner's. *Renewals:* a day early, a day late, 30 days ahead instead of the 1st of next month, any old lease. *Filters:* every shared filter dropped, flipped or off by one. *Dashboard:* no snapshot, counts outside it, a fixed number of days, a month with nothing missing listed. *Access:* tenants let in, on both endpoints. A charge that has a billing period needed a new check. One mutant showed code that did nothing (the payee read from the ledger, always whoever paid), which was removed.
+
 ### Analytics and reports
 | Method | Path | Who | Purpose |
 |---|---|---|---|
@@ -2109,7 +2144,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 12. **Phase 4 obligations from piece 15:** when `end` is built, extend the `MOVE_OUT_PASSED` message to point at recording the move-out. *Done in piece 26b.* *(The other half, validating the settings `timezone`, is done: piece 19, §5 Settings.)*
 13. **Phase 4 obligations from piece 16 (renewal activation):** *Resolved in piece 28b* (§5 "Activating a renewal"). Under the source's lock, refuse unless the source is still ACTIVE or NOTICE (a renewal draft whose source ended by move-out can't be activated); re-check that the renewal starts after the source's start; set the source's `moveOutDate` to the day before the renewal starts, replacing a notice date; handle a renewal that starts before today (a holdover renewal): the source's already-billed days after its new `moveOutDate` get a credit note and the renewal's first month is prorated.
 14. **Piece 26 obligation from piece 22:** once `end` exists, the `FLAT_OCCUPIED` refusal on activate should also point at ending the live lease. *Done in piece 26b.*
-15. **Missed whole months on the dashboard (from piece 23).** The monthly job bills only the current month; a month missed entirely (worker down across a month boundary) shows only as `previousMonthUnbilled` in the job's log. The Owner dashboard (Phase 6) should show "Rent for M not billed for N leases" with one query, "live leases with a billable day in M and no RENT invoice for M" (the job's `billableIn` + `rentInvoiceIn`), linking to each lease's generate.
+15. **Missed whole months on the dashboard (from piece 23).** The monthly job bills only the current month; a month missed entirely (worker down across a month boundary) shows only as `previousMonthUnbilled` in the job's log. The Owner dashboard (Phase 6) should show "Rent for M not billed for N leases" with one query, "live leases with a billable day in M and no RENT invoice for M" (the job's `billableIn` + `rentInvoiceIn`), linking to each lease's generate. *Done in piece 50, for this month too:* `GET /leases?rentUnbilled=true` and `GET /dashboard` (§5 "Dashboard").
 16. **Piece 25 obligations from piece 24:**
     - *Reversing a CREDIT payment has no ledger row to write.* It must give credit back (`+`), but `CreditTransaction_sign` allows REVERSAL only as a negative. **Resolved in piece 25a:** the new type `APPLIED_REVERSAL` (§2.5).
     - The online reservation, the webhook and the reconciliation poll take the **Lease** `FOR UPDATE` first, never an invoice row on its own (§1 Lock order).
@@ -2311,6 +2346,14 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 158. Razorpay is busy when the Owner asks for a refund. What is stored, what does the screen say, and who sends the refund in the end?
 159. Two kinds of refund share one form but have different, strict bodies. How do the schema and the types keep the fields of one out of the other?
 160. Why is a statement never sorted by date?
+161. How do you make sure a number on the dashboard equals the length of the list it opens?
+162. Nine counts, one request. Why run them in one REPEATABLE READ transaction, and what could go wrong without it?
+163. Why not let the browser add up the pages of a list?
+164. The billing worker has been down since the 1st. How does the Owner find out, and why wasn't checking last month enough?
+165. A rule works on one record (`activatableFrom`) and you need it as a database filter. How do you write it twice without the two drifting apart?
+166. You move a billing rule into a shared file. How do you show that billing didn't change?
+167. The dashboard's request fails. Why is showing 0 worse than showing nothing?
+168. Why are late payments left off the dashboard?
 
 ## 8. Frontend (the Owner UI track, from piece 39a)
 
@@ -2434,7 +2477,7 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
 
 **Leases I: lists, drafts and the lease's page** (piece 44; `pages/leases/`, `api/leases.ts`)
 - **Screens:** `/leases`, `/leases/new` (a flat's "New lease" adds `?flatId=`), `/leases/:id`, `/leases/:id/edit`, `/leases/:id/tenants`.
-- **The list's views** are one table, `LEASE_VIEWS`: the statuses, and the three lists that ask for something (needs ending, last day in 30 days, credit to refund). The address holds the view's name (`?view=needs-ending`), not the API's filters; a name that isn't one shows all.
+- **The list's views** are one table, `LEASE_VIEWS`: the statuses, and the lists that ask for something (needs ending, last day in 30 days, credit to refund; since piece 51 rent not billed and renewals to activate). The address holds the view's name (`?view=needs-ending`), not the API's filters; a name that isn't one shows all.
 - **Every lease write answers with the whole lease, and `useLeaseWrite` uses that:** the answer replaces the cached lease, and the other lease reads are only marked out of date (`refetchType: 'none'`), to be read when next shown. Refetching at once would make an "End lease" page ask for the preview of a lease that has just ended, and flash a refusal before leaving. After a refusal everything on screen is read again, as elsewhere.
 - **`LeaseActionPage`** is the frame of every page that does one thing to a lease: it reads the lease and shows the form only if `allowedActions` has the action. That's decided once, when the page opens: checked on every render, a form would vanish the moment it worked.
 - **The flat's usual amounts fill in when a flat is chosen,** and again when another is, except an amount the Owner typed. A flat with none leaves the field blank: a deposit nobody entered must not become ₹0, which means "no deposit". `resetField` makes the filled-in amount the field's starting point, so React Hook Form's `dirtyFields` still means "typed".
@@ -2497,6 +2540,14 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
 - **The limits are kept as they were when the form opened.** After a lost answer the deposit is read again, and if the refund did go through there's ₹0 left to refund. A limit that followed it would refuse the retry that tells the Owner it worked.
 - **Undo** (REVERSE) is for a refund paid by hand, or a deduction (undone as the payment it made). A refund through Razorpay has only Check refund, and only while it's Requested or Pending.
 - **`StatementTable`** shows both statements in the order the API gives them. Never sorted by date: a payment entered late has an earlier date than the row above it, and the running balance only adds up in recorded order.
+
+**Home and refunds** (piece 51; `pages/HomePage.tsx`, `pages/home/homeCounts.ts`, `pages/refunds/RefundsPage.tsx`, `api/dashboard.ts`)
+- **"Needs attention":** `HOME_COUNTS` is one table with each count's words and the list it opens, most pressing first. A count above 0 is a card, the whole card a link; the zeros are a quiet line below, still linked.
+- **Each link opens the list the server counted.** Tests click every card and compare the list's request with that count's filter; the backend's test compares the same filters with the counts.
+- **A failed read is an error with a retry, never a 0.** The error is checked before the data, so counts from before a failed refresh don't stay on screen either.
+- **Nothing is kept** (`gcTime: 0`): coming back after ending a lease never shows the old count while the new one loads.
+- **`/leases?view=unbilled`** shows which months are missing, with a link to "Generate rent". **`/leases?view=renewals`** lists the renewals to activate.
+- **`/refunds`:** Not finished (first), Finished, Everything. The Check dialog belongs to the page, not the row: a refund that has just finished leaves the list, and its answer must stay. `refunds` is one of the areas a money write refreshes.
 
 **Testing** (piece 39a)
 - Vitest in jsdom (`vite.config.ts`'s `test` block), Testing Library and user-event, jest-dom's matchers (`src/test/setup.ts`).

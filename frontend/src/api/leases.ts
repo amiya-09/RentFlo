@@ -38,6 +38,7 @@ export interface Lease {
   creditBalancePaise: number;
   previousLeaseId: string | null; // set on a renewal
   createdAt: string;
+  unbilledMonths?: string[]; // YYYY-MM; only in a list asked for with rentUnbilled
 }
 
 // What the Owner can do to a lease now, decided by the server (status and dates), so a screen
@@ -125,6 +126,8 @@ export interface LeaseFilters {
   needsEnding?: true; // the notice's last day has passed, and nobody ended the lease
   expiringWithinDays?: number; // live, with its last day in the next N days
   creditToRefund?: true; // ended, with credit nothing will use
+  rentUnbilled?: true; // live, with rent the monthly job should have billed and didn't
+  renewalReady?: true; // a renewal draft that can be activated today
 }
 
 const LEASES_KEY = ['leases'] as const;

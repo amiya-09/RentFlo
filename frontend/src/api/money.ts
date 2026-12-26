@@ -11,7 +11,14 @@ import {
 // deposit, so nothing about money that was read before it can be trusted afterwards. One rule
 // for all of it, rather than a list per action that could miss something.
 
-const MONEY_AREAS: readonly unknown[] = ['leases', 'invoices', 'payments', 'deposits', 'credit'];
+const MONEY_AREAS: readonly unknown[] = [
+  'leases',
+  'invoices',
+  'payments',
+  'deposits',
+  'credit',
+  'refunds',
+];
 
 const isMoney = (query: Query) => MONEY_AREAS.includes(query.queryKey[0]);
 

@@ -11,12 +11,13 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { formatDate } from '@/lib/dates';
+import { formatDate, formatMonth } from '@/lib/dates';
 import { formatPaise } from '@/lib/money';
+import { joinList } from '@/lib/text';
 
 // Leases on a flat's page (who lived there), a tenant's page (where, and as what) and the
 // leases list (both). `show` names the columns the page itself doesn't already say. The term
-// links to the lease.
+// links to the lease. The months not billed have a column only when the list was asked for by them.
 export function LeaseTable({
   leases,
   show,
@@ -24,6 +25,7 @@ export function LeaseTable({
   leases: (Lease & { role?: LeaseRole })[];
   show: 'tenants' | 'flat' | 'both';
 }) {
+  const withUnbilled = leases.some((lease) => lease.unbilledMonths !== undefined);
   return (
     <Table>
       <TableHeader>
@@ -33,6 +35,7 @@ export function LeaseTable({
           <TableHead>Status</TableHead>
           <TableHead>Term</TableHead>
           <TableHead className="text-right">Monthly rent</TableHead>
+          {withUnbilled && <TableHead>Not billed</TableHead>}
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -74,6 +77,14 @@ export function LeaseTable({
               )}
             </TableCell>
             <TableCell className="text-right">{formatPaise(lease.monthlyRentPaise)}</TableCell>
+            {withUnbilled && (
+              <TableCell className="whitespace-normal">
+                {joinList((lease.unbilledMonths ?? []).map(formatMonth))}
+                <Link to={`/leases/${lease.id}/rent`} className="block underline">
+                  Generate rent
+                </Link>
+              </TableCell>
+            )}
           </TableRow>
         ))}
       </TableBody>

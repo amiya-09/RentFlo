@@ -1,6 +1,6 @@
 import type { LeaseFilters } from '@/api/leases';
 
-// The leases list's views: the statuses, and the three lists of leases that need something.
+// The leases list's views: the statuses, and the lists of leases that need something.
 // The name is what the address holds (?view=needs-ending); the filters are what the API gets.
 export const EXPIRING_DAYS = 30;
 
@@ -38,6 +38,18 @@ export const LEASE_VIEWS = [
     label: 'Credit to refund',
     filters: { creditToRefund: true },
     empty: 'No ended lease has credit to refund.',
+  },
+  {
+    name: 'unbilled',
+    label: 'Rent not billed',
+    filters: { rentUnbilled: true },
+    empty: "No live lease is missing last month's rent, or this month's if it's due.",
+  },
+  {
+    name: 'renewals',
+    label: 'Renewals to activate',
+    filters: { renewalReady: true },
+    empty: 'No renewal can be activated yet.',
   },
 ] as const satisfies readonly {
   name: string;

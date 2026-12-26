@@ -67,9 +67,9 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 ## 3. Status
 
-**Phases 1 to 5 are complete, backend only: Auth, Property and tenants, Leases without money, Billing (pieces 18–28) and Online payments (pieces 30–38). Tests: 1295 (115 files), with 39b's and `captureRefund`'s.**
+**Phases 1 to 5 are complete, backend only: Auth, Property and tenants, Leases without money, Billing (pieces 18–28) and Online payments (pieces 30–38). Tests: 1362 (120 files), with 39b's, `captureRefund`'s and the dashboard's.**
 
-**The Owner UI track (frontend) is under way: 39a, 39b, 40, 41, group A (42 and 43), group B (44 to 46, leases) and group C (47 to 49, money). The whole Owner path can be shown, from login to refund (the demo script below).** Frontend tests: 717 (53 files).
+**The Owner UI track (frontend) is complete: 39a, 39b, 40, 41, group A (42 and 43), group B (44 to 46, leases), group C (47 to 49, money) and group D (50 and 51, the home page's counts). The whole Owner path can be shown, from login to refund (the demo script below).** Frontend tests: 750 (55 files).
 
 **Phase 1:**
 
@@ -203,10 +203,13 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 44 | Leases: the list with its views (needs ending, last day in 30 days, credit to refund), a new draft (flat, tenants, terms; the flat's usual amounts filled in), edit, change tenants, cancel; the lease's page with its money, invoices and payments. `useLeaseWrite`, `LeaseActionPage`, `RosterPicker`, date arithmetic (`termEnd`, `termLength`) | `33b5bae` | 457 |
 | 45 | Activate with its preview (a renewal's too), what happened to each invite, record and withdraw notice, renew. `LeaseRefusal`, `MoveOutPlan` | `c2a11ef` | 478 |
 | 46 | End a lease and back out, each with its preview; change the deposit; "Check payment" when one is in the way. `useCheckDepositPayments` | `6775509` | 509 |
-| 47 | Invoices: the list (status, kind, month, building, overdue), the invoice's page, credit note, void; on a lease "Generate rent" and "Raise a charge", which the warnings now link to. `useMoneyWrite` (one refresh rule for money), `WriteRefusal`, `ActionDialog`, `useFormError`'s `once` | `feat(frontend): invoices, charges and credit notes` | 569 |
-| Backend | `captureRefund` on the Owner's payment rows: where a capture problem's refund stands, and the id to check it with. Read-only, no migration (+1 backend test: 1295) | `feat(payments): show where a capture problem's refund stands` | 569 |
-| 48 | Payments: record one received outside the app, the list with its views, reverse, Check payment, resolve or refund a capture problem, Check refund, receipts. Request ids kept in the tab until the write is known to be recorded | `feat(frontend): payments, receipts and checks` | 632 |
-| 49 | Deposits: the list, the settlement, deduct, refund by hand or through Razorpay, undo, settle; a lease's credit with its statement and refund. One `RefundForm`, `StatementTable`, `RefundState` | `feat(frontend): deposits, settlement and refunds` | 717 |
+| 47 | Invoices: the list (status, kind, month, building, overdue), the invoice's page, credit note, void; on a lease "Generate rent" and "Raise a charge", which the warnings now link to. `useMoneyWrite` (one refresh rule for money), `WriteRefusal`, `ActionDialog`, `useFormError`'s `once` | `38aa323` | 569 |
+| Backend | `captureRefund` on the Owner's payment rows: where a capture problem's refund stands, and the id to check it with. Read-only, no migration (+1 backend test: 1295) | `b14c208` | 569 |
+| 48 | Payments: record one received outside the app, the list with its views, reverse, Check payment, resolve or refund a capture problem, Check refund, receipts. Request ids kept in the tab until the write is known to be recorded | `7670b82` | 632 |
+| 49 | Deposits: the list, the settlement, deduct, refund by hand or through Razorpay, undo, settle; a lease's credit with its statement and refund. One `RefundForm`, `StatementTable`, `RefundState` | `2700890` | 717 |
+| 50a (backend) | Three lists for the dashboard: `GET /leases?rentUnbilled` (with the months) and `?renewalReady`, `GET /razorpay-refunds`. The job's billing rules moved, unchanged, to `billing.rules.ts`; the lease filters to `leases.filters.ts` | `feat(api): list unbilled rent, renewals to activate and refunds` | 717 |
+| 50b (backend) | `GET /dashboard`: nine counts, each its list's own filter, from one snapshot | `feat(dashboard): count what needs the owner` | 717 |
+| 51 | Home's "Needs attention", each count linked to its list; the Refunds page; the leases views "Rent not billed" and "Renewals to activate" | `feat(frontend): what needs attention, and all refunds` | 750 |
 
 **Demo script (the Owner's path):** log in → add a building, a floor and a flat → add a tenant with an invite → new lease for the flat → activate (deposit and first rent are billed) → open the rent invoice, record a payment, download the receipt → raise a charge → end the lease → settle the deposit: deduct the charge, refund the rest by hand, settle.
 
@@ -214,7 +217,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 - **Phase 5 is complete with 38d,** and the real refund run is done (2026-12-23, §9). Its one finding, Razorpay's HTTP 429, is fixed in 38d.
 - **Owner UI track (decided 2026-12-09, planned 2026-12-23):** the Owner UI for the MVP demo, driven by `allowedActions`, `warnings` and `error.details`. The design is in ARCHITECTURE §8.
 - **How the UI is built since 42 (fast mode, decided 2026-12-24):** one plan per area, approved once, then the whole group is built. Claude runs the frontend tests, typecheck, lint, format:check and build, and never commits: the report at the end of a group has the test counts, the decisions needed, one click-through list and one commit command per piece. Mutants and race tests only for logic and money. HANDOFF is updated once per group. Claude stops early only for a new library, a backend change, an API gap or anything that could cost money.
-- **Groups:** A = 42–43 (done); B = 44–46, leases (done); C = 47–49, invoices, payments, deposits and refunds (done); **next: D = 50–51, dashboard counts**. Then the next areas are planned the same way. Nothing moves to "future work": Phases 6–10 and every open item will be built.
+- **Groups:** A = 42–43 (done); B = 44–46, leases (done); C = 47–49, invoices, payments, deposits and refunds (done); D = 50–51, dashboard counts (done). **Next: plan the next areas the same way** (the tenant portal's screens first: the real Razorpay runs in §9 wait for them). Nothing moves to "future work": Phases 6–10 and every open item will be built.
 - Tenant email change is a later piece.
 
 ## 4. Auth design, pieces 1–7 (short)
@@ -604,21 +607,19 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
   - **Confirm the dashboard webhook has its secret set,** the same as `RAZORPAY_WEBHOOK_SECRET`. Without it, every event is refused with 400 and nothing is stored.
   - **Data:** a test tenant with a password on an active lease made for this, with a few unpaid invoices. The payments stay in the database.
   - **Running:** `docker compose up -d`, then `npm run dev` and `npm run worker` in `backend/`.
-  - **The page** is one `index.html` outside the repo (`~/Developer/rentflo-checkout-page/`), never committed. It's served at `http://localhost:5173`, the only address CORS allows. It holds no secret.
+  - **The page** was one `index.html` outside the repo, never committed, served at `http://localhost:5173`, the only address CORS allows. It held no secret. **It isn't in `~/Developer/rentflo-checkout-page/` any more (checked 2026-12-26), so there's no way to start a new online payment until the tenant portal can pay.**
   - **Six scenarios:** pay; fail, then pay in the same window; close the window and pay the same amount; close it and leave; pay with the webhook disabled, so the poll finishes it; two tabs with two amounts, both paid.
   - **Our account must pay Razorpay's fee.** If customers pay it, the captured amount differs and every payment becomes `NEEDS_CHECK`. The first scenario shows it.
   - Razorpay needs a public address, so a tunnel (its docs suggest zrok; it blocks ngrok.io). The path is `/api/v1/webhooks/razorpay`. `razorpay` is refused only in the *domain*.
   - Enter the same secret as `RAZORPAY_WEBHOOK_SECRET`, and subscribe to `payment.captured`, `order.paid` and `payment.failed`, and since 38c `refund.created`, `refund.processed` and `refund.failed`.
   - After changing the secret, Razorpay retries older messages with the old one: those get a 400, and the poll recovers the payments.
   - **If Razorpay disables the webhook after repeated 500s:** fix the cause, then enable it again by hand in the dashboard. The poll recovers missed payments meanwhile.
-  - What needs a look: `SELECT * FROM "WebhookEvent" WHERE error IS NOT NULL`. No screen shows it yet, except a mismatch, which is on the payment; the dashboard (Phase 6) could count them.
+  - What needs a look: `SELECT * FROM "WebhookEvent" WHERE error IS NOT NULL`. No screen shows it yet, except a mismatch, which is on the payment. To be built ("Other open items").
 - **The worker** imports `config/razorpayEnv.ts` for the keys, never `env.ts`. **Done in piece 34b** (ARCHITECTURE §4.6).
 
-### Dashboard items (Phase 6)
-- Missed whole months: the job logs `previousMonthUnbilled` (ARCHITECTURE §6 item 15).
-- Renewals due for activation: drafts whose `activatableFrom` has come.
-- Leases past their notice date that still need ending (`GET /leases?needsEnding=true` exists).
-- Money that needs the Owner, each with its filter since piece 34a: capture problems not resolved (`GET /payments?captureProblem=true`), late online payments (`GET /payments?lateCapture=true`), and ended leases with credit to refund (`GET /leases?creditToRefund=true`).
+### Dashboard items
+- **Done in pieces 50–51:** what needs the Owner (ARCHITECTURE §5 "Dashboard", §8 "Home and refunds"). Late online payments are left out on purpose; the reason is in §5.
+- **To be built, as its own phase: Phase 6's analytics** (income, collections, occupancy; ARCHITECTURE §5 "Analytics and reports").
 
 ### Smaller UX items to consider
 - An optional reason when cancelling a draft (§6 item 8).
@@ -626,6 +627,9 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
 
 ### Other open items
 - **To be checked: a real run of "Check payment" while ending a lease** (piece 46), once the tenant portal can pay. A tenant leaves an online payment of the deposit unfinished in test mode; the Owner starts to end the lease, sees `PAYMENT_IN_PROGRESS`, presses "Check payment", and the preview appears once the way is clear. So far only the tests, with a fake Razorpay, have done this.
+- **To be checked: a real run of group C's Razorpay refund screens**, together with the "Check payment" run above, once the tenant portal can pay. A refund of a deposit through Razorpay, more than the payment has left refused, and Requested, Pending or Processed on the statement; "Check refund"; the worker finishing a Pending refund by itself; and the webhook doing the same through the tunnel. So far only the tests, with a fake Razorpay, have done this.
+- **To be built: request ids for charges and credit notes in the API** (`POST /invoices`, `POST /invoices/:id/credit-notes`), as payments, deductions and refunds have. Today, after a lost answer, a repeat would be a second real charge or credit note, so the screen keeps its button off until the Owner has looked (piece 47). With an id the repeat gets the first one back. Backend first (a unique column on each, so a migration), then the two forms.
+- **To be built: webhook messages that failed, where the Owner can see them** (`WebhookEvent.error`). Suggested place: a "Razorpay messages with a problem" part of the System status page, with a list (when, what kind, the error, the payment or refund it's about) and "dealt with" on each, and a card on Home counting the ones not dealt with. Without "dealt with" the count could never go down, the reason late payments aren't counted. So it needs a migration (when and by whom), a list endpoint and the count, planned together.
 - **To be built: the tenant's id in the `EMAIL_TAKEN` refusal, then an "Unarchive" button on the tenant form** (decided 2026-12-26). Today the form links to a search for that email, archived tenants included. First the backend: the refusal says which tenant has the email and whether they're archived. Then the frontend: the button beside the message under the email.
 - **Owner UI track (decided 2026-12-09): the backend goes through Phase 5 (leases, billing, payments) first, then the Owner UI for the MVP demo in one pass.**
 - **The deployment must ship `backend/assets/` (piece 36).** The receipt fonts are there, and `tsc` copies no assets. `lib/pdf.ts` finds the nearest `assets/fonts` at or above its own folder, so either keep `assets/` beside `dist/` or copy it into `dist/`. Both were tried with a real build (`tsc --noEmit false --outDir dist`). Without it the API stops at startup with "No assets/fonts folder above …". Keep `OFL.txt` with the fonts: the licence asks for it. There's no build script yet; `npm start` runs `tsx`. A bundler would put everything in one file: the fonts still have to be shipped.
