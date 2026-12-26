@@ -105,19 +105,25 @@ export function optionalTextSchema(max: number) {
 // A whole number typed in a text field that may be left blank (null). Commas are allowed, as
 // in "1,200".
 export function optionalWholeNumberSchema(min: number, max: number) {
-  const message = `Enter a whole number from ${min} to ${max.toLocaleString('en-IN')}.`;
-  return z.string().transform((text, ctx) => {
-    const digits = text.replace(/[\s,]/g, '');
-    if (digits === '') {
-      return null;
-    }
-    const value = /^\d{1,9}$/.test(digits) ? Number(digits) : NaN;
-    if (!(value >= min && value <= max)) {
-      ctx.addIssue({ code: 'custom', message });
-      return z.NEVER;
-    }
-    return value;
-  });
+  return z
+    .string()
+    .transform((text, ctx) => (text.trim() === '' ? null : wholeNumberOf(text, ctx, min, max)));
+}
+
+// The same for one that must be given.
+export function wholeNumberSchema(min: number, max: number) {
+  return z.string().transform((text, ctx) => wholeNumberOf(text, ctx, min, max));
+}
+
+function wholeNumberOf(text: string, ctx: z.RefinementCtx, min: number, max: number): number {
+  const digits = text.replace(/[\s,]/g, '');
+  const value = /^\d{1,9}$/.test(digits) ? Number(digits) : NaN;
+  if (!(value >= min && value <= max)) {
+    const message = `Enter a whole number from ${min} to ${max.toLocaleString('en-IN')}.`;
+    ctx.addIssue({ code: 'custom', message });
+    return z.NEVER;
+  }
+  return value;
 }
 
 // What a PATCH sends: only the fields the person changed, as the schema left them (a blank

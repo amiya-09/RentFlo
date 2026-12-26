@@ -1,7 +1,8 @@
 import { Link } from 'react-router-dom';
-import type { Lease, LeaseRole } from '@/api/leases';
+import { ROLE_LABEL, type Lease, type LeaseRole } from '@/api/leases';
 import { StatusBadge } from '@/components/StatusBadge';
 import { TenantLinks } from '@/components/TenantLinks';
+import { Badge } from '@/components/ui/badge';
 import {
   Table,
   TableBody,
@@ -13,25 +14,22 @@ import {
 import { formatDate } from '@/lib/dates';
 import { formatPaise } from '@/lib/money';
 
-const ROLE_LABEL: Record<LeaseRole, string> = {
-  PRIMARY: 'Primary tenant',
-  CO_TENANT: 'Co-tenant',
-};
-
-// Leases on a flat's page (who lived there) or a tenant's page (where, and as what). The
-// `show` prop names the column the page itself doesn't already say.
+// Leases on a flat's page (who lived there), a tenant's page (where, and as what) and the
+// leases list (both). `show` names the columns the page itself doesn't already say. The term
+// links to the lease.
 export function LeaseTable({
   leases,
   show,
 }: {
   leases: (Lease & { role?: LeaseRole })[];
-  show: 'tenants' | 'flat';
+  show: 'tenants' | 'flat' | 'both';
 }) {
   return (
     <Table>
       <TableHeader>
         <TableRow>
-          <TableHead>{show === 'tenants' ? 'Tenants' : 'Flat'}</TableHead>
+          {show !== 'tenants' && <TableHead>Flat</TableHead>}
+          {show !== 'flat' && <TableHead>Tenants</TableHead>}
           <TableHead>Status</TableHead>
           <TableHead>Term</TableHead>
           <TableHead className="text-right">Monthly rent</TableHead>
@@ -40,27 +38,35 @@ export function LeaseTable({
       <TableBody>
         {leases.map((lease) => (
           <TableRow key={lease.id}>
-            <TableCell className="whitespace-normal">
-              {show === 'tenants' ? (
+            {show !== 'tenants' && (
+              <TableCell className="whitespace-normal">
+                <Link to={`/flats/${lease.flat.id}`} className="underline">
+                  {lease.flat.number}, {lease.building.name}
+                </Link>
+                {lease.role !== undefined && (
+                  <span className="block text-xs text-muted-foreground">
+                    {ROLE_LABEL[lease.role]}
+                  </span>
+                )}
+              </TableCell>
+            )}
+            {show !== 'flat' && (
+              <TableCell className="whitespace-normal">
                 <TenantLinks tenants={lease.tenants} />
-              ) : (
-                <>
-                  <Link to={`/flats/${lease.flat.id}`} className="underline">
-                    {lease.flat.number}, {lease.building.name}
-                  </Link>
-                  {lease.role !== undefined && (
-                    <span className="block text-xs text-muted-foreground">
-                      {ROLE_LABEL[lease.role]}
-                    </span>
-                  )}
-                </>
-              )}
-            </TableCell>
+              </TableCell>
+            )}
             <TableCell>
               <StatusBadge kind="lease" status={lease.status} />
             </TableCell>
             <TableCell>
-              {formatDate(lease.startDate)} – {formatDate(lease.endDate)}
+              <Link to={`/leases/${lease.id}`} className="underline">
+                {formatDate(lease.startDate)} – {formatDate(lease.endDate)}
+              </Link>
+              {lease.previousLeaseId !== null && (
+                <Badge variant="outline" className="ml-2">
+                  Renewal
+                </Badge>
+              )}
               {lease.moveOutDate !== null && (
                 <span className="block text-xs text-muted-foreground">
                   Last day {formatDate(lease.moveOutDate)}

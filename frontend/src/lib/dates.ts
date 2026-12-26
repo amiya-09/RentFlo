@@ -1,3 +1,5 @@
+import { plural } from './text';
+
 // Dates in the browser. The API sends calendar days as "YYYY-MM-DD" and months as "YYYY-MM"
 // (ARCHITECTURE §1). They stay strings here: `new Date('2026-12-23')` is UTC midnight, which
 // a browser west of Greenwich shows as 22 December. So a calendar day is never turned into a
@@ -70,6 +72,58 @@ export function formatDate(value: string): string {
     throw new Error(`Not a YYYY-MM-DD date: ${value}`);
   }
   return `${parsed.day} ${monthName(parsed.month).slice(0, 3)} ${parsed.year}`;
+}
+
+// ── Arithmetic on days ──
+//
+// A day becomes a count of milliseconds only inside these functions, at UTC midnight, where
+// every day has 24 hours; no time zone is ever involved. The same rules as the backend's
+// dates.ts, so a date suggested here is one the server agrees with.
+
+const DAY_MS = 86_400_000;
+
+function toUtc(day: string): number {
+  const parsed = parseIsoDate(day);
+  if (parsed === null) {
+    throw new Error(`Not a YYYY-MM-DD date: ${day}`);
+  }
+  return Date.UTC(parsed.year, parsed.month - 1, parsed.day);
+}
+
+export function addDays(day: string, days: number): string {
+  return new Date(toUtc(day) + days * DAY_MS).toISOString().slice(0, 10);
+}
+
+// The same day `months` later, or the month's last day when it's shorter: 31 Jan + 1 month
+// is 28 Feb.
+export function addMonths(day: string, months: number): string {
+  const [year = 0, month = 0, date = 0] = day.split('-').map(Number);
+  const total = year * 12 + (month - 1) + months;
+  const [newYear, newMonth] = [Math.floor(total / 12), (total % 12) + 1];
+  const newDay = Math.min(date, daysInMonth(newYear, newMonth));
+  return `${newYear}-${String(newMonth).padStart(2, '0')}-${String(newDay).padStart(2, '0')}`;
+}
+
+// The last day of a term of `months` from `start`: 1 Jan + 11 months ends on 30 Nov.
+export function termEnd(start: string, months: number): string {
+  return addDays(addMonths(start, months), -1);
+}
+
+// "11 months", or "45 days" when it isn't whole months. Both ends count. null if the end is
+// before the start.
+export function termLength(start: string, end: string): string | null {
+  if (end < start) {
+    return null; // "YYYY-MM-DD" sorts as dates do
+  }
+  const dayAfter = addDays(end, 1);
+  const months =
+    (Number(dayAfter.slice(0, 4)) - Number(start.slice(0, 4))) * 12 +
+    Number(dayAfter.slice(5, 7)) -
+    Number(start.slice(5, 7));
+  if (months > 0 && addMonths(start, months) === dayAfter) {
+    return plural(months, 'month');
+  }
+  return plural((toUtc(dayAfter) - toUtc(start)) / DAY_MS, 'day');
 }
 
 // "2026-12" → "December 2026": a billing month (a RENT invoice's period).

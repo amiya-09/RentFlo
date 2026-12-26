@@ -31,6 +31,7 @@ export function ConfirmDialog({
   description,
   confirmLabel,
   pendingLabel = 'Working…',
+  cancelLabel = 'Cancel',
   destructive = false,
   onConfirm,
   errorAction,
@@ -42,6 +43,7 @@ export function ConfirmDialog({
   description: ReactNode;
   confirmLabel: string;
   pendingLabel?: string;
+  cancelLabel?: string; // for an action that is itself called "Cancel …"
   destructive?: boolean;
   onConfirm: () => Promise<unknown>;
   errorAction?: (error: unknown) => ReactNode;
@@ -92,7 +94,7 @@ export function ConfirmDialog({
           {error !== null && errorAction?.(error)}
         </FormErrorBanner>
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
+          <AlertDialogCancel disabled={pending}>{cancelLabel}</AlertDialogCancel>
           <AlertDialogAction
             variant={destructive ? 'destructive' : 'default'}
             disabled={pending || waitSeconds > 0}

@@ -177,6 +177,14 @@ export function useAllBuildings() {
   });
 }
 
+// Every live flat, for the lease form's <select>.
+export function useAllFlats() {
+  return useQuery({
+    queryKey: [...FLATS_KEY, 'all'],
+    queryFn: ({ signal }) => fetchAllPages<FlatListItem>('/flats', {}, signal),
+  });
+}
+
 // GET /flats, page by page. Filters left out don't filter.
 export function useFlats(filters: FlatFilters) {
   return usePagedList<FlatListItem>(FLATS_KEY, '/flats', { ...filters });

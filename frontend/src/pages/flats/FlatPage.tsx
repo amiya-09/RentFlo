@@ -112,6 +112,9 @@ function FlatView({ detail }: { detail: FlatDetail }) {
             <ButtonLink to={`/flats/${flat.id}/edit`} variant="outline">
               Edit
             </ButtonLink>
+            <ButtonLink to={`/leases/new?flatId=${flat.id}`} variant="outline">
+              New lease
+            </ButtonLink>
             <Button variant="outline" onClick={() => open('archive')}>
               Archive
             </Button>

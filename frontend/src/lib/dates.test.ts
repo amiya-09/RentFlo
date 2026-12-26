@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  addDays,
+  addMonths,
   formatDate,
   formatDateTime,
   formatMonth,
   isIsoDate,
   isTimeZoneName,
+  termEnd,
+  termLength,
   todayIn,
 } from './dates';
 
@@ -97,5 +101,35 @@ describe('isTimeZoneName: the backend rule', () => {
 
   it.each(['Mars/Olympus', '', 'Kolkata', '+05:30', '-08:00'])('%j is not', (name) => {
     expect(isTimeZoneName(name)).toBe(false);
+  });
+});
+
+describe('day arithmetic', () => {
+  it('adds days across months, years and a leap day', () => {
+    expect(addDays('2026-12-31', 1)).toBe('2027-01-01');
+    expect(addDays('2027-01-01', -1)).toBe('2026-12-31');
+    expect(addDays('2028-02-28', 1)).toBe('2028-02-29');
+    expect(addDays('2026-12-26', 30)).toBe('2027-01-25');
+  });
+
+  it("adds months, stopping at a shorter month's last day", () => {
+    expect(addMonths('2026-12-15', 1)).toBe('2027-01-15');
+    expect(addMonths('2027-01-31', 1)).toBe('2027-02-28');
+    expect(addMonths('2027-01-31', 11)).toBe('2027-12-31');
+    expect(addMonths('2026-03-31', 12)).toBe('2027-03-31');
+  });
+
+  it('ends a term the day before the same date', () => {
+    expect(termEnd('2027-01-01', 11)).toBe('2027-11-30');
+    expect(termEnd('2027-01-01', 12)).toBe('2027-12-31');
+    expect(termEnd('2026-12-15', 11)).toBe('2027-11-14');
+  });
+
+  it('says how long a term is, both ends counted', () => {
+    expect(termLength('2027-01-01', '2027-11-30')).toBe('11 months');
+    expect(termLength('2026-12-15', '2027-01-14')).toBe('1 month');
+    expect(termLength('2027-01-01', '2027-02-14')).toBe('45 days');
+    expect(termLength('2027-01-01', '2027-01-01')).toBe('1 day');
+    expect(termLength('2027-01-02', '2027-01-01')).toBeNull();
   });
 });

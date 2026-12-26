@@ -23,6 +23,7 @@ const NAV = [
   { to: '/buildings', label: 'Buildings', end: false },
   { to: '/flats', label: 'Flats', end: false },
   { to: '/tenants', label: 'Tenants', end: false },
+  { to: '/leases', label: 'Leases', end: false },
   { to: '/settings', label: 'Settings', end: false },
   { to: '/status', label: 'System status', end: false },
 ] as const;

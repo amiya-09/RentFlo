@@ -1,5 +1,7 @@
 import type { TenantDetail } from '@/api/tenants';
-import type { Lease } from '@/api/leases';
+import type { InvoiceListItem } from '@/api/invoices';
+import type { Lease, LeaseDetail } from '@/api/leases';
+import type { PaymentListItem } from '@/api/payments';
 import type { Building, BuildingDetail, Flat, FlatDetail, Floor } from '@/api/property';
 
 // Typed factories for API rows (ARCHITECTURE §8 Testing): a test names only what matters to
@@ -130,6 +132,119 @@ export function aTenant(overrides: Partial<TenantDetail> = {}): TenantDetail {
     lastLoginAt: null,
     updatedAt: '2026-12-20T10:00:00.000Z',
     invite: { expiresAt: '2026-12-31T20:00:00.000Z' },
+    ...overrides,
+  };
+}
+
+export const LEASE_ID = '0190b5a0-0000-7000-8000-00000000c001';
+
+// An active lease, its deposit held in full, nothing owed.
+export function aLeaseDetail(overrides: Partial<LeaseDetail> = {}): LeaseDetail {
+  const { tenants, ...lease } = aLease();
+  return {
+    ...lease,
+    tenants: tenants.map((tenant) => ({
+      ...tenant,
+      email: 'priya@example.com',
+      phone: '+919876543210',
+      accountStatus: 'ACTIVE',
+      archived: false,
+    })),
+    noticePeriodDays: 30,
+    terms: null,
+    endReason: null,
+    endNote: null,
+    activatedAt: '2025-12-28T10:00:00.000Z',
+    endedAt: null,
+    cancelledAt: null,
+    updatedAt: '2025-12-28T10:00:00.000Z',
+    previousLease: null,
+    renewedBy: null,
+    activatableFrom: null,
+    deposit: {
+      id: '0190b5a0-0000-7000-8000-00000000e001',
+      status: 'HELD',
+      balancePaise: 3_000_000,
+      requiredPaise: 3_000_000,
+      invoiceId: null,
+    },
+    allowedActions: [
+      'RECORD_NOTICE',
+      'END',
+      'RENEW',
+      'CHANGE_DEPOSIT',
+      'RAISE_CHARGE',
+      'GENERATE_RENT',
+    ],
+    invoices: [],
+    invoiceSummary: { count: 0, unpaidCount: 0, overdueCount: 0, outstandingPaise: 0 },
+    payments: [],
+    ...overrides,
+  };
+}
+
+export function aDraftLease(overrides: Partial<LeaseDetail> = {}): LeaseDetail {
+  return aLeaseDetail({
+    status: 'DRAFT',
+    activatedAt: null,
+    deposit: null,
+    allowedActions: ['UPDATE', 'REPLACE_TENANTS', 'CANCEL', 'ACTIVATE'],
+    ...overrides,
+  });
+}
+
+export function anInvoice(overrides: Partial<InvoiceListItem> = {}): InvoiceListItem {
+  const { flat, floor, building } = aLease();
+  return {
+    id: '0190b5a0-0000-7000-8000-00000000f001',
+    number: 'INV-2026-000001',
+    type: 'RENT',
+    status: 'ISSUED',
+    overdue: false,
+    issueDate: '2026-12-01',
+    dueDate: '2026-12-05',
+    periodStart: '2026-12-01',
+    periodEnd: '2026-12-31',
+    totalPaise: 1_500_000,
+    paidPaise: 0,
+    balancePaise: 1_500_000,
+    lease: { id: LEASE_ID, status: 'ACTIVE' },
+    flat,
+    floor,
+    building,
+    billTo: { id: TENANT_ID, name: 'Priya Sharma' },
+    ...overrides,
+  };
+}
+
+export function aPayment(overrides: Partial<PaymentListItem> = {}): PaymentListItem {
+  const { id, number, type, status, lease, flat, floor, building } = anInvoice();
+  return {
+    id: '0190b5a0-0000-7000-8000-00000000aa01',
+    method: 'CASH',
+    status: 'SUCCEEDED',
+    amountPaise: 1_500_000,
+    appliedPaise: 1_500_000,
+    creditedPaise: 0,
+    paidOn: '2026-12-04',
+    receiptNumber: 'RCT-2026-000001',
+    reference: null,
+    payer: { id: TENANT_ID, name: 'Priya Sharma' },
+    reversedAt: null,
+    reversalReason: null,
+    failureReason: null,
+    captureProblem: null,
+    captureResolvedAt: null,
+    captureResolutionNote: null,
+    lateCapture: false,
+    refundablePaise: null,
+    allowedActions: ['REVERSE'],
+    createdAt: '2026-12-04T10:00:00.000Z',
+    invoice: { id, number, type, status },
+    lease,
+    flat,
+    floor,
+    building,
     ...overrides,
   };
 }

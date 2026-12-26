@@ -2292,6 +2292,9 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 139. Accepting an invite logs the tenant in. Why does this app log them out again, and what happens to an Owner logged in in the same browser?
 140. Adding a tenant answers 201 though the invite email failed. Why not a 5xx, and what does the screen do with it?
 141. Why does the tenant search wait for Enter instead of searching on every key?
+142. A flat's usual rent fills in the new lease's form. What must happen when the Owner picks another flat after typing a rent, and how does the form tell the two cases apart?
+143. Every lease write answers with the whole lease. What does the frontend do with it, and why not just refetch?
+144. Why does the "End lease" page check `allowedActions` once instead of on every render?
 
 ## 8. Frontend (the Owner UI track, from piece 39a)
 
@@ -2391,7 +2394,7 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
 - **`BuildingFloorPicker`** serves the filter and "Add a flat". It loads every building (`fetchAllPages`, 100 a page), since a `<select>` can't "load more", and the chosen building's floors from its detail. "Add a flat" offers live ones only and keeps the choice in the address, so the list's "Add flat" arrives with the place filled in.
 - **The flat's page** has its details, its leases (`leaseHistory`, newest first, drafts included) and the same archive, unarchive and delete as a building. Under an archived floor or building it says to unarchive that first, instead of offering an Unarchive the server would refuse.
 - **`warnings` from a create or edit** (`FLAT_NUMBER_IN_BUILDING`) travel to the flat's page in the router state beside the notice (`warningsFrom`, which checks each one) and stay until dismissed.
-- Lease rows don't link to a lease yet: that page is piece 44. Tenants' names link to their page (piece 43, `TenantLinks`).
+- A lease's term links to its page (since piece 44), its tenants' names to theirs (piece 43, `TenantLinks`).
 
 **Tenants and invites** (piece 43; `pages/tenants/`, `api/tenants.ts`)
 - **Screens:** `/tenants` (search and "Show archived", both in the address), `/tenants/new`, `/tenants/:id` (details, login, every lease with their role), `/tenants/:id/edit`.
@@ -2412,6 +2415,18 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
 - **No answer or a 5xx is "we couldn't tell":** the server commits the password before it creates the session, so the link may be used up with the password set. The page says to try logging in before asking for a new invite, and keeps saying it if a second try gets `INVALID_INVITE`. (The Owner couldn't send one: `INVITE_NOT_ALLOWED` once there's a password.)
 - **The button waits for the page-load refresh,** which uses the same cookie.
 - The password is 12–128 characters, never trimmed. The repeat is checked here and not sent.
+
+**Leases I: lists, drafts and the lease's page** (piece 44; `pages/leases/`, `api/leases.ts`)
+- **Screens:** `/leases`, `/leases/new` (a flat's "New lease" adds `?flatId=`), `/leases/:id`, `/leases/:id/edit`, `/leases/:id/tenants`.
+- **The list's views** are one table, `LEASE_VIEWS`: the statuses, and the three lists that ask for something (needs ending, last day in 30 days, credit to refund). The address holds the view's name (`?view=needs-ending`), not the API's filters; a name that isn't one shows all.
+- **Every lease write answers with the whole lease, and `useLeaseWrite` uses that:** the answer replaces the cached lease, and the other lease reads are only marked out of date (`refetchType: 'none'`), to be read when next shown. Refetching at once would make an "End lease" page ask for the preview of a lease that has just ended, and flash a refusal before leaving. After a refusal everything on screen is read again, as elsewhere.
+- **`LeaseActionPage`** is the frame of every page that does one thing to a lease: it reads the lease and shows the form only if `allowedActions` has the action. That's decided once, when the page opens: checked on every render, a form would vanish the moment it worked.
+- **The flat's usual amounts fill in when a flat is chosen,** and again when another is, except an amount the Owner typed. A flat with none leaves the field blank: a deposit nobody entered must not become ₹0, which means "no deposit". `resetField` makes the filled-in amount the field's starting point, so React Hook Form's `dirtyFields` still means "typed".
+- **The last day** has "11 months" and "12 months" buttons, and the length is spelled out ("11 months, both days included"), so a year typed wrong shows. `addMonths` and `termEnd` follow the backend's rule: 31 Jan + 1 month is 28 Feb.
+- **The roster:** the first tenant added is the primary; others can be made primary. The form holds ids only, in the API's own shape, so a refusal at `["coTenantIds", 1]` shows beside that person.
+- **Editing sends only the changed terms.** The flat never changes, and the tenants have a page of their own because the API replaces a whole roster at once.
+- **The lease's page** shows a button only for an action the server listed. Money (what's owed, deposit, credit, the latest invoices and payments) shows once the lease has been active.
+- **Zod 4 refuses `.pick()` on an object with a `.refine()`** (the rule might need a field that was left out), and throws when the module loads, so the whole app would have failed to start. `rosterSchema` is picked from the plain object, and the date rule is added after.
 
 **Testing** (piece 39a)
 - Vitest in jsdom (`vite.config.ts`'s `test` block), Testing Library and user-event, jest-dom's matchers (`src/test/setup.ts`).

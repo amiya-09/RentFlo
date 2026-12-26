@@ -14,6 +14,11 @@ import HealthPage from '@/pages/HealthPage';
 import HomePage from '@/pages/HomePage';
 import LoginPage from '@/pages/LoginPage';
 import NotFoundPage from '@/pages/NotFoundPage';
+import EditLeasePage from '@/pages/leases/EditLeasePage';
+import LeasePage from '@/pages/leases/LeasePage';
+import LeaseTenantsPage from '@/pages/leases/LeaseTenantsPage';
+import LeasesPage from '@/pages/leases/LeasesPage';
+import NewLeasePage from '@/pages/leases/NewLeasePage';
 import SettingsPage from '@/pages/SettingsPage';
 import EditTenantPage from '@/pages/tenants/EditTenantPage';
 import NewTenantPage from '@/pages/tenants/NewTenantPage';
@@ -45,6 +50,11 @@ export default function App() {
           <Route path="tenants/new" element={<NewTenantPage />} />
           <Route path="tenants/:id" element={<TenantPage />} />
           <Route path="tenants/:id/edit" element={<EditTenantPage />} />
+          <Route path="leases" element={<LeasesPage />} />
+          <Route path="leases/new" element={<NewLeasePage />} />
+          <Route path="leases/:id" element={<LeasePage />} />
+          <Route path="leases/:id/edit" element={<EditLeasePage />} />
+          <Route path="leases/:id/tenants" element={<LeaseTenantsPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="status" element={<HealthPage />} />
           <Route path="*" element={<NotFoundPage />} />
