@@ -197,6 +197,10 @@ export const listLeasesQuerySchema = pageQuerySchema.extend({
   needsEnding: queryFlagValueSchema.optional(),
   // Ended, with credit that nothing will use, so the Owner has to refund it.
   creditToRefund: queryFlagValueSchema.optional(),
+  // Live, with last month's rent never billed, or this month's once the generation day has come.
+  rentUnbilled: queryFlagValueSchema.optional(),
+  // A renewal draft whose first activation day has come, the lease it renews still live.
+  renewalReady: queryFlagValueSchema.optional(),
 });
 
 export type ListLeasesQuery = z.infer<typeof listLeasesQuerySchema>;

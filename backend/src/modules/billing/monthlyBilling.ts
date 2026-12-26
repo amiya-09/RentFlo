@@ -1,17 +1,11 @@
-import type { Prisma } from '../../../generated/prisma/client.js';
 import { readBillingSettings } from '../../lib/billingSettings.js';
-import {
-  addDays,
-  firstDayOfMonth,
-  lastDayOfMonth,
-  toMonthString,
-  todayIn,
-} from '../../lib/dates.js';
-import { isLiveStatus, LIVE_LEASE_STATUSES } from '../../lib/occupancy.js';
+import { firstDayOfMonth, toMonthString, todayIn } from '../../lib/dates.js';
+import { isLiveStatus } from '../../lib/occupancy.js';
 import { prisma } from '../../lib/prisma.js';
 import { SYSTEM } from '../invoices/invoices.issue.js';
 import { ensureRentInvoice, type EnsureRentResult } from '../invoices/invoices.rent.js';
 import { lockLeaseForUpdate } from '../leases/leases.locks.js';
+import { generationDayHasCome, previousMonth, unbilledIn } from './billing.rules.js';
 
 // The monthly billing job (piece 23, ARCHITECTURE §4.2 and §4.5): on
 // or after the Owner's generation day, the current month's RENT invoice for every ACTIVE or
@@ -51,21 +45,6 @@ export type BillingRun =
       previousMonthUnbilled: number;
     } & BillingCounts);
 
-// "This lease has a RENT invoice for the month starting `monthStart`", in any status (a VOID
-// one waived the month, D10). The same range ensureRentInvoice looks up under the lock.
-function rentInvoiceIn(monthStart: Date): Prisma.InvoiceWhereInput {
-  return { type: 'RENT', periodStart: { gte: monthStart, lte: lastDayOfMonth(monthStart) } };
-}
-
-// Live leases with at least one day to bill in the month starting `monthStart`.
-function billableIn(monthStart: Date): Prisma.LeaseWhereInput {
-  return {
-    status: { in: [...LIVE_LEASE_STATUSES] },
-    startDate: { lte: lastDayOfMonth(monthStart) },
-    OR: [{ moveOutDate: null }, { moveOutDate: { gte: monthStart } }],
-  };
-}
-
 // One lease, in its own transaction, under its Lease lock (§1, money rows).
 async function billLease(
   leaseId: string,
@@ -100,7 +79,7 @@ export async function runMonthlyBilling(now: Date): Promise<BillingRun> {
   const today = todayIn(settings.timezone, now);
   const month = firstDayOfMonth(today);
   const monthString = toMonthString(month);
-  if (today.getUTCDate() < settings.invoiceGenerationDay) {
+  if (!generationDayHasCome(today, settings.invoiceGenerationDay)) {
     return {
       ran: false,
       reason: 'BEFORE_GENERATION_DAY',
@@ -113,7 +92,7 @@ export async function runMonthlyBilling(now: Date): Promise<BillingRun> {
   //    last filter only saves work (every run after the first finds nothing); the real
   //    "already billed?" check is ensureRentInvoice's read under the lock.
   const candidates = await prisma.lease.findMany({
-    where: { ...billableIn(month), invoices: { none: rentInvoiceIn(month) } },
+    where: unbilledIn(month),
     select: { id: true },
     orderBy: { id: 'asc' },
   });
@@ -140,9 +119,8 @@ export async function runMonthlyBilling(now: Date): Promise<BillingRun> {
   }
 
   // 4. Read only: last month's gaps, for the log (missed whole months are left to generate).
-  const previousMonth = firstDayOfMonth(addDays(month, -1));
   const previousMonthUnbilled = await prisma.lease.count({
-    where: { ...billableIn(previousMonth), invoices: { none: rentInvoiceIn(previousMonth) } },
+    where: unbilledIn(previousMonth(month)),
   });
 
   const run: BillingRun = { ran: true, month: monthString, previousMonthUnbilled, ...counts };

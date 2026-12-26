@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import type { OutgoingPaymentMethod } from '../../../generated/prisma/enums.js';
 import { dateOnlySchema } from '../../lib/dates.js';
-import { positivePaiseSchema, reasonSchema } from '../../lib/validation.js';
+import { pageQuerySchema } from '../../lib/pagination.js';
+import { positivePaiseSchema, queryFlagValueSchema, reasonSchema } from '../../lib/validation.js';
 
 // The bodies of both refunds (piece 27c): POST /deposits/:id/refunds and
 // POST /leases/:id/credit/refunds, and of undoing one.
@@ -69,3 +70,12 @@ export type RefundBody = z.infer<typeof refundBodySchema>; // ManualRefundBody |
 export const reverseRefundBodySchema = z.strictObject({ reason: reasonSchema });
 
 export type ReverseRefundBody = z.infer<typeof reverseRefundBodySchema>;
+
+// GET /razorpay-refunds (piece 50). `unfinished` as on every other list: true for the ones
+// Razorpay hasn't finished, false for the rest, left out for both.
+export const listRazorpayRefundsQuerySchema = z.strictObject({
+  ...pageQuerySchema.shape,
+  unfinished: queryFlagValueSchema.optional(),
+});
+
+export type ListRazorpayRefundsQuery = z.infer<typeof listRazorpayRefundsQuerySchema>;

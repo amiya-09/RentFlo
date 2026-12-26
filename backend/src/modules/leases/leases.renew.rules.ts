@@ -1,4 +1,4 @@
-import { addDays, firstDayOfMonth } from '../../lib/dates.js';
+import { addDays, firstDayOfMonth, lastDayOfMonth } from '../../lib/dates.js';
 
 // Renewal activation's rules as pure functions (piece 28b, ARCHITECTURE §5 "Activating a
 // renewal"), shared by the activation, its preview and the lease page's allowedActions, so
@@ -11,6 +11,13 @@ import { addDays, firstDayOfMonth } from '../../lib/dates.js';
 // be billed. A renewal starting 1 Dec ends the old lease on 30 Nov: activatable from 1 Nov.
 export function activatableFrom(renewalStart: Date): Date {
   return firstDayOfMonth(addDays(renewalStart, -1));
+}
+
+// The same rule turned round, for a database filter (?renewalReady=): the latest start date a
+// renewal can have and be activatable on `today`. Its day before must fall in this month or
+// earlier, so it starts on the 1st of next month at the latest.
+export function lastReadyStart(today: Date): Date {
+  return addDays(lastDayOfMonth(today), 1);
 }
 
 // How the deposit the old lease holds (`heldPaise`) covers the renewal's required deposit.

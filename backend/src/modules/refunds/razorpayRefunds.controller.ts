@@ -4,6 +4,14 @@ import { parseIdParam } from '../../lib/validation.js';
 import { getAuth } from '../../middleware/requireAuth.js';
 import { refundCaptureProblem } from './captureProblemRefund.js';
 import { checkRazorpayRefund } from './razorpayRefund.check.js';
+import { listRazorpayRefunds } from './razorpayRefund.list.js';
+import { listRazorpayRefundsQuerySchema } from './refunds.schemas.js';
+
+// GET /razorpay-refunds. 200 { items, nextCursor }, newest first.
+export async function listRazorpayRefundsHandler(req: Request, res: Response): Promise<void> {
+  const query = listRazorpayRefundsQuerySchema.parse(req.query);
+  res.status(200).json(await listRazorpayRefunds(query));
+}
 
 // POST /razorpay-refunds/:id/check, no body. 200 { kind, razorpayRefund, problem, and the
 // deposit, lease or payment it came from }.

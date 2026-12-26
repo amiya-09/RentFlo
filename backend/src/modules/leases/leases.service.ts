@@ -13,6 +13,7 @@ import {
   type ErrorDetail,
 } from '../../lib/AppError.js';
 import { recordAudit } from '../../lib/audit.js';
+import { readBillingSettings } from '../../lib/billingSettings.js';
 import {
   addDays,
   daysFrom,
@@ -20,6 +21,8 @@ import {
   lastDayOfMonth,
   renewalEnd,
   toDateOnly,
+  todayIn,
+  toMonthString,
 } from '../../lib/dates.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { isLiveStatus, liveLeaseWhere } from '../../lib/occupancy.js';
@@ -30,12 +33,14 @@ import { ownerToday } from '../../lib/today.js';
 import { lockTenantsForShare, type RosterTenant } from '../../lib/tenantLocks.js';
 import type { Warning } from '../../lib/warnings.js';
 import { lockFlatForShare } from '../property/property.locks.js';
+import { monthsDue, unbilledIn } from '../billing/billing.rules.js';
 import { leaseInvoices, type LeaseInvoices } from '../invoices/invoices.service.js';
 import { leasePayments } from '../payments/payments.service.js';
 import type { PaymentListItem } from '../payments/payments.views.js';
 import { accountStatus, tenantInclude, type AccountStatus } from '../tenants/tenants.service.js';
 import { readMoveOut } from './leases.end.reads.js';
 import { lockLeaseForUpdate } from './leases.locks.js';
+import { leaseWhere } from './leases.filters.js';
 import { billedShortWarning, shortfallOf } from './leases.moveOut.js';
 import { activatableFrom } from './leases.renew.rules.js';
 import type {
@@ -52,6 +57,7 @@ import {
   ROLE_RANK,
   rosterOrder,
   toLeaseView,
+  type LeaseListItem,
   type LeaseMember,
   type LeaseView,
 } from './leases.views.js';
@@ -231,21 +237,6 @@ function canRefundCredit(row: {
     row.creditBalancePaise > 0 &&
     (row.deposit === null || row.deposit.status === 'SETTLED')
   );
-}
-
-// canRefundCredit as a database filter (GET /leases?creditToRefund=, piece 34a). Mostly money
-// that arrived late; a lease leaves the list once its credit is refunded.
-const creditToRefund = {
-  status: 'ENDED',
-  creditBalancePaise: { gt: 0 },
-  OR: [{ deposit: { is: null } }, { deposit: { is: { status: 'SETTLED' } } }],
-} satisfies Prisma.LeaseWhereInput;
-
-function creditToRefundWhere(wanted: boolean | undefined): Prisma.LeaseWhereInput {
-  if (wanted === undefined) {
-    return {};
-  }
-  return wanted ? creditToRefund : { NOT: creditToRefund };
 }
 
 function nullableDay(day: Date | null): string | null {
@@ -906,38 +897,6 @@ async function billedShortWarnings(
   return short === null ? [] : [billedShortWarning(invoice, short)];
 }
 
-// ?needsEnding=true: notice given and the last day passed, but nobody has ended the lease
-// (nothing does it automatically, §3.1). The last day itself doesn't count: they're still in.
-async function needsEndingWhere(wanted: boolean | undefined): Promise<Prisma.LeaseWhereInput> {
-  if (wanted === undefined) {
-    return {};
-  }
-  const overdue: Prisma.LeaseWhereInput = {
-    status: 'NOTICE',
-    moveOutDate: { lt: await ownerToday(prisma) },
-  };
-  return wanted ? overdue : { NOT: overdue };
-}
-
-// ?expiringWithinDays=N: live leases whose expected last day is in [today, today + N], both
-// ends included, today in the Owner's time zone. The expected last day is moveOutDate for a
-// NOTICE lease (when they actually leave) and endDate for an ACTIVE one (when the term
-// ends). Past ones are left out: a holdover past its endDate is normal and would otherwise
-// stay "expiring" forever.
-async function expiringWhere(days: number | undefined): Promise<Prisma.LeaseWhereInput> {
-  if (days === undefined) {
-    return {};
-  }
-  const today = await ownerToday(prisma);
-  const window = { gte: today, lte: addDays(today, days) };
-  return {
-    OR: [
-      { status: 'ACTIVE', endDate: window },
-      { status: 'NOTICE', moveOutDate: window },
-    ],
-  };
-}
-
 // ── Renew ──
 
 // Only a live lease can be renewed. A DRAFT is edited instead; an ENDED one has its deposit
@@ -1100,26 +1059,47 @@ export async function renewLease(
 
 // ── Read ──
 
-export async function listLeases(query: ListLeasesQuery): Promise<Page<LeaseView>> {
+export async function listLeases(query: ListLeasesQuery): Promise<Page<LeaseListItem>> {
+  const settings = await readBillingSettings(prisma);
+  const now = new Date();
   const rows = await prisma.lease.findMany({
-    where: {
-      AND: [
-        query.status === undefined ? {} : { status: query.status },
-        query.flatId === undefined ? {} : { flatId: query.flatId },
-        // Any roster member: EXISTS on LeaseTenant, served by its tenantId index.
-        query.tenantId === undefined ? {} : { tenants: { some: { tenantId: query.tenantId } } },
-        await expiringWhere(query.expiringWithinDays),
-        await needsEndingWhere(query.needsEnding),
-        creditToRefundWhere(query.creditToRefund),
-        pageWhere(query.cursor),
-      ],
-    },
+    where: { AND: [leaseWhere(query, settings, now), pageWhere(query.cursor)] },
     orderBy: { id: 'asc' },
     take: query.limit + 1,
     include: leaseListInclude,
   });
   const page = toPage(rows, query.limit);
-  return { items: page.items.map(toLeaseView), nextCursor: page.nextCursor };
+  const items = page.items.map(toLeaseView);
+  if (query.rentUnbilled !== true) {
+    return { items, nextCursor: page.nextCursor };
+  }
+  const months = await unbilledMonthsOf(
+    items.map((lease) => lease.id),
+    monthsDue(todayIn(settings.timezone, now), settings.invoiceGenerationDay),
+  );
+  return {
+    items: items.map((lease) => ({ ...lease, unbilledMonths: months.get(lease.id) ?? [] })),
+    nextCursor: page.nextCursor,
+  };
+}
+
+// Which of `months` each of these leases is missing, as "2026-12". One query per month (two at
+// most), whatever the number of leases.
+async function unbilledMonthsOf(
+  leaseIds: string[],
+  months: readonly Date[],
+): Promise<Map<string, string[]>> {
+  const missing = new Map<string, string[]>();
+  for (const month of months) {
+    const leases = await prisma.lease.findMany({
+      where: { AND: [{ id: { in: leaseIds } }, unbilledIn(month)] },
+      select: { id: true },
+    });
+    for (const { id } of leases) {
+      missing.set(id, [...(missing.get(id) ?? []), toMonthString(month)]);
+    }
+  }
+  return missing;
 }
 
 export async function getLease(id: string): Promise<LeaseDetail> {

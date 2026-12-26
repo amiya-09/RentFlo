@@ -63,6 +63,12 @@ export interface LeaseView {
   createdAt: Date;
 }
 
+// A row of GET /leases. `unbilledMonths` only with ?rentUnbilled=true (piece 50): the months it's
+// listed for, as "2026-12", oldest first.
+export interface LeaseListItem extends LeaseView {
+  unbilledMonths?: string[];
+}
+
 // Roster order, stated explicitly: PRIMARY first, then by name (ignoring case), then by
 // tenant id so two people with the same name always come out the same way. Not sorted in
 // SQL by `role`: Postgres orders an enum by its declaration order, which would make
