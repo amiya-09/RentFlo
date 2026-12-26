@@ -1,3 +1,6 @@
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { apiFetch } from '@/lib/api';
+import { fetchAllPages } from './common';
 import type { InvoiceType } from './invoices';
 import type { InvoiceStatus, LeaseStatus, PaymentStatus } from './statuses';
 
@@ -45,4 +48,35 @@ export interface PaymentListItem {
   flat: { id: string; number: string };
   floor: { id: string; number: number; label: string | null };
   building: { id: string; name: string };
+}
+
+// What Razorpay said about an online payment in progress. A discriminated union on `outcome`:
+// only IN_PROGRESS has a time, from which a check lets go of the payment whatever happened.
+export type CheckedPayment = { payment: PaymentListItem } & (
+  | { outcome: 'IN_PROGRESS'; releasableAt: string }
+  | { outcome: 'PAID' | 'NOT_PAID' | 'CAPTURE_PROBLEM'; releasableAt: null }
+);
+
+// Asks Razorpay about every online payment in progress on a lease's deposit invoice: what
+// PAYMENT_IN_PROGRESS says is in the way. One after another; none is an answer too ([]: it
+// finished by itself). Afterwards the leases are read again, refused previews included, since
+// the way may now be clear.
+export function useCheckDepositPayments(leaseId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async () => {
+      const pending = await fetchAllPages<PaymentListItem>('/payments', {
+        leaseId,
+        status: 'PENDING',
+      });
+      const checked: CheckedPayment[] = [];
+      for (const { id, invoice } of pending) {
+        if (invoice.type === 'DEPOSIT') {
+          checked.push(await apiFetch<CheckedPayment>(`/payments/${id}/check`, { method: 'POST' }));
+        }
+      }
+      return checked;
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ['leases'] }),
+  });
 }

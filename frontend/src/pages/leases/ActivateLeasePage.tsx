@@ -7,10 +7,8 @@ import {
 } from '@/api/leases';
 import { ButtonLink } from '@/components/ButtonLink';
 import { DetailList } from '@/components/DetailList';
-import { LoadError } from '@/components/LoadError';
 import { WarningsNotice } from '@/components/WarningsNotice';
 import { Button } from '@/components/ui/button';
-import { ApiError } from '@/lib/api';
 import { formatDate, formatMonth } from '@/lib/dates';
 import { formatPaise } from '@/lib/money';
 import type { NoticeState } from '@/lib/routeNotice';
@@ -18,6 +16,8 @@ import { LeaseActionPage } from './LeaseActionPage';
 import { LeaseRefusal } from './LeaseRefusal';
 import { activatedText } from './leaseText';
 import { MoveOutPlan } from './MoveOutPlan';
+import { isReady } from './previews';
+import { PreviewGate } from './PreviewGate';
 
 // POST /leases/:id/activate, with what it will bill shown first (activate-preview): it issues
 // numbered invoices, freezes the terms, and for a renewal ends the current lease.
@@ -35,23 +35,6 @@ function Activate({ lease }: { lease: LeaseDetail }) {
   const preview = useActivatePreview(lease.id);
   const activate = useActivateLease(lease.id);
 
-  // isError first: a refetch that was refused leaves the earlier preview in `data`.
-  if (preview.isError) {
-    return preview.error instanceof ApiError && preview.error.status < 500 ? (
-      <LeaseRefusal error={preview.error} lease={lease} />
-    ) : (
-      <LoadError
-        what="what activating will bill"
-        error={preview.error}
-        onRetry={() => void preview.refetch()}
-        retrying={preview.isFetching}
-      />
-    );
-  }
-  if (preview.data === undefined) {
-    return <p className="text-muted-foreground">Working out what will be billed…</p>;
-  }
-
   function onActivate() {
     activate.mutate(undefined, {
       onSuccess: (result) => {
@@ -67,10 +50,17 @@ function Activate({ lease }: { lease: LeaseDetail }) {
         From then on the terms can't be edited and the lease can't be cancelled, only ended. Tenants
         with no login yet are sent an invite by email.
       </p>
-      <PreviewDetails preview={preview.data} lease={lease} />
-      <LeaseRefusal error={activate.error} lease={lease} write />
+      <PreviewGate preview={preview} what="what activating will bill">
+        {(data) => <PreviewDetails preview={data} lease={lease} />}
+      </PreviewGate>
+      <LeaseRefusal
+        previewError={preview.error}
+        writeError={activate.error}
+        lease={lease}
+        onChecked={activate.reset}
+      />
       <div className="flex flex-wrap gap-3">
-        <Button onClick={onActivate} disabled={activate.isPending || preview.isFetching}>
+        <Button onClick={onActivate} disabled={activate.isPending || !isReady(preview)}>
           {activate.isPending ? 'Activating…' : 'Activate'}
         </Button>
         <ButtonLink to={to} variant="outline">

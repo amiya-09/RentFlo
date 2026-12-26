@@ -280,3 +280,80 @@ export function useWithdrawNotice(id: string) {
 export function useRenewLease(id: string) {
   return useLeaseWrite(() => apiFetch<SavedLease>(`/leases/${id}/renew`, { method: 'POST' }));
 }
+
+// ── End, back out, change the deposit (piece 46) ──
+
+export interface EndPreview extends MoveOutPreview {
+  deposit: { status: DepositStatus; balancePaise: number; requiredPaise: number } | null;
+  creditBalancePaise: number; // before the credit notes above
+  warnings: Warning[];
+}
+
+export interface BackOutPreview extends EndPreview {
+  lastDay: string; // the day before the first day
+}
+
+// What ending or backing out answers with.
+export interface EndedLease extends SavedLease {
+  moveOut: MoveOutDocuments & { sweptPaise: number }; // leftover credit moved into the deposit
+}
+
+export interface DepositChange {
+  fromPaise: number;
+  toPaise: number;
+  heldPaise: number; // in the deposit when it was changed
+  stoppedInvoice: {
+    id: string;
+    number: string;
+    status: 'VOID' | 'CLOSED';
+    paidPaise: number;
+    unpaidPaise: number;
+  } | null;
+  newInvoice: { id: string; number: string; amountPaise: number } | null;
+  releasedPaise: number; // moved from the deposit to the lease's credit
+  creditApplied: { invoiceId: string; number: string; paymentId: string; amountPaise: number }[];
+}
+
+// What ending on `lastDay` would write; null: no day chosen yet, so nothing is asked. The day
+// is in the key, so one day's preview is never shown for another.
+export function useEndPreview(id: string, lastDay: string | null) {
+  return useQuery({
+    queryKey: [...LEASES_KEY, 'end-preview', id, lastDay],
+    queryFn: ({ signal }) =>
+      apiFetch<EndPreview>(`/leases/${id}/end-preview`, {
+        query: { moveOutDate: lastDay },
+        signal,
+      }),
+    enabled: lastDay !== null,
+    gcTime: 0,
+  });
+}
+
+export function useEndLease(id: string) {
+  return useLeaseWrite((body: { moveOutDate: string; note?: string }) =>
+    apiFetch<EndedLease>(`/leases/${id}/end`, { method: 'POST', body }),
+  );
+}
+
+export function useBackOutPreview(id: string) {
+  return useQuery({
+    queryKey: [...LEASES_KEY, 'back-out-preview', id],
+    queryFn: ({ signal }) => apiFetch<BackOutPreview>(`/leases/${id}/back-out-preview`, { signal }),
+    gcTime: 0,
+  });
+}
+
+export function useBackOutLease(id: string) {
+  return useLeaseWrite((body: { note?: string }) =>
+    apiFetch<EndedLease>(`/leases/${id}/back-out`, { method: 'POST', body }),
+  );
+}
+
+export function useChangeDeposit(id: string) {
+  return useLeaseWrite((body: { depositPaise: number; reason: string }) =>
+    apiFetch<{ lease: LeaseDetail; depositChange: DepositChange }>(`/leases/${id}/deposit-amount`, {
+      method: 'POST',
+      body,
+    }),
+  );
+}

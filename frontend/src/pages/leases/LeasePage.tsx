@@ -147,6 +147,21 @@ function LeaseView({ lease }: { lease: LeaseDetail }) {
             Renew
           </Button>
         )}
+        {can.has('CHANGE_DEPOSIT') && (
+          <ButtonLink to={`/leases/${id}/deposit`} variant="outline">
+            Change deposit
+          </ButtonLink>
+        )}
+        {can.has('END') && (
+          <ButtonLink to={`/leases/${id}/end`} variant="outline">
+            End lease
+          </ButtonLink>
+        )}
+        {can.has('BACK_OUT') && (
+          <ButtonLink to={`/leases/${id}/back-out`} variant="outline">
+            They backed out
+          </ButtonLink>
+        )}
         {can.has('CANCEL') && (
           <Button variant="ghost" className="text-destructive" onClick={() => open('cancel')}>
             Cancel draft

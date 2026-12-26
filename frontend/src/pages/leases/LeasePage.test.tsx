@@ -116,4 +116,15 @@ describe('Lease page', () => {
     renderWithApp(<App />, { route: `/leases/${LEASE_ID}` });
     expect(await screen.findByRole('heading', { name: 'Lease not found' })).toBeVisible();
   });
+
+  it('links to ending, the deposit and backing out when the server allows them', async () => {
+    await open({
+      body: { lease: aLeaseDetail({ allowedActions: ['END', 'CHANGE_DEPOSIT', 'BACK_OUT'] }) },
+    });
+    const to = (name: string) => screen.getByRole('link', { name }).getAttribute('href');
+    expect(to('End lease')).toBe(`/leases/${LEASE_ID}/end`);
+    expect(to('Change deposit')).toBe(`/leases/${LEASE_ID}/deposit`);
+    expect(to('They backed out')).toBe(`/leases/${LEASE_ID}/back-out`);
+    expect(screen.queryByRole('link', { name: 'Record notice' })).not.toBeInTheDocument();
+  });
 });

@@ -10,6 +10,8 @@ import { useRetryAfter } from './useRetryAfter';
 //   const { banner, waitSeconds, submit } = useFormError(form.setError, FIELDS);
 //   const onSubmit = form.handleSubmit((values) => submit(() => save(values)));
 //
+// `clear` drops the refusal once what caused it is gone (a payment in progress, now finished).
+//
 // `placeRefusal` is for a refusal the form shows its own way, such as FLAT_NUMBER_TAKEN under
 // the number: it returns true if it did, and the banner then stays empty.
 export function useFormError<T extends FieldValues>(
@@ -21,9 +23,13 @@ export function useFormError<T extends FieldValues>(
   const [banner, setBanner] = useState<string | null>(null);
   const waitSeconds = useRetryAfter(error);
 
-  async function submit(send: () => Promise<unknown>): Promise<void> {
+  function clear() {
     setSubmitError(null);
     setBanner(null);
+  }
+
+  async function submit(send: () => Promise<unknown>): Promise<void> {
+    clear();
     try {
       await send();
     } catch (err) {
@@ -34,5 +40,5 @@ export function useFormError<T extends FieldValues>(
     }
   }
 
-  return { banner, error, waitSeconds, submit };
+  return { banner, error, waitSeconds, submit, clear };
 }

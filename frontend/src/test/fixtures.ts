@@ -1,6 +1,13 @@
 import type { TenantDetail } from '@/api/tenants';
 import type { InvoiceListItem } from '@/api/invoices';
-import type { ActivatedLease, ActivatePreview, Lease, LeaseDetail } from '@/api/leases';
+import type {
+  ActivatedLease,
+  ActivatePreview,
+  EndedLease,
+  EndPreview,
+  Lease,
+  LeaseDetail,
+} from '@/api/leases';
 import type { PaymentListItem } from '@/api/payments';
 import type { Building, BuildingDetail, Flat, FlatDetail, Floor } from '@/api/property';
 
@@ -294,6 +301,55 @@ export function aRenewalDraft(overrides: Partial<LeaseDetail> = {}): LeaseDetail
       endReason: null,
     },
     activatableFrom: '2026-12-01',
+    ...overrides,
+  });
+}
+
+// Ending a lease whose rent is already right: nothing to bill or credit.
+export function anEndPreview(overrides: Partial<EndPreview> = {}): EndPreview {
+  return {
+    creditNotes: [],
+    newInvoices: [],
+    depositInvoiceToClose: null,
+    deposit: { status: 'HELD', balancePaise: 3_000_000, requiredPaise: 3_000_000 },
+    creditBalancePaise: 0,
+    warnings: [],
+    ...overrides,
+  };
+}
+
+export function anEndedLease(overrides: Partial<EndedLease> = {}): EndedLease {
+  return {
+    lease: aLeaseDetail({
+      status: 'ENDED',
+      moveOutDate: '2026-12-20',
+      endReason: 'MOVED_OUT',
+      allowedActions: [],
+      deposit: {
+        id: '0190b5a0-0000-7000-8000-00000000e001',
+        status: 'IN_SETTLEMENT',
+        balancePaise: 3_000_000,
+        requiredPaise: 3_000_000,
+        invoiceId: null,
+      },
+    }),
+    moveOut: { creditNotes: [], invoices: [], closedInvoice: null, sweptPaise: 0 },
+    warnings: [],
+    ...overrides,
+  };
+}
+
+// An online payment of a deposit, not finished yet.
+export function aPendingDepositPayment(overrides: Partial<PaymentListItem> = {}): PaymentListItem {
+  return aPayment({
+    method: 'RAZORPAY',
+    status: 'PENDING',
+    amountPaise: 1_000_000,
+    appliedPaise: 0,
+    paidOn: null,
+    receiptNumber: null,
+    invoice: { id: 'f2', number: 'INV-2026-000002', type: 'DEPOSIT', status: 'ISSUED' },
+    allowedActions: ['CHECK'],
     ...overrides,
   });
 }

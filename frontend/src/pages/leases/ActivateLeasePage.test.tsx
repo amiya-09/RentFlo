@@ -121,7 +121,8 @@ describe('Activate: an ordinary lease', () => {
     await screen.findByText('Deposit billed now');
     await user.click(button());
     expect(await screen.findByText(active)).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Activate' })).not.toBeInTheDocument();
+    expect(button()).toBeDisabled();
+    expect(screen.queryByText('Deposit billed now')).not.toBeInTheDocument();
   });
 });
 
@@ -199,6 +200,19 @@ describe('Activate: a renewal', () => {
     ).toBeVisible();
   });
 
+  it('a payment in the way is looked for on the lease it renews, whose deposit it is', async () => {
+    const { api, user } = await open(
+      {
+        [`GET ${RENEWAL_PATH}/activate-preview`]: refusal(409, 'PAYMENT_IN_PROGRESS', 'Paying.'),
+        'GET /api/v1/payments': { body: { items: [], nextCursor: null } },
+      },
+      aRenewalDraft(),
+    );
+    await user.click(await screen.findByRole('button', { name: 'Check payment' }));
+    await screen.findByText('No payment is in progress any more.');
+    expect(api.requests.find((r) => r.path === '/api/v1/payments')?.query.leaseId).toBe(LEASE_ID);
+  });
+
   it('a refused preview shows only the reason', async () => {
     const message = "Priya's online payment of ₹500 on INV-1 is in progress.";
     await open(
@@ -206,7 +220,8 @@ describe('Activate: a renewal', () => {
       aRenewalDraft(),
     );
     expect(await screen.findByText(message)).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Activate' })).not.toBeInTheDocument();
+    expect(button()).toBeDisabled();
+    expect(screen.queryByText('Deposit billed now')).not.toBeInTheDocument();
   });
 });
 

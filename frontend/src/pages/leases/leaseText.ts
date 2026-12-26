@@ -1,4 +1,11 @@
-import type { ActivatedLease, InviteResult, LeaseDetail } from '@/api/leases';
+import type {
+  ActivatedLease,
+  DepositChange,
+  EndedLease,
+  InviteResult,
+  LeaseDetail,
+} from '@/api/leases';
+import type { CheckedPayment } from '@/api/payments';
 import { formatDate } from '@/lib/dates';
 import { formatPaise } from '@/lib/money';
 import { joinList } from '@/lib/text';
@@ -50,4 +57,71 @@ export function activatedText({ previousLease, transfer, invites }: ActivatedLea
       : [`Billed ${formatPaise(topUp.amountPaise)} more for the deposit (${topUp.number}).`]),
     ...inviteText(invites),
   ].join(' ');
+}
+
+const sum = (rows: readonly { amountPaise: number }[]) =>
+  rows.reduce((total, row) => total + row.amountPaise, 0);
+
+// After ending or backing out: what was written, and what is left to do.
+export function endedText({ lease, moveOut }: EndedLease): string {
+  const { creditNotes, invoices, closedInvoice, sweptPaise } = moveOut;
+  const { deposit, moveOutDate } = lease;
+  return [
+    `Ended the lease${moveOutDate === null ? '' : `, with ${formatDate(moveOutDate)} as its last day`}.`,
+    ...(creditNotes.length === 0
+      ? []
+      : [`Credited ${formatPaise(sum(creditNotes))} of rent (${numbers(creditNotes)}).`]),
+    ...(invoices.length === 0 ? [] : [`Billed ${formatPaise(sum(invoices))} more.`]),
+    ...(closedInvoice === null
+      ? []
+      : [
+          `Closed ${closedInvoice.number}: its unpaid ${formatPaise(closedInvoice.unpaidPaise)} is no longer collected.`,
+        ]),
+    ...(sweptPaise === 0 ? [] : [`Moved ${formatPaise(sweptPaise)} of credit into the deposit.`]),
+    ...(deposit?.status === 'IN_SETTLEMENT'
+      ? [`The deposit, ${formatPaise(deposit.balancePaise)}, is now to be settled.`]
+      : []),
+  ].join(' ');
+}
+
+const numbers = (rows: readonly { number: string }[]) => joinList(rows.map((row) => row.number));
+
+export function depositChangedText(change: DepositChange): string {
+  const { fromPaise, toPaise, stoppedInvoice, newInvoice, releasedPaise, creditApplied } = change;
+  return [
+    `Changed the deposit from ${formatPaise(fromPaise)} to ${formatPaise(toPaise)}.`,
+    ...(stoppedInvoice === null
+      ? []
+      : [
+          stoppedInvoice.status === 'VOID'
+            ? `${stoppedInvoice.number} is void: nothing had been paid on it.`
+            : `Closed ${stoppedInvoice.number}: its unpaid ${formatPaise(stoppedInvoice.unpaidPaise)} is no longer collected.`,
+        ]),
+    ...(newInvoice === null
+      ? []
+      : [`Billed ${formatPaise(newInvoice.amountPaise)} on ${newInvoice.number}.`]),
+    ...(releasedPaise === 0
+      ? []
+      : [`Moved ${formatPaise(releasedPaise)} from the deposit to the lease's credit.`]),
+    ...(creditApplied.length === 0
+      ? []
+      : [`Credit paid ${formatPaise(sum(creditApplied))} of ${numbers(creditApplied)}.`]),
+  ].join(' ');
+}
+
+// What Razorpay said about one payment in progress. `releasableAt` is already formatted, or
+// null while the Owner's time zone isn't known.
+export function checkedText(checked: CheckedPayment, releasableAt: string | null): string {
+  const { payment } = checked;
+  const what = `${payment.payer?.name ?? 'The tenant'}'s payment of ${formatPaise(payment.amountPaise)} on ${payment.invoice.number}`;
+  switch (checked.outcome) {
+    case 'IN_PROGRESS':
+      return `${what} hasn't finished. Check again ${releasableAt === null ? 'later' : `after ${releasableAt}`}: by then it can be let go.`;
+    case 'PAID':
+      return `${what} has arrived.`;
+    case 'NOT_PAID':
+      return `${what} wasn't made, so it's no longer in the way.${payment.failureReason === null ? '' : ` Reason: ${payment.failureReason}`}`;
+    case 'CAPTURE_PROBLEM':
+      return `${what} reached Razorpay but couldn't be recorded: ${payment.captureProblem ?? 'the reason is on the payment'}`;
+  }
 }
