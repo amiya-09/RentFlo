@@ -1,5 +1,5 @@
 import type { TenantDetail } from '@/api/tenants';
-import type { InvoiceListItem } from '@/api/invoices';
+import type { InvoiceDetail, InvoiceListItem } from '@/api/invoices';
 import type {
   ActivatedLease,
   ActivatePreview,
@@ -220,6 +220,35 @@ export function anInvoice(overrides: Partial<InvoiceListItem> = {}): InvoiceList
     floor,
     building,
     billTo: { id: TENANT_ID, name: 'Priya Sharma' },
+    ...overrides,
+  };
+}
+
+export const INVOICE_ID = '0190b5a0-0000-7000-8000-00000000f001';
+
+// December's rent, unpaid, with nothing done to it yet.
+export function anInvoiceDetail(overrides: Partial<InvoiceDetail> = {}): InvoiceDetail {
+  const { tenants } = aLeaseDetail();
+  return {
+    ...anInvoice(),
+    lines: [
+      { id: 'l1', kind: 'RENT', description: 'Rent for December 2026', amountPaise: 1_500_000 },
+    ],
+    creditNotes: [],
+    creditedPaise: 0,
+    creditablePaise: 1_500_000,
+    payments: [],
+    pendingPaise: 0,
+    availablePaise: 1_500_000,
+    members: tenants,
+    deposit: null,
+    allowedActions: ['RECORD_PAYMENT', 'ISSUE_CREDIT_NOTE', 'VOID'],
+    daysBilled: 31,
+    daysInMonth: 31,
+    voidedAt: null,
+    voidReason: null,
+    closedAt: null,
+    createdAt: '2026-12-01T00:05:00.000Z',
     ...overrides,
   };
 }

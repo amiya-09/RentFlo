@@ -1,9 +1,9 @@
+import { Link } from 'react-router-dom';
 import type { LeaseDetail } from '@/api/leases';
-import { INVOICE_TYPE_LABEL } from '@/api/invoices';
 import { PAYMENT_METHOD_LABEL } from '@/api/payments';
 import { DetailList } from '@/components/DetailList';
+import { InvoiceTable } from '@/components/InvoiceTable';
 import { StatusBadge } from '@/components/StatusBadge';
-import { Badge } from '@/components/ui/badge';
 import {
   Table,
   TableBody,
@@ -12,12 +12,12 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { formatDate, formatMonth } from '@/lib/dates';
+import { formatDate } from '@/lib/dates';
 import { formatPaise } from '@/lib/money';
 import { plural } from '@/lib/text';
 
 // The lease's money: deposit, credit, what's owed, and the latest invoices and payments (the
-// API sends the newest 12 of each). Their own pages are pieces 47 to 49.
+// API sends the newest 12 of each).
 export function LeaseMoney({ lease }: { lease: LeaseDetail }) {
   const { deposit, invoiceSummary: summary } = lease;
   return (
@@ -60,46 +60,13 @@ export function LeaseMoney({ lease }: { lease: LeaseDetail }) {
           <p className="text-muted-foreground">Nothing has been billed.</p>
         ) : (
           <>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Number</TableHead>
-                  <TableHead>For</TableHead>
-                  <TableHead>Due</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Amount</TableHead>
-                  <TableHead className="text-right">Still owed</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {lease.invoices.map((invoice) => (
-                  <TableRow key={invoice.id}>
-                    <TableCell>{invoice.number}</TableCell>
-                    <TableCell>
-                      {INVOICE_TYPE_LABEL[invoice.type]}
-                      {invoice.periodStart !== null &&
-                        `, ${formatMonth(invoice.periodStart.slice(0, 7))}`}
-                    </TableCell>
-                    <TableCell>{formatDate(invoice.dueDate)}</TableCell>
-                    <TableCell>
-                      <StatusBadge kind="invoice" status={invoice.status} />
-                      {invoice.overdue && (
-                        <Badge variant="destructive" className="ml-1">
-                          Overdue
-                        </Badge>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right">{formatPaise(invoice.totalPaise)}</TableCell>
-                    <TableCell className="text-right">
-                      {formatPaise(invoice.balancePaise)}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+            <InvoiceTable invoices={lease.invoices} show="lease" />
             {summary.count > lease.invoices.length && (
               <p className="text-sm text-muted-foreground">
-                The latest {lease.invoices.length} of {summary.count}.
+                The latest {lease.invoices.length} of {summary.count}.{' '}
+                <Link to={`/invoices?leaseId=${lease.id}`} className="underline">
+                  See all
+                </Link>
               </p>
             )}
           </>
@@ -132,7 +99,11 @@ export function LeaseMoney({ lease }: { lease: LeaseDetail }) {
                   </TableCell>
                   <TableCell>{payment.payer?.name ?? '—'}</TableCell>
                   <TableCell>{PAYMENT_METHOD_LABEL[payment.method]}</TableCell>
-                  <TableCell>{payment.invoice.number}</TableCell>
+                  <TableCell>
+                    <Link to={`/invoices/${payment.invoice.id}`} className="underline">
+                      {payment.invoice.number}
+                    </Link>
+                  </TableCell>
                   <TableCell>
                     <StatusBadge kind="payment" status={payment.status} />
                   </TableCell>

@@ -52,6 +52,28 @@ export function errorText(err: unknown): string {
   return applyApiError<FieldValues>(err, () => undefined, []) ?? '';
 }
 
+// A write that may have happened although it didn't say so: no answer, or a 5xx. The screen says
+// "we couldn't tell", never "failed", and whether sending it again is safe.
+export function isUnsure(err: unknown): boolean {
+  return (
+    err instanceof NetworkError ||
+    (err instanceof ApiError && err.status >= 500 && !isGatewayTrouble(err))
+  );
+}
+
+// Our server answered: Razorpay is rate-limiting us (GATEWAY_BUSY) or didn't answer it
+// (GATEWAY_ERROR). A 5xx too, but a clear one: nothing changed, and trying again later will do.
+export function isGatewayTrouble(err: unknown): boolean {
+  return err instanceof ApiError && (err.code === 'GATEWAY_BUSY' || err.code === 'GATEWAY_ERROR');
+}
+
+// Why a money record is being corrected. Required, and kept beside the record.
+export const reasonSchema = z
+  .string()
+  .trim()
+  .min(1, 'Say why.')
+  .max(500, 'At most 500 characters.');
+
 // A money field. The form holds what the person typed ("15,000.50"), so the input shows
 // exactly that while they edit; this schema turns it into paise on submit (150050), which is
 // what the API takes. The field is still named like the body's key (`rentPaise`), so a

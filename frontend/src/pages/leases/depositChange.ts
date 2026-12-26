@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { LeaseDetail } from '@/api/leases';
-import { rupeesSchema } from '@/lib/forms';
+import { reasonSchema, rupeesSchema } from '@/lib/forms';
 import { formatPaise } from '@/lib/money';
 
 // The rules of POST /leases/:id/deposit-amount, for the form.
@@ -10,7 +10,7 @@ export function depositChangeSchema(currentPaise: number) {
     depositPaise: rupeesSchema({ allowZero: true }).refine((paise) => paise !== currentPaise, {
       error: `The deposit is already ${formatPaise(currentPaise)}.`,
     }),
-    reason: z.string().trim().min(1, 'Say why.').max(500, 'At most 500 characters.'),
+    reason: reasonSchema,
   });
 }
 

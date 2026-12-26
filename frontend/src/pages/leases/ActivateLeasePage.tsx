@@ -14,7 +14,7 @@ import { formatPaise } from '@/lib/money';
 import type { NoticeState } from '@/lib/routeNotice';
 import { LeaseActionPage } from './LeaseActionPage';
 import { LeaseRefusal } from './LeaseRefusal';
-import { activatedText } from './leaseText';
+import { aboutTheirLease, activatedText } from './leaseText';
 import { MoveOutPlan } from './MoveOutPlan';
 import { isReady } from './previews';
 import { PreviewGate } from './PreviewGate';
@@ -38,7 +38,10 @@ function Activate({ lease }: { lease: LeaseDetail }) {
   function onActivate() {
     activate.mutate(undefined, {
       onSuccess: (result) => {
-        const state: NoticeState = { notice: activatedText(result), warnings: result.warnings };
+        const state: NoticeState = {
+          notice: activatedText(result),
+          warnings: aboutTheirLease(result.warnings, lease.previousLease?.id),
+        };
         navigate(to, { state });
       },
     });

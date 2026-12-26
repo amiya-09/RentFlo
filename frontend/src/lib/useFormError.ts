@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { FieldValues, UseFormSetError } from 'react-hook-form';
 import { applyApiError } from './forms';
 import { useRetryAfter } from './useRetryAfter';
@@ -9,6 +9,11 @@ import { useRetryAfter } from './useRetryAfter';
 //
 //   const { banner, waitSeconds, submit } = useFormError(form.setError, FIELDS);
 //   const onSubmit = form.handleSubmit((values) => submit(() => save(values)));
+//
+// One at a time: while a request is out, another submit does nothing. The button is disabled then
+// too, but only from the next render on. `once: true` is for a form that leaves its page when it
+// has worked: after a success nothing more is sent, so the second click of a double click can't
+// slip in between the answer and the next page.
 //
 // `clear` drops the refusal once what caused it is gone (a payment in progress, now finished).
 //
@@ -22,17 +27,27 @@ export function useFormError<T extends FieldValues>(
   const [error, setSubmitError] = useState<unknown>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const waitSeconds = useRetryAfter(error);
+  const shut = useRef(false); // a ref, not state: true at once, not at the next render
 
   function clear() {
     setSubmitError(null);
     setBanner(null);
   }
 
-  async function submit(send: () => Promise<unknown>): Promise<void> {
+  async function submit(
+    send: () => Promise<unknown>,
+    { once = false }: { once?: boolean } = {},
+  ): Promise<void> {
+    if (shut.current) {
+      return;
+    }
+    shut.current = true;
     clear();
     try {
       await send();
+      shut.current = once;
     } catch (err) {
+      shut.current = false;
       setSubmitError(err);
       if (placeRefusal?.(err) !== true) {
         setBanner(applyApiError(err, setError, fields));

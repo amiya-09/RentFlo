@@ -12,6 +12,11 @@ import NewFlatPage from '@/pages/flats/NewFlatPage';
 import AcceptInvitePage from '@/pages/AcceptInvitePage';
 import HealthPage from '@/pages/HealthPage';
 import HomePage from '@/pages/HomePage';
+import CreditNotePage from '@/pages/invoices/CreditNotePage';
+import GenerateRentPage from '@/pages/invoices/GenerateRentPage';
+import InvoicePage from '@/pages/invoices/InvoicePage';
+import InvoicesPage from '@/pages/invoices/InvoicesPage';
+import RaiseChargePage from '@/pages/invoices/RaiseChargePage';
 import LoginPage from '@/pages/LoginPage';
 import NotFoundPage from '@/pages/NotFoundPage';
 import ActivateLeasePage from '@/pages/leases/ActivateLeasePage';
@@ -65,6 +70,11 @@ export default function App() {
           <Route path="leases/:id/end" element={<EndLeasePage />} />
           <Route path="leases/:id/back-out" element={<BackOutLeasePage />} />
           <Route path="leases/:id/deposit" element={<ChangeDepositPage />} />
+          <Route path="leases/:id/rent" element={<GenerateRentPage />} />
+          <Route path="leases/:id/charge" element={<RaiseChargePage />} />
+          <Route path="invoices" element={<InvoicesPage />} />
+          <Route path="invoices/:id" element={<InvoicePage />} />
+          <Route path="invoices/:id/credit-note" element={<CreditNotePage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="status" element={<HealthPage />} />
           <Route path="*" element={<NotFoundPage />} />

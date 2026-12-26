@@ -5,9 +5,9 @@ import { ButtonLink } from '@/components/ButtonLink';
 import { FormErrorBanner } from '@/components/FormErrorBanner';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { ApiError, NetworkError } from '@/lib/api';
+import { ApiError } from '@/lib/api';
 import { formatDateTime } from '@/lib/dates';
-import { errorText } from '@/lib/forms';
+import { errorText, isUnsure } from '@/lib/forms';
 import { useRetryAfter } from '@/lib/useRetryAfter';
 import { checkedText } from './leaseText';
 import { isRefusal } from './previews';
@@ -90,10 +90,6 @@ export function LeaseRefusal({
       )}
     </>
   );
-}
-
-function isUnsure(error: unknown): boolean {
-  return error instanceof NetworkError || (error instanceof ApiError && error.status >= 500);
 }
 
 function WayOutOf({ code, lease }: { code: string | undefined; lease: LeaseDetail }) {

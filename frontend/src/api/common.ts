@@ -37,6 +37,9 @@ export type WarningCode =
 export interface Warning {
   code: WarningCode;
   message: string;
+  // Not the API's: added by a screen when the warning is about another lease than the page's
+  // (activating a renewal warns about the lease it ends).
+  leaseId?: string;
 }
 
 // A cursor-paged list as one TanStack Query "infinite query": page one first, then each

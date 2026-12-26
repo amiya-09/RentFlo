@@ -24,6 +24,7 @@ const NAV = [
   { to: '/flats', label: 'Flats', end: false },
   { to: '/tenants', label: 'Tenants', end: false },
   { to: '/leases', label: 'Leases', end: false },
+  { to: '/invoices', label: 'Invoices', end: false },
   { to: '/settings', label: 'Settings', end: false },
   { to: '/status', label: 'System status', end: false },
 ] as const;
@@ -55,7 +56,7 @@ export function AppShell() {
     <div className="min-h-screen">
       <header className="flex flex-wrap items-center gap-4 border-b px-4 py-3">
         <span className="font-semibold">RentFlo</span>
-        <nav aria-label="Main" className="flex gap-1">
+        <nav aria-label="Main" className="flex flex-wrap gap-1">
           {NAV.map((item) => (
             <NavLink
               key={item.to}

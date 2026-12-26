@@ -10,6 +10,8 @@ import {
   pickChanged,
   rupeesSchema,
   withoutNulls,
+  isGatewayTrouble,
+  isUnsure,
 } from './forms';
 
 interface ChargeForm {
@@ -185,5 +187,20 @@ describe('optional fields', () => {
     const values = { number: '101', rent: null, notes: 'Corner', bedrooms: 0 };
     expect(pickChanged(values, ['rent', 'number'])).toEqual({ rent: null, number: '101' });
     expect(withoutNulls(values)).toEqual({ number: '101', notes: 'Corner', bedrooms: 0 });
+  });
+});
+
+describe('isUnsure: may a write have happened although it did not say so?', () => {
+  it.each([
+    [new NetworkError(null), true, false],
+    [new ApiError(500, 'Oops'), true, false],
+    [new ApiError(502, 'A proxy page'), true, false],
+    [new ApiError(502, 'No answer', 'GATEWAY_ERROR'), false, true], // ours: nothing changed
+    [new ApiError(503, 'Busy', 'GATEWAY_BUSY'), false, true],
+    [new ApiError(409, 'No', 'INVALID_STATUS'), false, false],
+    [null, false, false],
+  ])('%s', (error, unsure, gateway) => {
+    expect(isUnsure(error)).toBe(unsure);
+    expect(isGatewayTrouble(error)).toBe(gateway);
   });
 });

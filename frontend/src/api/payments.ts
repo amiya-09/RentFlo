@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/api';
 import { fetchAllPages } from './common';
 import type { InvoiceType } from './invoices';
+import { forgetMoney } from './money';
 import type { InvoiceStatus, LeaseStatus, PaymentStatus } from './statuses';
 
 // Payments as the API lists them (the backend's PaymentListItem). On the lease page since
@@ -22,7 +23,8 @@ export const PAYMENT_METHOD_LABEL: Record<PaymentMethod, string> = {
 export type PaymentAction =
   'REVERSE' | 'CHECK' | 'RESOLVE_CAPTURE_PROBLEM' | 'REFUND_CAPTURE_PROBLEM';
 
-export interface PaymentListItem {
+// A payment on its invoice's page. In lists each row also says what it's for (PaymentListItem).
+export interface PaymentView {
   id: string;
   method: PaymentMethod;
   status: PaymentStatus;
@@ -43,6 +45,9 @@ export interface PaymentListItem {
   refundablePaise: number | null;
   allowedActions: PaymentAction[];
   createdAt: string;
+}
+
+export interface PaymentListItem extends PaymentView {
   invoice: { id: string; number: string; type: InvoiceType; status: InvoiceStatus };
   lease: { id: string; status: LeaseStatus };
   flat: { id: string; number: string };
@@ -77,6 +82,9 @@ export function useCheckDepositPayments(leaseId: string) {
       }
       return checked;
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ['leases'] }),
+    onSettled: () => {
+      forgetMoney(queryClient);
+      return queryClient.invalidateQueries({ queryKey: ['leases'] });
+    },
   });
 }

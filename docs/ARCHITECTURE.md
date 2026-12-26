@@ -2300,6 +2300,9 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 147. How does the "End lease" page make sure the Owner confirms what they were shown, and not another day's numbers?
 148. ₹20,000 of a ₹30,000 deposit is held and it changes to ₹40,000. How much is billed, and why not ₹10,000?
 149. A tenant is paying the deposit online while the Owner ends the lease. What do the server and the screen each do?
+150. A credit note has no `requestId`. What does the page do when it gets no answer, and why not simply let the Owner press the button again?
+151. The button is disabled while a request is out. How could a double click still have sent a charge twice, and what stops it?
+152. After a payment, which cached screens can still be trusted? How does one rule cover them all?
 
 ## 8. Frontend (the Owner UI track, from piece 39a)
 
@@ -2452,6 +2455,18 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
 - **Changing the deposit has no preview endpoint, so the form works it out** (`depositChangeText`) from what the deposit holds: new − held is billed, not new − old, and held − new becomes credit. The notice afterwards comes from the server's `depositChange`. The same amount is refused before sending.
 - **`PAYMENT_IN_PROGRESS` has "Check payment" in place.** `useCheckDepositPayments` finds the pending payments on the deposit invoice (when activating a renewal, the lease it renews has it), asks Razorpay about each, then reads the leases again, refused previews included. So once the way is clear, the preview appears by itself. The Owner still presses the button: a check never leads to an ending by itself. Still in progress shows the time from which it can be let go.
 - **One place for refusals:** the preview's comes before the write's, because it was read again after the write was refused.
+
+**Invoices** (piece 47; `src/pages/invoices/`, `api/invoices.ts`, `api/money.ts`)
+- **One refresh rule for money** (`useMoneyWrite`): a payment on one invoice can change the lease's credit, other invoices and the deposit, so after any money write nothing read before it is trusted. The records in the answer go on screen at once, answers that aren't on screen are forgotten (no page opens on an old amount), and those on screen are read again behind the "done" message. After a refusal, or no answer, they're read again too. Lease writes use the same `forgetMoney`.
+- **The three ways a write can fail look different** (`WriteRefusal`): a refusal in the server's words, red; no answer or a 500, "we couldn't tell" (`isUnsure`); `GATEWAY_BUSY` and `GATEWAY_ERROR`, amber "Try again later" (`isGatewayTrouble`), because nothing changed.
+- **A charge and a credit note have no `requestId`**, so a second one would be a real second one. After no answer the button stays off until the Owner has looked (a link in a new tab, so the form keeps what was typed) and says "It isn't there". Generating rent and voiding need none of that: a month is billed once, and a second void is refused.
+- **A double click sends one request.** Disabling the button isn't enough: it takes a render, and a fast answer can arrive between the two clicks, just before the page changes. `useFormError`'s `submit` ignores a call while one is out, and with `once: true` after a success too. A test with `dblClick` found it.
+- **`ActionDialog`** is for an action that takes at most a reason (void; reverse, settle and resolve later). The result stays in the dialog, because the row it was about may have changed or left the list.
+- **Voiding rent says before the click** that the month is waived for good, which the server only says afterwards (`RENT_MONTH_WAIVED`).
+- **A credit note's form says what it will do** (`creditNoteEffect`): what comes off this invoice, up to `availablePaise` (what's owed less online payments in progress), and what becomes credit. The cap is `creditablePaise`, checked again by the server.
+- **Generate rent** (`/leases/:id/rent`) offers only the lease's months without an invoice, up to this month or the move-out's, oldest first. Waived months are listed with the way out: a charge.
+- **Raise a charge** (`/leases/:id/charge`): 1 to 20 lines with a running total in paise. The total must fit in one invoice, not only each line.
+- **A warning that asks for something has a button for it** (`WarningsNotice`'s `leaseId`): `UNBILLED_MONTHS` and `BACKDATED_START` lead to Generate rent, `MONTH_BILLED_SHORT` and `RENT_MONTH_WAIVED` to Raise a charge. When a renewal is activated, the warnings about the lease that ended lead to that lease (`aboutTheirLease`).
 
 **Testing** (piece 39a)
 - Vitest in jsdom (`vite.config.ts`'s `test` block), Testing Library and user-event, jest-dom's matchers (`src/test/setup.ts`).

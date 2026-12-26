@@ -1,3 +1,4 @@
+import type { Warning } from '@/api/common';
 import type {
   ActivatedLease,
   DepositChange,
@@ -57,6 +58,17 @@ export function activatedText({ previousLease, transfer, invites }: ActivatedLea
       : [`Billed ${formatPaise(topUp.amountPaise)} more for the deposit (${topUp.number}).`]),
     ...inviteText(invites),
   ].join(' ');
+}
+
+// Activating a renewal also ends the lease it renews, and the months that lease never billed (or
+// billed short) are generated or charged there, not on the renewal. BACKDATED_START is about
+// the lease being activated.
+export function aboutTheirLease(warnings: Warning[], endedLeaseId: string | undefined): Warning[] {
+  return warnings.map((warning) =>
+    endedLeaseId === undefined || warning.code === 'BACKDATED_START'
+      ? warning
+      : { ...warning, leaseId: endedLeaseId },
+  );
 }
 
 const sum = (rows: readonly { amountPaise: number }[]) =>

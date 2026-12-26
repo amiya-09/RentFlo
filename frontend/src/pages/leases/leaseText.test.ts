@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DepositChange } from '@/api/leases';
 import { aLeaseDetail, anEndedLease, aPendingDepositPayment } from '@/test/fixtures';
 import { depositChangeSchema, depositChangeText } from './depositChange';
-import { checkedText, depositChangedText, endedText } from './leaseText';
+import { aboutTheirLease, checkedText, depositChangedText, endedText } from './leaseText';
 
 const deposit = (balancePaise: number, status: 'PENDING' | 'HELD' = 'HELD', credit = 0) => {
   const lease = aLeaseDetail();
@@ -142,4 +142,19 @@ it.each([
   expect(checkedText({ payment, outcome, releasableAt: null }, null)).toBe(
     `Priya Sharma's payment of ₹10,000 on INV-2026-000002 ${text}`,
   );
+});
+
+describe('aboutTheirLease', () => {
+  const warning = (code: 'UNBILLED_MONTHS' | 'BACKDATED_START') => ({ code, message: code });
+
+  it('a renewal: unbilled months are the ended lease`s, a backdated start its own', () => {
+    expect(
+      aboutTheirLease([warning('UNBILLED_MONTHS'), warning('BACKDATED_START')], 'old'),
+    ).toEqual([{ ...warning('UNBILLED_MONTHS'), leaseId: 'old' }, warning('BACKDATED_START')]);
+  });
+
+  it('nothing changes on an ordinary lease', () => {
+    const warnings = [warning('UNBILLED_MONTHS')];
+    expect(aboutTheirLease(warnings, undefined)).toEqual(warnings);
+  });
 });

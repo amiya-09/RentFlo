@@ -9,16 +9,22 @@ export function SubmitButton({
   pendingText,
   waitSeconds = 0,
   disabled = false,
+  destructive = false,
   children,
 }: {
   pending: boolean;
   pendingText: string;
   waitSeconds?: number;
   disabled?: boolean;
+  destructive?: boolean; // red, for what can't be undone
   children: ReactNode;
 }) {
   return (
-    <Button type="submit" disabled={disabled || pending || waitSeconds > 0}>
+    <Button
+      type="submit"
+      variant={destructive ? 'destructive' : 'default'}
+      disabled={disabled || pending || waitSeconds > 0}
+    >
       {waitSeconds > 0 ? `Try again in ${waitSeconds} s` : pending ? pendingText : children}
     </Button>
   );

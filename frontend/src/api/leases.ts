@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/api';
 import { usePagedList, type Warning } from './common';
 import type { InvoiceListItem, InvoiceSummary, InvoiceType } from './invoices';
+import { forgetMoney } from './money';
 import type { PaymentListItem } from './payments';
 import type { AccountStatus, DepositStatus, LeaseStatus } from './statuses';
 
@@ -142,7 +143,8 @@ export function useLease(id: string) {
 }
 
 // A write to one lease. Every one answers with the whole lease as it now is, so:
-// - it worked: the answer replaces the cached lease, and everything else about leases is only
+// - it worked: every money answer not on screen is forgotten (ending a lease bills and
+//   credits), the answer replaces the cached lease, and everything else about leases is only
 //   marked out of date (`refetchType: 'none'`), to be read when next shown. Not fetched now:
 //   the "End lease" page would ask for its preview again, of a lease that has just ended,
 //   and flash the refusal before the page leaves;
@@ -155,6 +157,7 @@ function useLeaseWrite<TInput, T extends { lease: LeaseDetail }>(
   return useMutation({
     mutationFn: write,
     onSuccess: ({ lease }) => {
+      forgetMoney(queryClient);
       queryClient.setQueryData(leaseKey(lease.id), lease);
       return queryClient.invalidateQueries({ queryKey: LEASES_KEY, refetchType: 'none' });
     },

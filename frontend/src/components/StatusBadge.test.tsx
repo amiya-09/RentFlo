@@ -8,10 +8,11 @@ import {
   PAYMENT_STATUSES,
   RAZORPAY_REFUND_STATES,
 } from '@/api/statuses';
-import { StatusBadge, type StatusBadgeProps } from './StatusBadge';
+import { StatusBadge } from './StatusBadge';
+import type { StatusOf } from './statusLabels';
 
 describe('StatusBadge', () => {
-  it.each<[StatusBadgeProps, string]>([
+  it.each<[StatusOf, string]>([
     [{ kind: 'lease', status: 'NOTICE' }, 'On notice'],
     [{ kind: 'invoice', status: 'PARTIALLY_PAID' }, 'Part paid'],
     [{ kind: 'invoice', status: 'ISSUED' }, 'Unpaid'],
@@ -26,7 +27,7 @@ describe('StatusBadge', () => {
   });
 
   it('has a word for every status the API sends', () => {
-    const all: StatusBadgeProps[] = [
+    const all: StatusOf[] = [
       ...LEASE_STATUSES.map((status) => ({ kind: 'lease', status }) as const),
       ...INVOICE_STATUSES.map((status) => ({ kind: 'invoice', status }) as const),
       ...PAYMENT_STATUSES.map((status) => ({ kind: 'payment', status }) as const),

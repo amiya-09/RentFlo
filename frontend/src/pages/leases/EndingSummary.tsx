@@ -34,7 +34,7 @@ export function EndingSummary({ preview, lease }: { preview: EndPreview; lease: 
           then settled: you deduct what's still owed and refund the rest.
         </p>
       )}
-      <WarningsNotice warnings={warnings} />
+      <WarningsNotice warnings={warnings} leaseId={lease.id} />
     </section>
   );
 }

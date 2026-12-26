@@ -136,6 +136,16 @@ export function formatMonth(month: string): string {
   return `${monthName(number)} ${match[1]}`;
 }
 
+// Every month from `first` to `last` ("YYYY-MM"), both included, oldest first. None when `last`
+// is before `first` ("YYYY-MM" sorts as months do).
+export function monthsFrom(first: string, last: string): string[] {
+  const months: string[] = [];
+  for (let day = `${first}-01`; day.slice(0, 7) <= last; day = addMonths(day, 1)) {
+    months.push(day.slice(0, 7));
+  }
+  return months;
+}
+
 // The parts of an instant as a clock in `timeZone` shows it, as numbers. Intl does the zone
 // arithmetic (including daylight saving elsewhere); only its digits are used, never its text.
 function partsIn(

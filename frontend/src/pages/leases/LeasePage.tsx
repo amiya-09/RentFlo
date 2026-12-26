@@ -147,6 +147,16 @@ function LeaseView({ lease }: { lease: LeaseDetail }) {
             Renew
           </Button>
         )}
+        {can.has('GENERATE_RENT') && (
+          <ButtonLink to={`/leases/${id}/rent`} variant="outline">
+            Generate rent
+          </ButtonLink>
+        )}
+        {can.has('RAISE_CHARGE') && (
+          <ButtonLink to={`/leases/${id}/charge`} variant="outline">
+            Raise a charge
+          </ButtonLink>
+        )}
         {can.has('CHANGE_DEPOSIT') && (
           <ButtonLink to={`/leases/${id}/deposit`} variant="outline">
             Change deposit
@@ -171,7 +181,7 @@ function LeaseView({ lease }: { lease: LeaseDetail }) {
 
       {notYet !== null && <p className="text-sm text-muted-foreground">{notYet}</p>}
       <DoneNotice message={notice} />
-      <WarningsNotice warnings={warnings} onDismiss={() => setWarnings([])} />
+      <WarningsNotice warnings={warnings} leaseId={id} onDismiss={() => setWarnings([])} />
 
       <DetailList
         items={[
