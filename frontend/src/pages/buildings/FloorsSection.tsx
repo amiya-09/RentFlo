@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   useArchiveFloor,
   useDeleteFloor,
@@ -25,7 +26,7 @@ import { floorName } from './names';
 type Dialog = 'add' | 'edit' | 'archive' | 'unarchive' | 'delete' | null;
 
 // The floors of a building, from its detail (sorted by number, archived ones included), and
-// what can be done with each. A building that is archived shows its floors read-only: they
+// what can be done with each. A floor's number links to its flats. A building that is archived shows its floors read-only: they
 // were archived with it, and come back when it is unarchived.
 export function FloorsSection({
   building,
@@ -114,7 +115,17 @@ export function FloorsSection({
               const name = floorName(floor);
               return (
                 <TableRow key={floor.id}>
-                  <TableCell>{floor.number}</TableCell>
+                  <TableCell>
+                    <Link
+                      to={`/flats?buildingId=${building.id}&floorId=${floor.id}${
+                        floor.archivedAt === null ? '' : '&archived=true'
+                      }`}
+                      aria-label={`Flats on ${name}`}
+                      className="font-medium underline"
+                    >
+                      {floor.number}
+                    </Link>
+                  </TableCell>
                   <TableCell>
                     {floor.label ?? '—'}
                     {floor.archivedAt !== null && (

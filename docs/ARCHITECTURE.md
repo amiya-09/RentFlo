@@ -2285,6 +2285,8 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 132. The archive dialog can't say how many flats it will take; the answer's `cascade` says afterwards. What would a count beforehand need from the API, and is it worth it?
 133. `DELETE_BLOCKED` → "Archive instead": who decides that a row has history, and why is the button hidden for something already archived?
 134. Why is "Show archived" in the address for the buildings list, but on-page state for a building's floors?
+135. The flats list keeps four filters in the address. What does that give you over `useState`, and what must the page do with a value nobody chose (`?occupancy=haunted`)?
+136. A blank rent is `""` in the form, left out of a POST and `null` in a PATCH. Why three different things?
 
 ## 8. Frontend (the Owner UI track, from piece 39a)
 
@@ -2353,6 +2355,8 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
 - **`DoneNotice` and `noticeFrom`** (piece 41): "it's done" with `role="status"`, for a result the page doesn't show by itself (what an archive took with it). An action that ends on another page hands its notice over in the router's history state, `navigate(to, { state: { notice } })`; `noticeFrom(location.state)` checks the shape, since that state is `unknown`.
 - **`useRequestId`:** a uuid made when the form opens (`crypto.randomUUID`, which needs https or localhost), kept across retries and after a refusal (nothing was recorded under it), renewed only after a success. The same id with another body is the API's 400 at `requestId`, which then tells the Owner the first attempt was recorded (§5 Payments).
 - **`StatusBadge kind=… status=…`:** a word and a colour per status. The kind is needed because one value means different things (PENDING: "Awaiting payment", "Not fully collected", "With Razorpay"). The table is checked against the status lists in `api/statuses.ts` with `satisfies`, so a new status is a type error until it has a word.
+- **`useFormError`** (piece 42): what every form does around its request: clear the last refusal, send, put a new refusal under its fields or in `banner`, and count a Retry-After down. `placeRefusal` lets a form show one its own way (`FLAT_NUMBER_TAKEN` under the number). The forms from pieces 39–41 keep their own copies of this.
+- **Optional fields** (piece 42, `lib/forms.ts`): `optionalRupeesSchema`, `optionalWholeNumberSchema` and `optionalTextSchema` turn a blank into `null`. Then `withoutNulls` builds a POST (blank = left out) and `pickChanged` a PATCH (only changed fields; blank = `null` = clear it).
 - **`usePagedList` + `LoadMore`:** a cursor-paged list as one infinite query. The filters are part of the cache key (another filter is another list) and are sent with every page; `nextCursor: null` ends it. A failed next page keeps the rows shown and offers Try again.
 - **`LoadError`:** a page whose read failed (after the two retries), with the reason and Try again.
 - **Not built:** a "leave without saving?" prompt. React Router's `useBlocker` needs a data router (`createBrowserRouter`); switching is a later choice if the demo needs it.
@@ -2375,6 +2379,14 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
 - **Forms:** add and edit share `BuildingForm`, with the backend's rules in the app's words (PIN code: 6 digits, the first not 0, spaces dropped as the server does). Adding leaves out a blank second address line; editing sends only the changed fields (as Settings), a cleared second line as `null`, which is how PATCH says "remove it". An archived building's edit page says to unarchive first instead of showing the form. The floor dialog suggests one above the highest floor (archived ones count: their numbers stay taken), sends a blank name as nothing on add and as `null` on edit, and can't close while saving.
 - **`FLOOR_NUMBER_TAKEN`** is a 409 without `details`, but about one field, so the floor dialog puts its message under the number rather than in the banner. (The backend could send `details: [{ path: ['number'] }]` instead; left as it is, since the code is enough.)
 - **Fixtures:** `src/test/fixtures.ts` has typed factories (`aBuilding`, `aFloor`, `aBuildingDetail`), so a test names only what matters to it, and a type change in `src/api/` breaks the tests built on that shape.
+
+**Flats** (piece 42; `pages/flats/`, `api/property.ts`, `components/BuildingFloorPicker.tsx`)
+- **Screens:** `/flats` (the list), `/flats/new`, `/flats/:id`, `/flats/:id/edit`. A floor's number on the building's page links to the list filtered to that floor.
+- **The list's filters** (building, floor, occupancy, archived) are all in the address, so that link is just the same page, and a reload or Back keeps them. Choosing another building lets go of the floor. An occupancy that isn't one is ignored, not sent (the API would refuse it). Rows show who lives there, the lease's status and the last day under notice, from `currentLease`: no request per row.
+- **`BuildingFloorPicker`** serves the filter and "Add a flat". It loads every building (`fetchAllPages`, 100 a page), since a `<select>` can't "load more", and the chosen building's floors from its detail. "Add a flat" offers live ones only and keeps the choice in the address, so the list's "Add flat" arrives with the place filled in.
+- **The flat's page** has its details, its leases (`leaseHistory`, newest first, drafts included) and the same archive, unarchive and delete as a building. Under an archived floor or building it says to unarchive that first, instead of offering an Unarchive the server would refuse.
+- **`warnings` from a create or edit** (`FLAT_NUMBER_IN_BUILDING`) travel to the flat's page in the router state beside the notice (`warningsFrom`, which checks each one) and stay until dismissed.
+- Lease rows don't link to a lease yet: that page is piece 44.
 
 **Testing** (piece 39a)
 - Vitest in jsdom (`vite.config.ts`'s `test` block), Testing Library and user-event, jest-dom's matchers (`src/test/setup.ts`).

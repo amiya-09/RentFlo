@@ -1,8 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/api';
-import { usePagedList } from './common';
+import { fetchAllPages, usePagedList, type Warning } from './common';
+import type { Lease, LeaseMember } from './leases';
+import type { LeaseStatus } from './statuses';
 
-// Buildings and floors (ARCHITECTURE §5 "Buildings, floors, flats"); flats join in piece 42.
+// Buildings, floors and flats (ARCHITECTURE §5 "Buildings, floors, flats").
 // Owner only. Timestamps arrive as ISO strings.
 
 export interface Building {
@@ -68,11 +70,84 @@ export interface FloorArchival {
   cascade: { flats: number };
 }
 
-// Every cached read about buildings and floors sits under this key, so one invalidation
+export interface Flat {
+  id: string;
+  floorId: string;
+  number: string; // "101", "A-2": letters and digits, upper case
+  bedrooms: number | null; // 0 = studio
+  areaSqft: number | null;
+  defaultRentPaise: number | null; // pre-fills a new lease
+  defaultDepositPaise: number | null; // 0 = no deposit
+  notes: string | null; // the Owner's own
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  occupied: boolean; // it has an ACTIVE or NOTICE lease
+  floor: { id: string; number: number; label: string | null };
+  building: { id: string; name: string };
+}
+
+// A row of GET /flats: the flat, and who lives there now (drafts don't count).
+export interface FlatListItem extends Flat {
+  currentLease: {
+    id: string;
+    status: LeaseStatus;
+    moveOutDate: string | null;
+    tenants: LeaseMember[];
+  } | null;
+}
+
+// GET /flats/:id. Here `floor` and `building` also say whether they are archived, which is
+// what stops the flat being unarchived.
+export interface FlatDetail {
+  flat: Flat;
+  floor: Flat['floor'] & { archivedAt: string | null };
+  building: Flat['building'] & { archivedAt: string | null };
+  occupied: boolean;
+  currentLease: Lease | null;
+  leaseHistory: Lease[]; // every lease, newest first; the current one and drafts included
+}
+
+// The fields the Owner types.
+type FlatFields = Pick<
+  Flat,
+  'number' | 'bedrooms' | 'areaSqft' | 'defaultRentPaise' | 'defaultDepositPaise' | 'notes'
+>;
+
+// POST /floors/:id/flats: only the number is required, and nothing may be null.
+// `{ [K in keyof T]?: NonNullable<T[K]> }` is a mapped type: for every key of T, the same
+// key, optional (`?`), with null taken out of its type.
+export type NewFlat = { number: string } & {
+  [K in keyof FlatFields]?: NonNullable<FlatFields[K]>;
+};
+
+// PATCH /flats/:id: null clears a field (the number can't be).
+export type FlatChanges = Partial<FlatFields>;
+
+// Creating or changing a flat answers with advice too, such as "Flat 101 also exists on
+// floor 2 of this building."
+export interface SavedFlat {
+  flat: Flat;
+  warnings: Warning[];
+}
+
+export const OCCUPANCIES = ['vacant', 'occupied'] as const;
+export type Occupancy = (typeof OCCUPANCIES)[number];
+
+export interface FlatFilters {
+  buildingId?: string;
+  floorId?: string;
+  occupancy?: Occupancy;
+  archived?: true; // archived ones too
+}
+
+// Every cached read about buildings, floors and flats sits under this key, so one invalidation
 // reaches all of them.
 export const PROPERTY_KEY = ['property'] as const;
 const BUILDINGS_KEY = [...PROPERTY_KEY, 'buildings'] as const;
-export const buildingKey = (id: string) => [...PROPERTY_KEY, 'building', id] as const;
+export const buildingKey = (id: string | null) => [...PROPERTY_KEY, 'building', id] as const;
+const FLATS_KEY = [...PROPERTY_KEY, 'flats'] as const;
+const flatKey = (id: string) => [...PROPERTY_KEY, 'flat', id] as const;
 
 // The buildings list, page by page. `archived: true` lists archived ones too (the API's
 // ?archived=true); left out, only live ones.
@@ -83,16 +158,38 @@ export function useBuildings(includeArchived: boolean) {
 }
 
 // One building with every floor, archived ones included: the page filters them itself, so
-// "Show archived floors" needs no second request and can say how many there are.
-export function useBuilding(id: string) {
+// "Show archived floors" needs no second request and can say how many there are. null: no
+// building chosen yet (a <select> still on its first option), so nothing is asked.
+export function useBuilding(id: string | null) {
   return useQuery({
     queryKey: buildingKey(id),
+    enabled: id !== null,
     queryFn: ({ signal }) =>
       apiFetch<BuildingDetail>(`/buildings/${id}`, { query: { archived: true }, signal }),
   });
 }
 
-// A write about buildings or floors. One rule for the area: afterwards, every cached read
+// Every building, archived ones too, for a <select>.
+export function useAllBuildings() {
+  return useQuery({
+    queryKey: [...BUILDINGS_KEY, 'all'],
+    queryFn: ({ signal }) => fetchAllPages<Building>('/buildings', { archived: true }, signal),
+  });
+}
+
+// GET /flats, page by page. Filters left out don't filter.
+export function useFlats(filters: FlatFilters) {
+  return usePagedList<FlatListItem>(FLATS_KEY, '/flats', { ...filters });
+}
+
+export function useFlat(id: string) {
+  return useQuery({
+    queryKey: flatKey(id),
+    queryFn: ({ signal }) => apiFetch<FlatDetail>(`/flats/${id}`, { signal }),
+  });
+}
+
+// A write about buildings, floors or flats. One rule for the area: afterwards, every cached read
 // under PROPERTY_KEY is out of date, since an archive changes the building, its floors and
 // its list row at once. What is on screen is fetched again; the rest when next shown.
 //
@@ -181,4 +278,37 @@ export function useUnarchiveFloor() {
 
 export function useDeleteFloor() {
   return usePropertyWrite((id: string) => apiFetch<void>(`/floors/${id}`, { method: 'DELETE' }));
+}
+
+export function useCreateFlat() {
+  return usePropertyWrite(({ floorId, body }: { floorId: string; body: NewFlat }) =>
+    apiFetch<SavedFlat>(`/floors/${floorId}/flats`, { method: 'POST', body }),
+  );
+}
+
+export function useUpdateFlat(id: string) {
+  return usePropertyWrite((changes: FlatChanges) =>
+    apiFetch<SavedFlat>(`/flats/${id}`, { method: 'PATCH', body: changes }),
+  );
+}
+
+export function useArchiveFlat() {
+  return usePropertyWrite((id: string) =>
+    apiFetch<{ flat: Flat }>(`/flats/${id}/archive`, { method: 'POST' }),
+  );
+}
+
+export function useUnarchiveFlat() {
+  return usePropertyWrite((id: string) =>
+    apiFetch<{ flat: Flat }>(`/flats/${id}/unarchive`, { method: 'POST' }),
+  );
+}
+
+// Only the lists, for the same reason as useDeleteBuilding.
+export function useDeleteFlat() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => apiFetch<void>(`/flats/${id}`, { method: 'DELETE' }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: FLATS_KEY }),
+  });
 }

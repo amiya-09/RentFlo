@@ -55,6 +55,27 @@ export function usePagedList<T>(
   });
 }
 
+// Every row of a list at once, for a <select>'s options: page after page, 100 at a time (the
+// API's most), until there's no next one. For lists that stay short (buildings); a table
+// uses usePagedList.
+export async function fetchAllPages<T>(
+  path: string,
+  query: Record<string, QueryValue>,
+  signal?: AbortSignal,
+): Promise<T[]> {
+  const items: T[] = [];
+  let cursor: string | null = null;
+  do {
+    const page: Page<T> = await apiFetch<Page<T>>(path, {
+      query: { ...query, limit: 100, cursor },
+      signal,
+    });
+    items.push(...page.items);
+    cursor = page.nextCursor;
+  } while (cursor !== null);
+  return items;
+}
+
 // Every page's items, in order, as one list for a table.
 export function allItems<T>(data: InfiniteData<Page<T>> | undefined): T[] {
   return data?.pages.flatMap((page) => page.items) ?? [];

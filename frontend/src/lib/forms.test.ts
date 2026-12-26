@@ -1,6 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError, NetworkError } from './api';
-import { applyApiError, errorText, isoDateSchema, rupeesSchema } from './forms';
+import {
+  applyApiError,
+  errorText,
+  isoDateSchema,
+  optionalRupeesSchema,
+  optionalTextSchema,
+  optionalWholeNumberSchema,
+  pickChanged,
+  rupeesSchema,
+  withoutNulls,
+} from './forms';
 
 interface ChargeForm {
   leaseId: string;
@@ -134,5 +144,46 @@ describe('isoDateSchema', () => {
   ])('%j is refused: %s', (value, message) => {
     const result = isoDateSchema('Enter the move-out date.').safeParse(value);
     expect(result.error?.issues.map((issue) => issue.message)).toEqual([message]);
+  });
+});
+
+describe('optional fields', () => {
+  it('optionalRupeesSchema: blank is null, an amount is paise, zero only if allowed', () => {
+    expect(optionalRupeesSchema().parse('  ')).toBeNull();
+    expect(optionalRupeesSchema().parse('15,000.50')).toBe(1_500_050);
+    expect(optionalRupeesSchema().safeParse('0').error?.issues[0]?.message).toBe(
+      'Enter an amount above ₹0.',
+    );
+    expect(optionalRupeesSchema({ allowZero: true }).parse('0')).toBe(0);
+    expect(optionalRupeesSchema().safeParse('abc').success).toBe(false);
+  });
+
+  it('optionalTextSchema: trimmed, blank is null, too long is refused', () => {
+    expect(optionalTextSchema(5).parse('  hi ')).toBe('hi');
+    expect(optionalTextSchema(5).parse('   ')).toBeNull();
+    expect(optionalTextSchema(5).safeParse('longer').success).toBe(false);
+  });
+
+  it.each([
+    ['', null],
+    ['0', 0],
+    ['1,200', 1200],
+    ['100000', 100_000],
+  ])('optionalWholeNumberSchema: %j → %j', (typed, value) => {
+    expect(optionalWholeNumberSchema(0, 100_000).parse(typed)).toBe(value);
+  });
+
+  it.each(['-1', '1.5', '2e3', 'two', '100001', '99999999999'])(
+    'optionalWholeNumberSchema refuses %j, naming the range',
+    (typed) => {
+      const result = optionalWholeNumberSchema(0, 100_000).safeParse(typed);
+      expect(result.error?.issues[0]?.message).toBe('Enter a whole number from 0 to 1,00,000.');
+    },
+  );
+
+  it('pickChanged keeps only the changed fields, nulls included; withoutNulls drops nulls', () => {
+    const values = { number: '101', rent: null, notes: 'Corner', bedrooms: 0 };
+    expect(pickChanged(values, ['rent', 'number'])).toEqual({ rent: null, number: '101' });
+    expect(withoutNulls(values)).toEqual({ number: '101', notes: 'Corner', bedrooms: 0 });
   });
 });

@@ -60,18 +60,75 @@ export function errorText(err: unknown): string {
 // `z.NEVER` after an issue: the transform has nothing to return for bad input, and Zod
 // stops there; it's typed `never`, so the schema's output stays `number`.
 export function rupeesSchema({ allowZero = false }: { allowZero?: boolean } = {}) {
+  return z.string().transform((text, ctx) => paiseOf(text, ctx, allowZero));
+}
+
+// The same for an amount that may be left blank: "" becomes null ("none").
+export function optionalRupeesSchema({ allowZero = false }: { allowZero?: boolean } = {}) {
+  return z
+    .string()
+    .transform((text, ctx) => (text.trim() === '' ? null : paiseOf(text, ctx, allowZero)));
+}
+
+function paiseOf(text: string, ctx: z.RefinementCtx, allowZero: boolean): number {
+  const parsed = parseRupeesToPaise(text);
+  if (!parsed.ok) {
+    ctx.addIssue({ code: 'custom', message: parsed.message });
+    return z.NEVER;
+  }
+  if (!allowZero && parsed.paise === 0) {
+    ctx.addIssue({ code: 'custom', message: 'Enter an amount above ₹0.' });
+    return z.NEVER;
+  }
+  return parsed.paise;
+}
+
+// Text that may be left blank: trimmed, and "" becomes null.
+export function optionalTextSchema(max: number) {
+  return z
+    .string()
+    .trim()
+    .max(max, `At most ${max} characters.`)
+    .transform((text) => (text === '' ? null : text));
+}
+
+// A whole number typed in a text field that may be left blank (null). Commas are allowed, as
+// in "1,200".
+export function optionalWholeNumberSchema(min: number, max: number) {
+  const message = `Enter a whole number from ${min} to ${max.toLocaleString('en-IN')}.`;
   return z.string().transform((text, ctx) => {
-    const parsed = parseRupeesToPaise(text);
-    if (!parsed.ok) {
-      ctx.addIssue({ code: 'custom', message: parsed.message });
+    const digits = text.replace(/[\s,]/g, '');
+    if (digits === '') {
+      return null;
+    }
+    const value = /^\d{1,9}$/.test(digits) ? Number(digits) : NaN;
+    if (!(value >= min && value <= max)) {
+      ctx.addIssue({ code: 'custom', message });
       return z.NEVER;
     }
-    if (!allowZero && parsed.paise === 0) {
-      ctx.addIssue({ code: 'custom', message: 'Enter an amount above ₹0.' });
-      return z.NEVER;
-    }
-    return parsed.paise;
+    return value;
   });
+}
+
+// What a PATCH sends: only the fields the person changed, as the schema left them (a blank
+// optional field is null, which is how PATCH says "clear it"). Sending the rest too would
+// write back this page's copy of them, undoing a change saved meanwhile in another tab.
+export function pickChanged<T extends object, K extends keyof T>(
+  values: T,
+  changed: readonly K[],
+): Partial<T> {
+  const changes: Partial<T> = {};
+  for (const field of changed) {
+    changes[field] = values[field];
+  }
+  return changes;
+}
+
+// What a POST sends: blank optional fields (null) are left out.
+export function withoutNulls<T extends object>(values: T): { [K in keyof T]?: NonNullable<T[K]> } {
+  return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== null)) as {
+    [K in keyof T]?: NonNullable<T[K]>;
+  };
 }
 
 // A calendar day, "YYYY-MM-DD", as a date input gives it (an empty string when blank).

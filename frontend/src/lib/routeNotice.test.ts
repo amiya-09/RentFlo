@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { noticeFrom } from './routeNotice';
+import { noticeFrom, warningsFrom } from './routeNotice';
 import { plural } from './text';
 
 describe('noticeFrom', () => {
@@ -28,5 +28,19 @@ describe('plural', () => {
 
   it('takes an irregular plural', () => {
     expect(plural(2, 'person', 'people')).toBe('2 people');
+  });
+});
+
+describe('warningsFrom', () => {
+  const warning = { code: 'FLAT_NUMBER_IN_BUILDING', message: 'Flat 101 also exists on floor 2.' };
+
+  it('reads the warnings handed over, skipping anything that is not one', () => {
+    expect(warningsFrom({ notice: 'Added.', warnings: [warning, { code: 1 }, null] })).toEqual([
+      warning,
+    ]);
+  });
+
+  it.each([null, {}, { warnings: 'x' }, 'x'])('none in %j', (state) => {
+    expect(warningsFrom(state)).toEqual([]);
   });
 });
