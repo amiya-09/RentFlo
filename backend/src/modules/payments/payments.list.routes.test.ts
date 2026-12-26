@@ -121,6 +121,7 @@ describe('GET /payments', () => {
       captureResolutionNote: null,
       lateCapture: false,
       refundablePaise: null, // offline: refunded by hand (piece 38c)
+      captureRefund: null,
       allowedActions: ['REVERSE'],
       createdAt: expect.any(String),
       invoice: { id: second, number: invoiceNumber(902), type: 'CHARGE', status: 'PARTIALLY_PAID' },

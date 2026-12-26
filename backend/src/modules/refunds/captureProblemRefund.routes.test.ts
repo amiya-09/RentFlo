@@ -94,6 +94,14 @@ describe('POST /payments/:id/refund-capture-problem', () => {
       captureResolvedAt: NOW,
       captureResolutionNote: `Refunded through Razorpay (${razorpayRefund.razorpayRefundId}).`,
       refundablePaise: null,
+      captureRefund: {
+        id: razorpayRefund.id,
+        state: 'PROCESSED',
+        amountPaise: 400_000, // what came back, not the ₹5,000 that was ordered
+        razorpayRefundId: razorpayRefund.razorpayRefundId,
+        failureReason: null,
+        returnedAsCredit: false,
+      },
       allowedActions: [],
     });
     expect(fakeRazorpay.refundRequests).toEqual([razorpayRefund.id]);
@@ -160,6 +168,35 @@ describe('POST /payments/:id/refund-capture-problem', () => {
     const retry = await refund(); // a failed one doesn't count against the payment
     expect(retry.status).toBe(201);
     expect(retry.body.razorpayRefund.state).toBe('PROCESSED');
+  });
+
+  it('GET /payments and the invoice say where the refund stands, with the id to check it by', async () => {
+    const listed = async () => {
+      const { items } = (await api(world.owner).get('/payments?captureProblem=true')).body;
+      return items[0].captureRefund;
+    };
+    expect(await listed()).toBeNull(); // flagged, no refund asked for
+
+    fakeRazorpay.answerRefunds({ refuse: REASON });
+    const refused = (await refund()).body.razorpayRefund;
+    expect(await listed()).toMatchObject({
+      id: refused.id,
+      state: 'FAILED',
+      failureReason: REASON,
+    });
+
+    // The latest one, also when both were asked for in the same instant (the clock stands still).
+    fakeRazorpay.answerRefunds('pending');
+    const pending = (await refund()).body.razorpayRefund;
+    expect(await listed()).toMatchObject({
+      id: pending.id,
+      state: 'PENDING',
+      amountPaise: 400_000,
+    });
+    const { invoice } = (await api(world.owner).get(`/invoices/${invoiceId}`)).body;
+    expect(invoice.payments[0].captureRefund.id).toBe(pending.id);
+    const checked = await api(world.owner).post(`/razorpay-refunds/${pending.id}/check`, {});
+    expect(checked.status, JSON.stringify(checked.body)).toBe(200);
   });
 
   it('no answer: 201, REQUESTED, and the poll sends it with the same key', async () => {

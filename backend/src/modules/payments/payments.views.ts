@@ -9,7 +9,12 @@ import type {
 import { toDateOnly } from '../../lib/dates.js';
 import { flatSelect } from '../leases/leases.views.js';
 import { roomOf, tooOld } from '../refunds/razorpayRefund.source.js';
-import { isUnfinished } from '../refunds/razorpayRefund.views.js';
+import {
+  isUnfinished,
+  razorpayInfoSelect,
+  toRazorpayInfo,
+  type RazorpayRefundInfo,
+} from '../refunds/razorpayRefund.views.js';
 import { hasOpenCaptureProblem, isReversibleMethod } from './payments.rules.js';
 
 // A payment as the API shows it: on its invoice's page (PaymentView), and in lists, where
@@ -32,9 +37,13 @@ export const paymentSelect = {
   captureResolutionNote: true,
   paidAt: true,
   createdAt: true,
-  // Refunds through Razorpay that went back through it, for refundablePaise and the capture
-  // problem's actions (piece 38c). Not shown.
-  razorpayRefunds: { select: { amountPaise: true, state: true } },
+  // Refunds through Razorpay that went back through it, newest first (ids are time-ordered), for
+  // refundablePaise and the capture problem's actions (piece 38c). Only a capture problem's
+  // latest is shown.
+  razorpayRefunds: {
+    select: { ...razorpayInfoSelect, amountPaise: true },
+    orderBy: [{ requestedAt: 'desc' }, { id: 'desc' }],
+  },
   paidBy: { select: { id: true, user: { select: { name: true } } } },
   // The deposit a deduction or a collection touched, to know whether it can still be undone.
   // Not shown.
@@ -73,6 +82,11 @@ type PaymentListRow = Prisma.PaymentGetPayload<{ select: typeof paymentListSelec
 export type PaymentAction =
   'REVERSE' | 'CHECK' | 'RESOLVE_CAPTURE_PROBLEM' | 'REFUND_CAPTURE_PROBLEM';
 
+// The latest refund of a capture problem's money: `id` is for POST /razorpay-refunds/:id/check.
+export interface CaptureRefund extends RazorpayRefundInfo {
+  amountPaise: number; // what Razorpay had captured, which isn't the payment's amount
+}
+
 export interface PaymentView {
   id: string;
   method: PaymentMethod;
@@ -100,6 +114,10 @@ export interface PaymentView {
   // amount less the refunds through it that haven't failed, or 0 once it's over 6 months old.
   // null when it can't carry one at all: not online, or not SUCCEEDED.
   refundablePaise: number | null;
+  // Where the refund of a capture problem stands, so a list can say it and check it without
+  // another call; a failed one stays, as why the problem is open again. null when no refund was
+  // asked for, or without a capture problem. Owner only, like the problem itself.
+  captureRefund: CaptureRefund | null;
   allowedActions: PaymentAction[];
   createdAt: Date;
 }
@@ -148,6 +166,13 @@ function refundableOf(row: PaymentRow): number | null {
   return tooOld(row.paidAt, new Date()) ? 0 : roomOf(row.amountPaise, row.razorpayRefunds);
 }
 
+function captureRefundOf(row: PaymentRow): CaptureRefund | null {
+  const latest = row.razorpayRefunds[0];
+  return row.captureProblem === null || latest === undefined
+    ? null
+    : { ...toRazorpayInfo(latest), amountPaise: latest.amountPaise };
+}
+
 function allowedActionsFor(row: PaymentRow): PaymentAction[] {
   const actions: PaymentAction[] = [];
   if (reversible(row)) {
@@ -186,6 +211,7 @@ export function toPaymentView(row: PaymentRow): PaymentView {
     captureResolutionNote: row.captureResolutionNote,
     lateCapture: isLateCapture(row),
     refundablePaise: refundableOf(row),
+    captureRefund: captureRefundOf(row),
     allowedActions: allowedActionsFor(row),
     createdAt: row.createdAt,
   };

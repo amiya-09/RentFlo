@@ -298,6 +298,7 @@ describe('which payment it goes back through (400 at sourcePaymentId)', () => {
       (item: { id: string }) => item.id === s.sourceId,
     );
     expect(row.refundablePaise).toBe(700_000);
+    expect(row.captureRefund).toBeNull(); // a refund went through it, but not of a capture problem
 
     const before = await moneyRows();
     expect(await refused(await fromDeposit(s, 700_001))).toEqual([
