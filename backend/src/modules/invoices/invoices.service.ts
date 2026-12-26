@@ -188,38 +188,46 @@ function overdueWhere(today: Date): Prisma.InvoiceWhereInput {
   return { status: { in: [...UNPAID_INVOICE_STATUSES] }, dueDate: { lt: today } };
 }
 
-// Newest first (ARCHITECTURE §1 Pagination, a per-list choice): the Owner opens the list to
-// see this month's bills, which oldest-first would put on the last page.
-export async function listInvoices(query: ListInvoicesQuery): Promise<Page<InvoiceListItem>> {
-  const today = await ownerToday(prisma);
+// GET /invoices' filters as one `where`, which the dashboard's count uses too (piece 50), so the
+// two can't disagree. `today` is the Owner's.
+export function invoiceWhere(
+  query: Omit<ListInvoicesQuery, 'limit' | 'cursor'>,
+  today: Date,
+): Prisma.InvoiceWhereInput {
   const overdue =
     query.overdue === undefined
       ? {}
       : query.overdue
         ? overdueWhere(today)
         : { NOT: overdueWhere(today) };
+  return {
+    AND: [
+      query.status === undefined ? {} : { status: query.status },
+      query.type === undefined ? {} : { type: query.type },
+      overdue,
+      query.leaseId === undefined ? {} : { leaseId: query.leaseId },
+      // Any roster member: invoices belong to the lease, and every member owes all of it.
+      query.tenantId === undefined
+        ? {}
+        : { lease: { tenants: { some: { tenantId: query.tenantId } } } },
+      query.buildingId === undefined
+        ? {}
+        : { lease: { flat: { floor: { buildingId: query.buildingId } } } },
+      // The billing period (periodStart is inside the month), not the issue date, so only
+      // RENT invoices match. Served by the periodStart index.
+      query.month === undefined
+        ? {}
+        : { periodStart: { gte: query.month, lte: lastDayOfMonth(query.month) } },
+    ],
+  };
+}
+
+// Newest first (ARCHITECTURE §1 Pagination, a per-list choice): the Owner opens the list to
+// see this month's bills, which oldest-first would put on the last page.
+export async function listInvoices(query: ListInvoicesQuery): Promise<Page<InvoiceListItem>> {
+  const today = await ownerToday(prisma);
   const rows = await prisma.invoice.findMany({
-    where: {
-      AND: [
-        query.status === undefined ? {} : { status: query.status },
-        query.type === undefined ? {} : { type: query.type },
-        overdue,
-        query.leaseId === undefined ? {} : { leaseId: query.leaseId },
-        // Any roster member: invoices belong to the lease, and every member owes all of it.
-        query.tenantId === undefined
-          ? {}
-          : { lease: { tenants: { some: { tenantId: query.tenantId } } } },
-        query.buildingId === undefined
-          ? {}
-          : { lease: { flat: { floor: { buildingId: query.buildingId } } } },
-        // The billing period (periodStart is inside the month), not the issue date, so only
-        // RENT invoices match. Served by the periodStart index.
-        query.month === undefined
-          ? {}
-          : { periodStart: { gte: query.month, lte: lastDayOfMonth(query.month) } },
-        pageWhere(query.cursor, 'desc'),
-      ],
-    },
+    where: { AND: [invoiceWhere(query, today), pageWhere(query.cursor, 'desc')] },
     orderBy: { id: 'desc' },
     take: query.limit + 1,
     include: invoiceListInclude,

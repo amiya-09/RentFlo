@@ -36,29 +36,35 @@ function flagWhere(
   return wanted ? where : { NOT: where };
 }
 
+// GET /payments' filters as one `where`, which the dashboard's count uses too (piece 50).
+export function paymentWhere(
+  query: Omit<ListPaymentsQuery, 'limit' | 'cursor'>,
+): Prisma.PaymentWhereInput {
+  return {
+    AND: [
+      // paidOn is a calendar date, so both ends are plain comparisons. Payments that
+      // haven't arrived have none, so a date filter leaves them out.
+      query.from === undefined ? {} : { paidOn: { gte: query.from } },
+      query.to === undefined ? {} : { paidOn: { lte: query.to } },
+      query.method === undefined ? {} : { method: query.method },
+      query.status === undefined ? {} : { status: query.status },
+      query.payerTenantId === undefined ? {} : { paidByTenantId: query.payerTenantId },
+      query.leaseId === undefined ? {} : { invoice: { leaseId: query.leaseId } },
+      query.buildingId === undefined
+        ? {}
+        : { invoice: { lease: { flat: { floor: { buildingId: query.buildingId } } } } },
+      query.internal === undefined ? {} : internalWhere(query.internal),
+      flagWhere(query.captureProblem, openCaptureProblem),
+      flagWhere(query.lateCapture, lateCapture),
+    ],
+  };
+}
+
 // Newest recorded first (ARCHITECTURE §1 Pagination): the Owner opens it to see the money
 // that just came in. By id, not paidOn, so a backdated entry shows where it was recorded.
 export async function listPayments(query: ListPaymentsQuery): Promise<Page<PaymentListItem>> {
   const rows = await prisma.payment.findMany({
-    where: {
-      AND: [
-        // paidOn is a calendar date, so both ends are plain comparisons. Payments that
-        // haven't arrived have none, so a date filter leaves them out.
-        query.from === undefined ? {} : { paidOn: { gte: query.from } },
-        query.to === undefined ? {} : { paidOn: { lte: query.to } },
-        query.method === undefined ? {} : { method: query.method },
-        query.status === undefined ? {} : { status: query.status },
-        query.payerTenantId === undefined ? {} : { paidByTenantId: query.payerTenantId },
-        query.leaseId === undefined ? {} : { invoice: { leaseId: query.leaseId } },
-        query.buildingId === undefined
-          ? {}
-          : { invoice: { lease: { flat: { floor: { buildingId: query.buildingId } } } } },
-        query.internal === undefined ? {} : internalWhere(query.internal),
-        flagWhere(query.captureProblem, openCaptureProblem),
-        flagWhere(query.lateCapture, lateCapture),
-        pageWhere(query.cursor, 'desc'),
-      ],
-    },
+    where: { AND: [paymentWhere(query), pageWhere(query.cursor, 'desc')] },
     orderBy: { id: 'desc' },
     take: query.limit + 1,
     select: paymentListSelect,

@@ -181,7 +181,7 @@ export const renewLeaseBodySchema = z
 // z.coerce.number(), which turns "" into 0 and would make `?expiringWithinDays=` silently
 // mean "today only". .pipe() hands the regex-checked, transformed number to a second schema:
 // the input type is string, the output type is number.
-const expiringWithinDaysSchema = z
+export const expiringWithinDaysSchema = z
   .string()
   .regex(/^\d{1,3}$/, 'Must be a whole number of days')
   .transform(Number)

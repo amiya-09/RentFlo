@@ -3,6 +3,7 @@ import express, { Router } from 'express';
 import { env } from './config/env.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { authRouter } from './modules/auth/auth.routes.js';
+import { dashboardRouter } from './modules/dashboard/dashboard.routes.js';
 import { depositsRouter } from './modules/deposits/deposits.routes.js';
 import { healthRouter } from './modules/health/health.routes.js';
 import { invoicesRouter } from './modules/invoices/invoices.routes.js';
@@ -47,6 +48,7 @@ apiV1.use('/invoices', invoicesRouter);
 apiV1.use('/payments', paymentsRouter);
 apiV1.use('/deposits', depositsRouter);
 apiV1.use('/razorpay-refunds', razorpayRefundsRouter);
+apiV1.use('/dashboard', dashboardRouter);
 apiV1.use('/me', meRouter); // the tenant portal
 app.use('/api/v1', apiV1);
 
