@@ -1,11 +1,11 @@
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { allItems } from '@/api/common';
 import { useBuildings } from '@/api/property';
+import { ButtonLink } from '@/components/ButtonLink';
 import { DoneNotice } from '@/components/DoneNotice';
 import { LoadError } from '@/components/LoadError';
 import { LoadMore } from '@/components/LoadMore';
 import { Badge } from '@/components/ui/badge';
-import { buttonVariants } from '@/components/ui/button';
 import {
   Table,
   TableBody,
@@ -30,9 +30,9 @@ export default function BuildingsPage() {
     <section className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-xl font-semibold">Buildings</h1>
-        <Link to="/buildings/new" className={buttonVariants({ size: 'sm' })}>
+        <ButtonLink to="/buildings/new" size="sm">
           Add building
-        </Link>
+        </ButtonLink>
         <label className="ml-auto flex items-center gap-2 text-sm">
           <input
             type="checkbox"

@@ -17,6 +17,7 @@ export type LoginOutcome = 'SIGNED_IN' | 'NOT_OWNER';
 export interface AuthContextValue {
   state: AuthState;
   login: (email: string, password: string) => Promise<LoginOutcome>;
+  acceptInvite: (token: string, password: string) => Promise<AuthUser>;
   logout: () => Promise<void>;
   logoutEverywhere: () => Promise<void>;
   retry: () => void; // ask again after 'unreachable'

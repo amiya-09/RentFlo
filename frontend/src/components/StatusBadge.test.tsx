@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import {
+  ACCOUNT_STATUSES,
   DEPOSIT_STATUSES,
   INVOICE_STATUSES,
   LEASE_STATUSES,
@@ -31,6 +32,7 @@ describe('StatusBadge', () => {
       ...PAYMENT_STATUSES.map((status) => ({ kind: 'payment', status }) as const),
       ...DEPOSIT_STATUSES.map((status) => ({ kind: 'deposit', status }) as const),
       ...RAZORPAY_REFUND_STATES.map((status) => ({ kind: 'refund', status }) as const),
+      ...ACCOUNT_STATUSES.map((status) => ({ kind: 'account', status }) as const),
     ];
     for (const props of all) {
       const { container, unmount } = render(<StatusBadge {...props} />);

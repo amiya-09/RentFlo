@@ -12,18 +12,13 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { safeFrom, useAuth } from '@/lib/auth';
-import { applyApiError } from '@/lib/forms';
+import { applyApiError, emailSchema } from '@/lib/forms';
 import { useRetryAfter } from '@/lib/useRetryAfter';
 
 // The backend's rules (auth.schemas.ts), checked before sending so a typo is caught at once.
 // The server checks again; its answer is shown the same way (applyApiError).
 const loginSchema = z.object({
-  email: z
-    .string()
-    .trim()
-    .min(1, 'Enter your email address.')
-    .max(254, 'That email address is too long.')
-    .pipe(z.email('Enter a valid email address.')),
+  email: emailSchema('Enter your email address.'),
   password: z.string().min(1, 'Enter your password.').max(128, 'At most 128 characters.'),
 });
 

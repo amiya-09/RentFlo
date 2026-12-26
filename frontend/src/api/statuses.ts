@@ -19,3 +19,13 @@ export type DepositStatus = (typeof DEPOSIT_STATUSES)[number];
 // A refund sent through Razorpay (RazorpayRefundState).
 export const RAZORPAY_REFUND_STATES = ['REQUESTED', 'PENDING', 'PROCESSED', 'FAILED'] as const;
 export type RazorpayRefundState = (typeof RAZORPAY_REFUND_STATES)[number];
+
+// Where a tenant's login stands (the backend works it out on every read).
+export const ACCOUNT_STATUSES = [
+  'DISABLED',
+  'ACTIVE',
+  'INVITE_PENDING',
+  'INVITE_EXPIRED',
+  'NO_INVITE',
+] as const;
+export type AccountStatus = (typeof ACCOUNT_STATUSES)[number];

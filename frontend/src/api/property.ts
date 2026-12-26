@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/api';
-import { fetchAllPages, usePagedList, type Warning } from './common';
+import { fetchAllPages, useAreaWrite, usePagedList, type Warning } from './common';
 import type { Lease, LeaseMember } from './leases';
 import type { LeaseStatus } from './statuses';
 
@@ -189,19 +189,10 @@ export function useFlat(id: string) {
   });
 }
 
-// A write about buildings, floors or flats. One rule for the area: afterwards, every cached read
-// under PROPERTY_KEY is out of date, since an archive changes the building, its floors and
-// its list row at once. What is on screen is fetched again; the rest when next shown.
-//
-// onSettled, not onSuccess: after a refusal too. A 409 such as "already archived" means
-// this screen was out of date (another tab), and fetching shows how things are. The promise
-// is returned, so mutateAsync resolves once the screen has the fresh data.
+// A write about buildings, floors or flats. One area: an archive changes the building, its
+// floors, its flats and their list rows at once.
 function usePropertyWrite<TInput, TResult>(write: (input: TInput) => Promise<TResult>) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: write,
-    onSettled: () => queryClient.invalidateQueries({ queryKey: PROPERTY_KEY }),
-  });
+  return useAreaWrite(PROPERTY_KEY, write);
 }
 
 export function useCreateBuilding() {

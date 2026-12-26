@@ -1,10 +1,9 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useForm } from 'react-hook-form';
-import { Link } from 'react-router-dom';
+import { ButtonLink } from '@/components/ButtonLink';
 import { FormErrorBanner } from '@/components/FormErrorBanner';
 import { MoneyInput } from '@/components/MoneyInput';
 import { SubmitButton } from '@/components/SubmitButton';
-import { buttonVariants } from '@/components/ui/button';
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -120,9 +119,9 @@ export function FlatForm({
           >
             {submitLabel}
           </SubmitButton>
-          <Link to={cancelTo} className={buttonVariants({ variant: 'outline' })}>
+          <ButtonLink to={cancelTo} variant="outline">
             Cancel
-          </Link>
+          </ButtonLink>
         </div>
       </FieldGroup>
     </form>

@@ -1,10 +1,9 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { Link } from 'react-router-dom';
+import { ButtonLink } from '@/components/ButtonLink';
 import { FormErrorBanner } from '@/components/FormErrorBanner';
 import { SubmitButton } from '@/components/SubmitButton';
-import { buttonVariants } from '@/components/ui/button';
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { applyApiError } from '@/lib/forms';
@@ -99,9 +98,9 @@ export function BuildingForm({
           >
             {submitLabel}
           </SubmitButton>
-          <Link to={cancelTo} className={buttonVariants({ variant: 'outline' })}>
+          <ButtonLink to={cancelTo} variant="outline">
             Cancel
-          </Link>
+          </ButtonLink>
         </div>
       </FieldGroup>
     </form>

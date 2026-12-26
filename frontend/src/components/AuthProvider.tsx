@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { AuthContext, type AuthContextValue, type AuthState, type LoginOutcome } from '@/lib/auth';
 import {
+  acceptInvite as acceptInviteRequest,
   forgetSession,
   login as loginRequest,
   logout as logoutRequest,
@@ -88,6 +89,19 @@ export function AuthProvider({ children, initialUser }: AuthProviderProps) {
     setState({ status: 'signedOut', sessionEnded: false });
   }, [queryClient]);
 
+  // Accepting an invite logs the tenant in, and this is the Owner's app, so that session is
+  // ended again, as in login. It has already replaced the one this browser had: if the Owner
+  // was logged in here, they no longer are, and the app must not go on as if they were.
+  const acceptInvite = useCallback(
+    async (token: string, password: string) => {
+      const user = await acceptInviteRequest(token, password);
+      await logoutRequest().catch(forgetSession);
+      signedOut();
+      return user;
+    },
+    [signedOut],
+  );
+
   // Both throw when the server couldn't end the session; the screen says so and stays.
   const logout = useCallback(async () => {
     await logoutRequest();
@@ -107,8 +121,8 @@ export function AuthProvider({ children, initialUser }: AuthProviderProps) {
   // useMemo: a new object every render would re-render every component that reads the
   // context, even when nothing in it changed.
   const value = useMemo<AuthContextValue>(
-    () => ({ state, login, logout, logoutEverywhere, retry }),
-    [state, login, logout, logoutEverywhere, retry],
+    () => ({ state, login, acceptInvite, logout, logoutEverywhere, retry }),
+    [state, login, acceptInvite, logout, logoutEverywhere, retry],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

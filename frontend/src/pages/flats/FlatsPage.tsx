@@ -1,13 +1,14 @@
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { allItems } from '@/api/common';
 import { OCCUPANCIES, useFlats, type FlatListItem } from '@/api/property';
+import { ButtonLink } from '@/components/ButtonLink';
 import { BuildingFloorPicker } from '@/components/BuildingFloorPicker';
 import { DoneNotice } from '@/components/DoneNotice';
 import { LoadError } from '@/components/LoadError';
 import { LoadMore } from '@/components/LoadMore';
 import { StatusBadge } from '@/components/StatusBadge';
+import { TenantLinks } from '@/components/TenantLinks';
 import { Badge } from '@/components/ui/badge';
-import { buttonVariants } from '@/components/ui/button';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import {
@@ -74,12 +75,9 @@ export default function FlatsPage() {
     <section className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-xl font-semibold">Flats</h1>
-        <Link
-          to={{ pathname: '/flats/new', search: place.toString() }}
-          className={buttonVariants({ size: 'sm' })}
-        >
+        <ButtonLink to={{ pathname: '/flats/new', search: place.toString() }} size="sm">
           Add flat
-        </Link>
+        </ButtonLink>
       </div>
 
       <DoneNotice message={noticeFrom(location.state)} />
@@ -166,7 +164,7 @@ function FlatTable({ flats }: { flats: FlatListItem[] }) {
                 <span className="text-muted-foreground">Vacant</span>
               ) : (
                 <>
-                  {flat.currentLease.tenants.map((tenant) => tenant.name).join(', ')}{' '}
+                  <TenantLinks tenants={flat.currentLease.tenants} />{' '}
                   <StatusBadge kind="lease" status={flat.currentLease.status} />
                   {flat.currentLease.moveOutDate !== null && (
                     <span className="block text-xs text-muted-foreground">

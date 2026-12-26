@@ -7,6 +7,7 @@ import {
   useUnarchiveFlat,
   type FlatDetail,
 } from '@/api/property';
+import { ButtonLink } from '@/components/ButtonLink';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { DetailList } from '@/components/DetailList';
 import { DoneNotice } from '@/components/DoneNotice';
@@ -16,7 +17,7 @@ import { RecordNotFound } from '@/components/RecordNotFound';
 import { StatusBadge } from '@/components/StatusBadge';
 import { WarningsNotice } from '@/components/WarningsNotice';
 import { Badge } from '@/components/ui/badge';
-import { Button, buttonVariants } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
 import { ApiError } from '@/lib/api';
 import { formatPaise } from '@/lib/money';
 import { noticeFrom, warningsFrom, type NoticeState } from '@/lib/routeNotice';
@@ -108,9 +109,9 @@ function FlatView({ detail }: { detail: FlatDetail }) {
           )
         ) : (
           <>
-            <Link to={`/flats/${flat.id}/edit`} className={buttonVariants({ variant: 'outline' })}>
+            <ButtonLink to={`/flats/${flat.id}/edit`} variant="outline">
               Edit
-            </Link>
+            </ButtonLink>
             <Button variant="outline" onClick={() => open('archive')}>
               Archive
             </Button>

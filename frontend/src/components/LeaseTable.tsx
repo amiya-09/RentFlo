@@ -1,5 +1,7 @@
+import { Link } from 'react-router-dom';
 import type { Lease, LeaseRole } from '@/api/leases';
 import { StatusBadge } from '@/components/StatusBadge';
+import { TenantLinks } from '@/components/TenantLinks';
 import {
   Table,
   TableBody,
@@ -40,10 +42,12 @@ export function LeaseTable({
           <TableRow key={lease.id}>
             <TableCell className="whitespace-normal">
               {show === 'tenants' ? (
-                lease.tenants.map((tenant) => tenant.name).join(', ')
+                <TenantLinks tenants={lease.tenants} />
               ) : (
                 <>
-                  {lease.flat.number}, {lease.building.name}
+                  <Link to={`/flats/${lease.flat.id}`} className="underline">
+                    {lease.flat.number}, {lease.building.name}
+                  </Link>
                   {lease.role !== undefined && (
                     <span className="block text-xs text-muted-foreground">
                       {ROLE_LABEL[lease.role]}

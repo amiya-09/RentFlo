@@ -128,6 +128,17 @@ export async function login(email: string, password: string): Promise<AuthUser> 
   return session.user;
 }
 
+// A tenant's first password, set with the token from their invite email. The server answers
+// like a login: it sets the refresh cookie, replacing whatever session this browser had.
+// The access token isn't kept here: AuthProvider ends the new session at once (below).
+export async function acceptInvite(token: string, password: string): Promise<AuthUser> {
+  const session = await sendRequest<SessionResponse>('/auth/invite/accept', {
+    method: 'POST',
+    body: { token, password },
+  });
+  return session.user;
+}
+
 // Ends this browser's session: the server deletes it and clears the cookie (204). Only then
 // is the token dropped. If the server failed (500, no answer) the cookie still works, and
 // dropping the token would only *look* logged out until the next page load, so the error

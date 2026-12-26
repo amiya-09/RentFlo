@@ -1,4 +1,10 @@
-import { useInfiniteQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQueryClient,
+  type InfiniteData,
+  type QueryKey,
+} from '@tanstack/react-query';
 import { apiFetch, type QueryValue } from '@/lib/api';
 
 // Shapes every area of the API shares (ARCHITECTURE §1), written by hand like the rest of
@@ -74,6 +80,23 @@ export async function fetchAllPages<T>(
     cursor = page.nextCursor;
   } while (cursor !== null);
   return items;
+}
+
+// A write, and one refresh rule for its area: afterwards every cached read under `areaKey` is
+// out of date. What is on screen is fetched again; the rest when next shown.
+//
+// onSettled, not onSuccess: after a refusal too. A 409 such as "already archived" means
+// this screen was out of date (another tab), and fetching shows how things are. The promise
+// is returned, so mutateAsync resolves once the screen has the fresh data.
+export function useAreaWrite<TInput, TResult>(
+  areaKey: QueryKey,
+  write: (input: TInput) => Promise<TResult>,
+) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: write,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: areaKey }),
+  });
 }
 
 // Every page's items, in order, as one list for a table.

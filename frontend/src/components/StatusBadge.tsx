@@ -1,4 +1,5 @@
 import type {
+  AccountStatus,
   DepositStatus,
   InvoiceStatus,
   LeaseStatus,
@@ -65,12 +66,21 @@ const BADGES = {
     PROCESSED: { label: 'Refunded', tone: 'current' },
     FAILED: { label: 'Failed', tone: 'problem' },
   },
+  // A tenant's login.
+  account: {
+    DISABLED: { label: 'Login off', tone: 'problem' },
+    ACTIVE: { label: 'Can log in', tone: 'current' },
+    INVITE_PENDING: { label: 'Invited', tone: 'waiting' },
+    INVITE_EXPIRED: { label: 'Invite expired', tone: 'problem' },
+    NO_INVITE: { label: 'Not invited', tone: 'finished' },
+  },
 } satisfies {
   lease: Record<LeaseStatus, BadgeStyle>;
   invoice: Record<InvoiceStatus, BadgeStyle>;
   payment: Record<PaymentStatus, BadgeStyle>;
   deposit: Record<DepositStatus, BadgeStyle>;
   refund: Record<RazorpayRefundState, BadgeStyle>;
+  account: Record<AccountStatus, BadgeStyle>;
 };
 
 // A discriminated union of props: `kind` decides which statuses `status` may be, so
@@ -80,7 +90,8 @@ export type StatusBadgeProps =
   | { kind: 'invoice'; status: InvoiceStatus }
   | { kind: 'payment'; status: PaymentStatus }
   | { kind: 'deposit'; status: DepositStatus }
-  | { kind: 'refund'; status: RazorpayRefundState };
+  | { kind: 'refund'; status: RazorpayRefundState }
+  | { kind: 'account'; status: AccountStatus };
 
 // Each branch narrows `props`, so TypeScript knows which table `status` indexes. (One
 // `BADGES[props.kind][props.status]` can't be checked: TypeScript doesn't track that the two
@@ -97,6 +108,8 @@ function styleOf(props: StatusBadgeProps): BadgeStyle {
       return BADGES.deposit[props.status];
     case 'refund':
       return BADGES.refund[props.status];
+    case 'account':
+      return BADGES.account[props.status];
   }
 }
 

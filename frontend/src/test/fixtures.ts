@@ -1,3 +1,4 @@
+import type { TenantDetail } from '@/api/tenants';
 import type { Lease } from '@/api/leases';
 import type { Building, BuildingDetail, Flat, FlatDetail, Floor } from '@/api/property';
 
@@ -102,5 +103,33 @@ export function aFlatDetail(flat: Partial<Flat> = {}, leaseHistory: Lease[] = []
     occupied: currentLease !== null,
     currentLease,
     leaseHistory,
+  };
+}
+
+export const TENANT_ID = '0190b5a0-0000-7000-8000-00000000d001';
+
+// Invited, and not yet accepted.
+export function aTenant(overrides: Partial<TenantDetail> = {}): TenantDetail {
+  return {
+    id: TENANT_ID,
+    userId: '0190b5a0-0000-7000-8000-000000000002',
+    name: 'Priya Sharma',
+    email: 'priya@example.com',
+    phone: '+919876543210',
+    loginEnabled: true,
+    hasPassword: false,
+    accountStatus: 'INVITE_PENDING',
+    archivedAt: null,
+    createdAt: '2026-12-20T10:00:00.000Z',
+    alternatePhone: null,
+    permanentAddress: null,
+    occupation: null,
+    emergencyContactName: null,
+    emergencyContactPhone: null,
+    notes: null,
+    lastLoginAt: null,
+    updatedAt: '2026-12-20T10:00:00.000Z',
+    invite: { expiresAt: '2026-12-31T20:00:00.000Z' },
+    ...overrides,
   };
 }

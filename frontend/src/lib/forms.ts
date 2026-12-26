@@ -83,6 +83,16 @@ function paiseOf(text: string, ctx: z.RefinementCtx, allowZero: boolean): number
   return parsed.paise;
 }
 
+// An email address. The server also lowercases it, so "Asha@…" and "asha@…" are one login.
+export function emailSchema(emptyMessage: string) {
+  return z
+    .string()
+    .trim()
+    .min(1, { error: emptyMessage, abort: true })
+    .max(254, 'That email address is too long.')
+    .pipe(z.email('Enter a valid email address.'));
+}
+
 // Text that may be left blank: trimmed, and "" becomes null.
 export function optionalTextSchema(max: number) {
   return z

@@ -67,9 +67,9 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 ## 3. Status
 
-**Phases 1 to 5 are complete, backend only: Auth, Property and tenants, Leases without money, Billing (pieces 18–28) and Online payments (pieces 30–38). Tests: 1293 (115 files).**
+**Phases 1 to 5 are complete, backend only: Auth, Property and tenants, Leases without money, Billing (pieces 18–28) and Online payments (pieces 30–38). Tests: 1294 (115 files), with 39b's.**
 
-**The Owner UI track (frontend) is under way: 39a, 39b, 40 and 41.** Frontend tests: 329 (26 files).
+**The Owner UI track (frontend) is under way: 39a, 39b, 40, 41, and group A (42 and 43).** Frontend tests: 420 (34 files).
 
 **Phase 1:**
 
@@ -197,11 +197,15 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | Security | Frontend `npm audit` to 0: `vite` 8.4.4, `react-router-dom` 7.18.7, `shadcn` 4.24.1 (lockfile only, all at least 7 days old). Backend unchanged: its 4 high findings are all in the Prisma CLI (§9) | `8482052` | 110 |
 | 39b | Auth in the browser: the token in memory (`session.ts`), single-flight refresh, 401 → refresh → send again once (never for `/auth/*`), `AuthProvider`, `RequireOwner`, the login page with the Retry-After countdown, log out and log out everywhere, `AppShell`; `applyApiError`, `useRetryAfter`. 39a's client moved to `http.ts`. TanStack Query: reads retried twice on no answer or a 5xx, writes never (`lib/queryClient.ts`). Backend: `Retry-After` exposed through CORS (+1 backend test: 1294) | `d6a5063` | 204 |
 | 40 | The form kit: `FormErrorBanner`, `SubmitButton`, `WarningsNotice`, `MoneyInput` + `rupeesSchema`, `DateInput` + `isoDateSchema`, `ConfirmDialog`, `useRequestId`, `StatusBadge`, `usePagedList` + `LoadMore`, `LoadError`; the Settings page (only changed fields sent). shadcn `textarea` and `native-select` added | `c0a94b4` | 271 |
-| 41 | Buildings and floors: the list (`?archived` in the address, paged), add and edit a building (only changed fields), the building's page with its floors (archived ones behind a tick box), add and edit a floor in a dialog, archive and unarchive with the `cascade` counts, `ARCHIVE_BLOCKED` in the dialog, delete with `DELETE_BLOCKED` → "Archive instead". `usePropertyWrite` refreshes the area on settle. Kit: `ConfirmDialog`'s `errorAction`, `DoneNotice`, `noticeFrom`; typed fixtures. shadcn `dialog` and `table` added | the commit that added this row | 329 |
+| 41 | Buildings and floors: the list (`?archived` in the address, paged), add and edit a building (only changed fields), the building's page with its floors (archived ones behind a tick box), add and edit a floor in a dialog, archive and unarchive with the `cascade` counts, `ARCHIVE_BLOCKED` in the dialog, delete with `DELETE_BLOCKED` → "Archive instead". `usePropertyWrite` refreshes the area on settle. Kit: `ConfirmDialog`'s `errorAction`, `DoneNotice`, `noticeFrom`; typed fixtures. shadcn `dialog` and `table` added | `054decd` | 329 |
+| 42 | Flats: the list (building, floor, occupancy and archived in the address; who lives there), add under a floor, edit, archive, unarchive, delete; the flat's page with its leases. Kit: `useFormError`, optional fields (`optionalRupeesSchema`, `withoutNulls`, `pickChanged`), `BuildingFloorPicker`, `DetailList`, `LeaseTable`, `RecordNotFound`; warnings carried to the next page | `feat(frontend): flats` | 365 |
+| 43 | Tenants: the list with search, add (with an invite), edit, the tenant's page with their leases, invites, login on and off, archive and unarchive; the public accept-invite page. `useAreaWrite` shared, `DateTime`, `ButtonLink`, account badges | `feat(frontend): tenants and invites` | 420 |
 
 **Next:**
 - **Phase 5 is complete with 38d,** and the real refund run is done (2026-12-23, §9). Its one finding, Razorpay's HTTP 429, is fixed in 38d.
-- **Owner UI track (decided 2026-12-09, planned 2026-12-23):** the Owner UI for the MVP demo, driven by `allowedActions`, `warnings` and `error.details`. Next: **42**, flats (list filtered by building, floor and occupancy with each row's current lease; create under a floor with the `FLAT_NUMBER_IN_BUILDING` warning; edit, archive; detail with the current lease and history), linked from a building's floors. The design is in ARCHITECTURE §8.
+- **Owner UI track (decided 2026-12-09, planned 2026-12-23):** the Owner UI for the MVP demo, driven by `allowedActions`, `warnings` and `error.details`. The design is in ARCHITECTURE §8.
+- **How the UI is built since 42 (fast mode, decided 2026-12-24):** one plan per area, approved once, then the whole group is built. Claude runs the frontend tests, typecheck, lint, format:check and build, and never commits: the report at the end of a group has the test counts, the decisions needed, one click-through list and one commit command per piece. Mutants and race tests only for logic and money. HANDOFF is updated once per group. Claude stops early only for a new library, a backend change, an API gap or anything that could cost money.
+- **Groups:** A = 42–43 (done); **next: B = 44–46, leases**; C = 47–49, invoices, payments, deposits and refunds; D = 50–51, dashboard counts. Then the next areas are planned the same way. Nothing moves to "future work": Phases 6–10 and every open item will be built.
 - Tenant email change is a later piece.
 
 ## 4. Auth design, pieces 1–7 (short)
@@ -532,6 +536,12 @@ Details and reasons are in ARCHITECTURE §1 (locks, "today", money), §2.4–2.7
 - `as const satisfies readonly BuildingField[]`: the list keeps its exact names (for `applyApiError`'s field check) and is checked to hold only real fields (`BUILDING_FIELDS`, 41)
 - Narrowing in a loop: in `buildingChangesOf`, after `if (field === 'addressLine2')`, the `else` branch knows `field` is one of the other five, all strings on both sides, so `changes[field] = values[field]` type-checks (41)
 - An inferred type predicate: `[line1, line2].filter((line) => line !== null)` is `string[]`, not `(string | null)[]`; TypeScript 5.5+ works out the filter's predicate itself (`addressOf`, 41)
+- A mapped type, `{ [K in keyof T]?: NonNullable<T[K]> }`: every field of `T`, optional and without null (`withoutNulls` in `src/lib/forms.ts`, 42)
+- An indexed type, `Flat['floor'] & { archivedAt: string | null }`: another type's field, reused and added to (`FlatDetail`, 42)
+- Two type parameters where one depends on the other, `pickChanged<T, K extends keyof T>(values: T, changed: readonly K[])`: the list may hold only `T`'s own field names (42)
+- `interface TenantListItem extends Tenant` next to `(Lease & { role: LeaseRole })[]`: `extends` names a new shape, `&` adds to one in place (`src/api/tenants.ts`, 43)
+- Taking props from other components: `Omit<LinkProps, 'className'> & VariantProps<typeof buttonVariants>`, so `ButtonLink` accepts what a link does plus the button's looks (43)
+- A list of tuples, `[string, ReactNode][]`: each entry is exactly a label and something renderable (`TenantPage`, 43)
 
 ## 9. Open items and known risks
 
@@ -614,15 +624,10 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
 - **Tenant email change** is a later piece. It is also the fix for a typo'd email stuck on an archived tenant, since there is no tenant hard delete.
 - **Tenant search scans the table** (`ILIKE '%x%'`). Fine at this scale; a `pg_trgm` index if it ever matters.
 - **Test helpers:** older test files keep local copies of `track` / `pauseAfter`; move them to `src/test/raceHelpers.ts` in a later refactor (the lease tests already use it).
-- **For the future frontend:**
-  - show "existing sessions will end within 15 minutes" when disable or archive returns `sessionsRevoked: false`;
-  - after a Redis failure on invite accept, tell the tenant to log in rather than retry the link;
-  - show `warnings`, and show `error.details` next to their fields;
-  - offer "unarchive" on `EMAIL_TAKEN` for an archived tenant;
+- **For the future frontend** (what 39a–43 already do is removed from this list):
   - drive lease and payment buttons from `allowedActions`;
   - show a renewal draft's `activatableFrom` instead of an ACTIVATE button before its window;
   - show the previews (`end-preview`, `back-out-preview`, `activate-preview`) before the write: each issues numbered documents;
-  - on the tenant page, keep `leases` from the GET; writes return only `tenant`;
   - in the portal, a 401 on `/me` means "log in again"; the first ACTIVE or NOTICE item of `/me/leases` is "my home";
   - in the portal, a payment with status `NEEDS_CHECK` shows "Your payment reached the gateway but needs a manual check. Please don't pay again; the Owner will contact you." Only there: an ordinary `FAILED` payment gets no such warning. For a roommate (`payer.isMe` false), name the payer instead of "your";
   - in the portal, on 409 `PAYMENT_NEEDS_CHECK` show its message with a "Pay anyway" button that sends the same request with `confirmNeedsCheck: true`. Never send it the first time;

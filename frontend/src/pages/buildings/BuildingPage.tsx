@@ -7,11 +7,12 @@ import {
   useUnarchiveBuilding,
   type BuildingDetail,
 } from '@/api/property';
+import { ButtonLink } from '@/components/ButtonLink';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { DoneNotice } from '@/components/DoneNotice';
 import { LoadError } from '@/components/LoadError';
 import { Badge } from '@/components/ui/badge';
-import { Button, buttonVariants } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
 import { ApiError } from '@/lib/api';
 import { noticeFrom, type NoticeState } from '@/lib/routeNotice';
 import { plural } from '@/lib/text';
@@ -93,12 +94,9 @@ function BuildingView({ detail }: { detail: BuildingDetail }) {
           </Button>
         ) : (
           <>
-            <Link
-              to={`/buildings/${building.id}/edit`}
-              className={buttonVariants({ variant: 'outline' })}
-            >
+            <ButtonLink to={`/buildings/${building.id}/edit`} variant="outline">
               Edit
-            </Link>
+            </ButtonLink>
             <Button variant="outline" onClick={() => open('archive')}>
               Archive
             </Button>
