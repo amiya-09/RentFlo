@@ -52,8 +52,8 @@ const BADGES = {
   },
   refund: {
     REQUESTED: { label: 'Requested', tone: 'waiting' },
-    PENDING: { label: 'With Razorpay', tone: 'waiting' },
-    PROCESSED: { label: 'Refunded', tone: 'current' },
+    PENDING: { label: 'Pending', tone: 'waiting' },
+    PROCESSED: { label: 'Processed', tone: 'current' },
     FAILED: { label: 'Failed', tone: 'problem' },
   },
   // A tenant's login.

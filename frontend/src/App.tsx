@@ -29,6 +29,8 @@ import LeasePage from '@/pages/leases/LeasePage';
 import LeaseTenantsPage from '@/pages/leases/LeaseTenantsPage';
 import LeasesPage from '@/pages/leases/LeasesPage';
 import NewLeasePage from '@/pages/leases/NewLeasePage';
+import PaymentsPage from '@/pages/payments/PaymentsPage';
+import RecordPaymentPage from '@/pages/payments/RecordPaymentPage';
 import SettingsPage from '@/pages/SettingsPage';
 import EditTenantPage from '@/pages/tenants/EditTenantPage';
 import NewTenantPage from '@/pages/tenants/NewTenantPage';
@@ -75,6 +77,8 @@ export default function App() {
           <Route path="invoices" element={<InvoicesPage />} />
           <Route path="invoices/:id" element={<InvoicePage />} />
           <Route path="invoices/:id/credit-note" element={<CreditNotePage />} />
+          <Route path="invoices/:id/payment" element={<RecordPaymentPage />} />
+          <Route path="payments" element={<PaymentsPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="status" element={<HealthPage />} />
           <Route path="*" element={<NotFoundPage />} />

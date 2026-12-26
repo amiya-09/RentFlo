@@ -9,7 +9,7 @@ import { ApiError } from '@/lib/api';
 import { formatDateTime } from '@/lib/dates';
 import { errorText, isUnsure } from '@/lib/forms';
 import { useRetryAfter } from '@/lib/useRetryAfter';
-import { checkedText } from './leaseText';
+import { checkedText } from '@/pages/payments/paymentText';
 import { isRefusal } from './previews';
 
 // Why a lease can't be activated, ended or changed: the server's message, and the way out when

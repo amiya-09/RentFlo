@@ -5,13 +5,26 @@ import { useCallback, useState } from 'react';
 // gets the first answer back; with a different body, a 400 at `requestId`, which tells the
 // Owner the first attempt was recorded after all (ARCHITECTURE §5 Payments, Refunds).
 //
-// Made once, when the form opens, and kept across every retry of that entry: a double
-// click, or "try again" after no answer, sends the same id. Kept after a refusal too:
-// nothing was recorded under it, so the corrected entry can use it. `renew()` only after a
-// success, when the same form stays open for the next entry, a new payment with a new id.
+// `key` says what is being recorded ("payment:<invoice id>"). The id belongs to the key, not to
+// the open form, and is kept in the tab's sessionStorage until the write is known to have been
+// recorded. So a double click, "try again" after no answer, and also closing the form or
+// reloading the page and typing the payment again, all send the same id. After a refusal too:
+// nothing was recorded under it, so the corrected entry can use it.
+//
+// `release()`, once it's recorded: after a success, or a 400 at `requestId`, which proves an
+// earlier success. The next form opened for the key gets a new id. The open one keeps its own,
+// so nothing sent from it can be a second payment.
 // crypto.randomUUID needs a secure context: https, or localhost in development.
-export function useRequestId(): [string, () => void] {
-  const [id, setId] = useState(() => crypto.randomUUID());
-  const renew = useCallback(() => setId(crypto.randomUUID()), []);
-  return [id, renew];
+export function useRequestId(key: string): [id: string, release: () => void] {
+  const [id] = useState(() => idFor(key));
+  const release = useCallback(() => sessionStorage.removeItem(storageKey(key)), [key]);
+  return [id, release];
+}
+
+const storageKey = (key: string) => `rentflo:request-id:${key}`;
+
+function idFor(key: string): string {
+  const id = sessionStorage.getItem(storageKey(key)) ?? crypto.randomUUID();
+  sessionStorage.setItem(storageKey(key), id);
+  return id;
 }

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import { useInvoice, useVoidInvoice, type InvoiceDetail } from '@/api/invoices';
-import { PAYMENT_METHOD_LABEL } from '@/api/payments';
+import type { PaymentListItem } from '@/api/payments';
 import { ActionDialog } from '@/components/ActionDialog';
 import { ButtonLink } from '@/components/ButtonLink';
 import { DateTime } from '@/components/DateTime';
@@ -25,6 +25,8 @@ import { ApiError } from '@/lib/api';
 import { formatDate, formatMonth } from '@/lib/dates';
 import { formatPaise } from '@/lib/money';
 import { noticeFrom, warningsFrom } from '@/lib/routeNotice';
+import { PaymentActions } from '@/pages/payments/PaymentActions';
+import { PaymentTable } from '@/pages/payments/PaymentTable';
 import { invoiceFor } from './invoiceText';
 
 // GET /invoices/:id: what was billed, what was paid or credited, and what can be done now.
@@ -58,6 +60,16 @@ function InvoiceView({ invoice }: { invoice: InvoiceDetail }) {
   const location = useLocation();
   const [warnings, setWarnings] = useState(() => warningsFrom(location.state));
   const [voiding, setVoiding] = useState(false);
+  // The invoice's own payments don't repeat what they're for; the shared table's rows say it.
+  const { type, status, floor } = invoice;
+  const payments: PaymentListItem[] = invoice.payments.map((payment) => ({
+    ...payment,
+    invoice: { id, number, type, status },
+    lease,
+    flat,
+    floor,
+    building,
+  }));
 
   return (
     <section className="space-y-6">
@@ -75,6 +87,9 @@ function InvoiceView({ invoice }: { invoice: InvoiceDetail }) {
       </div>
 
       <div className="flex flex-wrap gap-2">
+        {can.has('RECORD_PAYMENT') && (
+          <ButtonLink to={`/invoices/${id}/payment`}>Record payment</ButtonLink>
+        )}
         {can.has('ISSUE_CREDIT_NOTE') && (
           <ButtonLink to={`/invoices/${id}/credit-note`} variant="outline">
             Issue credit note
@@ -196,32 +211,9 @@ function InvoiceView({ invoice }: { invoice: InvoiceDetail }) {
         {invoice.payments.length === 0 ? (
           <p className="text-muted-foreground">Nothing has been paid.</p>
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Received</TableHead>
-                <TableHead>From</TableHead>
-                <TableHead>How</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead className="text-right">Amount</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {invoice.payments.map((payment) => (
-                <TableRow key={payment.id}>
-                  <TableCell>
-                    {payment.paidOn === null ? '—' : formatDate(payment.paidOn)}
-                  </TableCell>
-                  <TableCell>{payment.payer?.name ?? '—'}</TableCell>
-                  <TableCell>{PAYMENT_METHOD_LABEL[payment.method]}</TableCell>
-                  <TableCell>
-                    <StatusBadge kind="payment" status={payment.status} />
-                  </TableCell>
-                  <TableCell className="text-right">{formatPaise(payment.amountPaise)}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+          <PaymentActions>
+            {(act) => <PaymentTable payments={payments} show="invoice" act={act} />}
+          </PaymentActions>
         )}
       </section>
 

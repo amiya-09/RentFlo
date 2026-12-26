@@ -9,6 +9,7 @@ import type {
   LeaseDetail,
 } from '@/api/leases';
 import type { PaymentListItem } from '@/api/payments';
+import type { RazorpayRefundView } from '@/api/refunds';
 import type { Building, BuildingDetail, Flat, FlatDetail, Floor } from '@/api/property';
 
 // Typed factories for API rows (ARCHITECTURE §8 Testing): a test names only what matters to
@@ -274,6 +275,7 @@ export function aPayment(overrides: Partial<PaymentListItem> = {}): PaymentListI
     captureResolutionNote: null,
     lateCapture: false,
     refundablePaise: null,
+    captureRefund: null,
     allowedActions: ['REVERSE'],
     createdAt: '2026-12-04T10:00:00.000Z',
     invoice: { id, number, type, status },
@@ -379,6 +381,39 @@ export function aPendingDepositPayment(overrides: Partial<PaymentListItem> = {})
     receiptNumber: null,
     invoice: { id: 'f2', number: 'INV-2026-000002', type: 'DEPOSIT', status: 'ISSUED' },
     allowedActions: ['CHECK'],
+    ...overrides,
+  });
+}
+
+// A deposit's refund through Razorpay, sent.
+export function aRazorpayRefund(overrides: Partial<RazorpayRefundView> = {}): RazorpayRefundView {
+  return {
+    id: '0190b5a0-0000-7000-8000-00000000bb01',
+    number: 'RFD-2026-000001',
+    state: 'PROCESSED',
+    amountPaise: 1_000_000,
+    sourcePaymentId: '0190b5a0-0000-7000-8000-00000000aa01',
+    razorpayRefundId: 'rfnd_1',
+    failureReason: null,
+    returnedAsCredit: false,
+    requestedAt: '2026-12-26T10:00:00.000Z',
+    processedAt: '2026-12-26T10:00:01.000Z',
+    failedAt: null,
+    ...overrides,
+  };
+}
+
+// Razorpay took ₹4,000 of a ₹5,000 order, so none of it was counted.
+export function aCaptureProblem(overrides: Partial<PaymentListItem> = {}): PaymentListItem {
+  return aPayment({
+    method: 'RAZORPAY',
+    status: 'FAILED',
+    amountPaise: 500_000,
+    appliedPaise: 0,
+    paidOn: null,
+    receiptNumber: null,
+    captureProblem: 'Razorpay captured ₹4,000, not ₹5,000.',
+    allowedActions: ['RESOLVE_CAPTURE_PROBLEM', 'REFUND_CAPTURE_PROBLEM'],
     ...overrides,
   });
 }

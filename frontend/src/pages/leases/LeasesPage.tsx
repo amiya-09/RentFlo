@@ -1,11 +1,11 @@
-import { Link, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { allItems } from '@/api/common';
 import { useLeases } from '@/api/leases';
 import { ButtonLink } from '@/components/ButtonLink';
 import { LeaseTable } from '@/components/LeaseTable';
 import { LoadError } from '@/components/LoadError';
 import { LoadMore } from '@/components/LoadMore';
-import { cn } from '@/lib/utils';
+import { ViewNav } from '@/components/ViewNav';
 import { LEASE_VIEWS } from './leaseViews';
 
 // GET /leases, one view at a time. The view is in the address (?view=), so the dashboard's
@@ -24,21 +24,12 @@ export default function LeasesPage() {
           New lease
         </ButtonLink>
       </div>
-      <nav aria-label="Which leases" className="flex flex-wrap gap-1">
-        {LEASE_VIEWS.map(({ name, label }) => (
-          <Link
-            key={name}
-            to={name === 'all' ? '/leases' : `/leases?view=${name}`}
-            aria-current={name === view.name ? 'page' : undefined}
-            className={cn(
-              'rounded-lg px-3 py-1.5 text-sm hover:bg-muted',
-              name === view.name && 'bg-muted font-medium',
-            )}
-          >
-            {label}
-          </Link>
-        ))}
-      </nav>
+      <ViewNav
+        label="Which leases"
+        views={LEASE_VIEWS}
+        current={view.name}
+        hrefOf={(name) => (name === 'all' ? '/leases' : `/leases?view=${name}`)}
+      />
 
       {list.data === undefined ? (
         list.isError ? (

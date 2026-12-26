@@ -1,20 +1,12 @@
 import { Link } from 'react-router-dom';
 import type { LeaseDetail } from '@/api/leases';
-import { PAYMENT_METHOD_LABEL } from '@/api/payments';
 import { DetailList } from '@/components/DetailList';
 import { InvoiceTable } from '@/components/InvoiceTable';
 import { StatusBadge } from '@/components/StatusBadge';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
-import { formatDate } from '@/lib/dates';
 import { formatPaise } from '@/lib/money';
 import { plural } from '@/lib/text';
+import { PaymentActions } from '@/pages/payments/PaymentActions';
+import { PaymentTable } from '@/pages/payments/PaymentTable';
 
 // The lease's money: deposit, credit, what's owed, and the latest invoices and payments (the
 // API sends the newest 12 of each).
@@ -80,38 +72,16 @@ export function LeaseMoney({ lease }: { lease: LeaseDetail }) {
         {lease.payments.length === 0 ? (
           <p className="text-muted-foreground">Nothing has been paid.</p>
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Received</TableHead>
-                <TableHead>From</TableHead>
-                <TableHead>How</TableHead>
-                <TableHead>On</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead className="text-right">Amount</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {lease.payments.map((payment) => (
-                <TableRow key={payment.id}>
-                  <TableCell>
-                    {payment.paidOn === null ? '—' : formatDate(payment.paidOn)}
-                  </TableCell>
-                  <TableCell>{payment.payer?.name ?? '—'}</TableCell>
-                  <TableCell>{PAYMENT_METHOD_LABEL[payment.method]}</TableCell>
-                  <TableCell>
-                    <Link to={`/invoices/${payment.invoice.id}`} className="underline">
-                      {payment.invoice.number}
-                    </Link>
-                  </TableCell>
-                  <TableCell>
-                    <StatusBadge kind="payment" status={payment.status} />
-                  </TableCell>
-                  <TableCell className="text-right">{formatPaise(payment.amountPaise)}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+          <>
+            <PaymentActions>
+              {(act) => <PaymentTable payments={lease.payments} show="lease" act={act} />}
+            </PaymentActions>
+            <p className="text-sm">
+              <Link to={`/payments?view=all&leaseId=${lease.id}`} className="underline">
+                All payments of this lease
+              </Link>
+            </p>
+          </>
         )}
       </section>
     </>

@@ -7,4 +7,5 @@ import { afterEach } from 'vitest';
 // they're off here (tests import describe/it/expect), so it's done explicitly.
 afterEach(() => {
   cleanup();
+  sessionStorage.clear(); // request ids of forms one test left unfinished (useRequestId)
 });

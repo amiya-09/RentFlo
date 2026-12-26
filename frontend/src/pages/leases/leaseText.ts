@@ -6,7 +6,6 @@ import type {
   InviteResult,
   LeaseDetail,
 } from '@/api/leases';
-import type { CheckedPayment } from '@/api/payments';
 import { formatDate } from '@/lib/dates';
 import { formatPaise } from '@/lib/money';
 import { joinList } from '@/lib/text';
@@ -119,21 +118,4 @@ export function depositChangedText(change: DepositChange): string {
       ? []
       : [`Credit paid ${formatPaise(sum(creditApplied))} of ${numbers(creditApplied)}.`]),
   ].join(' ');
-}
-
-// What Razorpay said about one payment in progress. `releasableAt` is already formatted, or
-// null while the Owner's time zone isn't known.
-export function checkedText(checked: CheckedPayment, releasableAt: string | null): string {
-  const { payment } = checked;
-  const what = `${payment.payer?.name ?? 'The tenant'}'s payment of ${formatPaise(payment.amountPaise)} on ${payment.invoice.number}`;
-  switch (checked.outcome) {
-    case 'IN_PROGRESS':
-      return `${what} hasn't finished. Check again ${releasableAt === null ? 'later' : `after ${releasableAt}`}: by then it can be let go.`;
-    case 'PAID':
-      return `${what} has arrived.`;
-    case 'NOT_PAID':
-      return `${what} wasn't made, so it's no longer in the way.${payment.failureReason === null ? '' : ` Reason: ${payment.failureReason}`}`;
-    case 'CAPTURE_PROBLEM':
-      return `${what} reached Razorpay but couldn't be recorded: ${payment.captureProblem ?? 'the reason is on the payment'}`;
-  }
 }

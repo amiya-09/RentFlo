@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockApi } from '@/test/mockApi';
 import { TEST_OWNER } from '@/test/renderWithApp';
 import { refusal, sessionReply } from '@/test/replies';
-import { ApiError, NetworkError, apiFetch } from './api';
+import { ApiError, NetworkError, apiFetch, apiFile } from './api';
 import { forgetSession, getAccessToken, login, onSessionEnded, refreshSession } from './session';
 
 const PAGE = { items: [], nextCursor: null };
@@ -191,5 +191,26 @@ describe('apiFetch: 401 → refresh → send again, once', () => {
       ['/api/v1/auth/refresh', undefined],
       ['/api/v1/buildings', 'Bearer token-new'],
     ]);
+  });
+});
+
+describe('apiFile: a receipt', () => {
+  it('sends the token, refreshes an old one, and gives the bytes', async () => {
+    await loggedInWith('token-old');
+    const api = mockApi({
+      'GET /api/v1/payments/p1/receipt': [refusal(401, 'TOKEN_EXPIRED'), { text: '%PDF-1.7' }],
+      'POST /api/v1/auth/refresh': sessionReply(TEST_OWNER, 'token-new'),
+    });
+    const file = await apiFile('/payments/p1/receipt');
+    expect(await file.text()).toBe('%PDF-1.7');
+    expect(api.requests.at(-1)?.headers).toMatchObject({
+      authorization: 'Bearer token-new',
+      accept: 'application/pdf, application/json',
+    });
+  });
+
+  it('a refusal is still the API`s own error', async () => {
+    mockApi({ 'GET /api/v1/payments/p1/receipt': refusal(404, 'NOT_FOUND', 'No receipt') });
+    await expect(apiFile('/payments/p1/receipt')).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 });

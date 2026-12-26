@@ -19,7 +19,7 @@ describe('StatusBadge', () => {
     // The same value, a different meaning: the kind decides the word.
     [{ kind: 'payment', status: 'PENDING' }, 'Awaiting payment'],
     [{ kind: 'deposit', status: 'PENDING' }, 'Not fully collected'],
-    [{ kind: 'refund', status: 'PENDING' }, 'With Razorpay'],
+    [{ kind: 'refund', status: 'PENDING' }, 'Pending'],
     [{ kind: 'deposit', status: 'IN_SETTLEMENT' }, 'Being settled'],
   ])('%j reads "%s"', (props, label) => {
     render(<StatusBadge {...props} />);

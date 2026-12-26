@@ -1,4 +1,4 @@
-import { API_BASE_URL, ApiError, sendRequest, type ApiRequestOptions } from './http';
+import { API_BASE_URL, ApiError, sendForFile, sendRequest, type ApiRequestOptions } from './http';
 import { endSession, getAccessToken, refreshSession } from './session';
 
 // What screens use. One import for the call and the errors they catch.
@@ -29,10 +29,24 @@ function withToken(options: ApiRequestOptions, token: string | null): ApiRequest
 // so nothing was written. If the token changed while this request was out (another request
 // already refreshed), it's simply sent again with the new one. If the session is over, the
 // app goes to the login page (endSession) and the 401 is thrown.
-export async function apiFetch<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+export function apiFetch<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+  return asUser((withAuth) => sendRequest<T>(path, withAuth), path, options);
+}
+
+// A file, such as a receipt. A plain link can't send the access token, so the page fetches the
+// bytes and saves them itself (saveFile.ts).
+export function apiFile(path: string, options: ApiRequestOptions = {}): Promise<Blob> {
+  return asUser((withAuth) => sendForFile(path, withAuth), path, options);
+}
+
+async function asUser<T>(
+  send: (options: ApiRequestOptions) => Promise<T>,
+  path: string,
+  options: ApiRequestOptions,
+): Promise<T> {
   const sentToken = getAccessToken();
   try {
-    return await sendRequest<T>(path, withToken(options, sentToken));
+    return await send(withToken(options, sentToken));
   } catch (err) {
     const refreshable =
       err instanceof ApiError &&
@@ -54,7 +68,7 @@ export async function apiFetch<T>(path: string, options: ApiRequestOptions = {})
       }
     }
     // The second answer is final, whatever it is: no loop.
-    return sendRequest<T>(path, withToken(options, getAccessToken()));
+    return send(withToken(options, getAccessToken()));
   }
 }
 

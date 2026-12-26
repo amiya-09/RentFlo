@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { DepositChange } from '@/api/leases';
-import { aLeaseDetail, anEndedLease, aPendingDepositPayment } from '@/test/fixtures';
+import { aLeaseDetail, anEndedLease } from '@/test/fixtures';
 import { depositChangeSchema, depositChangeText } from './depositChange';
-import { aboutTheirLease, checkedText, depositChangedText, endedText } from './leaseText';
+import { aboutTheirLease, depositChangedText, endedText } from './leaseText';
 
 const deposit = (balancePaise: number, status: 'PENDING' | 'HELD' = 'HELD', credit = 0) => {
   const lease = aLeaseDetail();
@@ -124,24 +124,6 @@ describe('what ending did', () => {
       'Ended the lease, with 20 Dec 2026 as its last day.',
     );
   });
-});
-
-it('a payment that failed gives the reason Razorpay gave', () => {
-  const payment = aPendingDepositPayment({ failureReason: 'Card declined' });
-  expect(checkedText({ payment, outcome: 'NOT_PAID', releasableAt: null }, null)).toMatch(
-    /no longer in the way\. Reason: Card declined$/,
-  );
-});
-
-it.each([
-  ['PAID', 'has arrived.'],
-  ['NOT_PAID', "wasn't made, so it's no longer in the way."],
-  ['CAPTURE_PROBLEM', "reached Razorpay but couldn't be recorded: Invoice is void"],
-] as const)('a checked payment: %s', (outcome, text) => {
-  const payment = aPendingDepositPayment({ captureProblem: 'Invoice is void' });
-  expect(checkedText({ payment, outcome, releasableAt: null }, null)).toBe(
-    `Priya Sharma's payment of ₹10,000 on INV-2026-000002 ${text}`,
-  );
 });
 
 describe('aboutTheirLease', () => {

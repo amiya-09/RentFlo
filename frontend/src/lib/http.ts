@@ -126,17 +126,10 @@ export function apiUrl(path: string, query: Record<string, QueryValue> = {}): st
   return `${API_PREFIX}${path}${search === '' ? '' : `?${search}`}`;
 }
 
-// Calls the API and returns its JSON body as `T`. A generic: the caller names the type it
-// expects, `sendRequest<Building>('/buildings/…')`, and gets a Promise<Building> back.
-//
-// `T` is trusted, not checked: the body is not validated at runtime, because the types are
-// written to mirror the backend's views (ARCHITECTURE §8). Errors are the exception (above).
-//
-// Throws ApiError for any non-2xx answer, NetworkError when there was no answer, and lets an
-// AbortError through unchanged so TanStack Query can tell a cancelled query from a failed one.
-// Screens call apiFetch (api.ts), which adds the access token; only session.ts calls this
-// directly, for the /auth requests that work by the refresh cookie.
-export async function sendRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+// One request, its answer not read yet. Throws ApiError for any non-2xx answer, NetworkError when
+// there was no answer, and lets an AbortError through unchanged so TanStack Query can tell a
+// cancelled query from a failed one.
+async function send(path: string, options: ApiRequestOptions): Promise<Response> {
   const { method = 'GET', body, query, headers = {}, signal } = options;
   const init: RequestInit = {
     method,
@@ -163,14 +156,39 @@ export async function sendRequest<T>(path: string, options: ApiRequestOptions = 
     }
     throw err;
   }
-
   if (!res.ok) {
     throw await toApiError(res);
   }
+  return res;
+}
+
+// Calls the API and returns its JSON body as `T`. A generic: the caller names the type it
+// expects, `sendRequest<Building>('/buildings/…')`, and gets a Promise<Building> back.
+//
+// `T` is trusted, not checked: the body is not validated at runtime, because the types are
+// written to mirror the backend's views (ARCHITECTURE §8). Errors are the exception (above).
+//
+// Screens call apiFetch (api.ts), which adds the access token; only session.ts calls this
+// directly, for the /auth requests that work by the refresh cookie.
+export async function sendRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+  const res = await send(path, options);
   if (res.status === 204) {
     // No body. Callers of a 204 endpoint ask for `apiFetch<void>`, so this cast is honest
     // there; it's the one place `T` is chosen without a body to back it.
     return undefined as T;
   }
   return (await res.json()) as T;
+}
+
+// The same for an endpoint that answers with a file: a Blob is its bytes. A refusal is still JSON.
+export async function sendForFile(path: string, options: ApiRequestOptions = {}): Promise<Blob> {
+  const res = await send(path, {
+    ...options,
+    headers: { ...options.headers, Accept: 'application/pdf, application/json' },
+  });
+  try {
+    return await res.blob();
+  } catch (err) {
+    throw err instanceof TypeError ? new NetworkError(err) : err; // the connection broke halfway
+  }
 }

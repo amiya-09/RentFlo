@@ -2303,6 +2303,10 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 150. A credit note has no `requestId`. What does the page do when it gets no answer, and why not simply let the Owner press the button again?
 151. The button is disabled while a request is out. How could a double click still have sent a charge twice, and what stops it?
 152. After a payment, which cached screens can still be trusted? How does one rule cover them all?
+153. The Owner records a payment, the answer is lost, they reload the page and type it again. Why is it recorded once? What if they type a different amount?
+154. When does a request id change, and why not after a refusal?
+155. Razorpay answers 429 while the Owner checks a payment. What does the screen say, and why is "failed" wrong?
+156. Why does the result of "Check payment" stay in a dialog instead of on the row?
 
 ## 8. Frontend (the Owner UI track, from piece 39a)
 
@@ -2370,7 +2374,7 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
 - **`ConfirmDialog`** (Base UI's AlertDialog): the parent opens it; `onConfirm` returns a promise. While it's out, both buttons are disabled and Escape is ignored, so the dialog can't close on an answer nobody would see. Success closes it; a refusal keeps it open with the reason (`errorText`) and a Retry-After countdown; each opening starts clean. `errorAction` (piece 41) puts a button under a refusal that has its own way out (`DELETE_BLOCKED` → "Archive instead"); it's given the error and returns the button or null.
 - **`DoneNotice` and `noticeFrom`** (piece 41): "it's done" with `role="status"`, for a result the page doesn't show by itself (what an archive took with it). An action that ends on another page hands its notice over in the router's history state, `navigate(to, { state: { notice } })`; `noticeFrom(location.state)` checks the shape, since that state is `unknown`.
 - **`useRequestId`:** a uuid made when the form opens (`crypto.randomUUID`, which needs https or localhost), kept across retries and after a refusal (nothing was recorded under it), renewed only after a success. The same id with another body is the API's 400 at `requestId`, which then tells the Owner the first attempt was recorded (§5 Payments).
-- **`StatusBadge kind=… status=…`:** a word and a colour per status. The kind is needed because one value means different things (PENDING: "Awaiting payment", "Not fully collected", "With Razorpay"). The table is checked against the status lists in `api/statuses.ts` with `satisfies`, so a new status is a type error until it has a word.
+- **`StatusBadge kind=… status=…`:** a word and a colour per status. The kind is needed because one value means different things (PENDING: "Awaiting payment", "Not fully collected", "Pending"). The table is checked against the status lists in `api/statuses.ts` with `satisfies`, so a new status is a type error until it has a word.
 - **`useFormError`** (piece 42): what every form does around its request: clear the last refusal, send, put a new refusal under its fields or in `banner`, and count a Retry-After down. `placeRefusal` lets a form show one its own way (`FLAT_NUMBER_TAKEN` under the number). The forms from pieces 39–41 keep their own copies of this.
 - **Optional fields** (piece 42, `lib/forms.ts`): `optionalRupeesSchema`, `optionalWholeNumberSchema` and `optionalTextSchema` turn a blank into `null`. Then `withoutNulls` builds a POST (blank = left out) and `pickChanged` a PATCH (only changed fields; blank = `null` = clear it).
 - **`usePagedList` + `LoadMore`:** a cursor-paged list as one infinite query. The filters are part of the cache key (another filter is another list) and are sent with every page; `nextCursor: null` ends it. A failed next page keeps the rows shown and offers Try again.
@@ -2467,6 +2471,17 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
 - **Generate rent** (`/leases/:id/rent`) offers only the lease's months without an invoice, up to this month or the move-out's, oldest first. Waived months are listed with the way out: a charge.
 - **Raise a charge** (`/leases/:id/charge`): 1 to 20 lines with a running total in paise. The total must fit in one invoice, not only each line.
 - **A warning that asks for something has a button for it** (`WarningsNotice`'s `leaseId`): `UNBILLED_MONTHS` and `BACKDATED_START` lead to Generate rent, `MONTH_BILLED_SHORT` and `RENT_MONTH_WAIVED` to Raise a charge. When a renewal is activated, the warnings about the lease that ended lead to that lease (`aboutTheirLease`).
+
+**Payments** (piece 48; `src/pages/payments/`, `src/pages/refunds/refundText.ts`, `api/payments.ts`, `api/refunds.ts`)
+- **A payment is recorded once** (`useRequestId(key)`). The id belongs to what is being recorded (`payment:<invoice id>`), not to the open form, and stays in the tab's `sessionStorage` until the write is known to have been recorded. A double click, "try again" after no answer, reopening the form and reloading the page all send the same id, and the API answers with the first payment (`created: false`, shown as "had been recorded already"). A refusal keeps the id: nothing was recorded under it.
+- **The same id with something else in it** is the API's 400 at `requestId`: the earlier try was recorded after all. The form stops, says so and links to the invoice; the next form opened gets a new id.
+- **The amount isn't filled in**, because a number nobody read would be recorded. "All of it" fills in `availablePaise`. `paymentEffect` says what the amount will do: what stays owed, and what becomes credit.
+- **`PaymentActions` wraps the list instead of being in it.** After an action the row may leave the list (a capture problem dealt with), and the dialog with the answer must not go with it.
+- **"Check payment" and "Check refund"** ask at the click and show the answer in `CheckDialog`. `GATEWAY_BUSY` and `GATEWAY_ERROR` say "Try again later", with the button counting down: they say nothing about the payment.
+- **Refund states** are Requested, Pending, Processed and Failed, each with what it means for the money (`stateText`). "Sent back" is said only for Processed. Failed gives Razorpay's reason and where the money is now. A refund recorded but not sent (`RAZORPAY_BUSY`, `RAZORPAY_NO_ANSWER`) is Requested, with the server's warning under it.
+- **A capture problem reads "Needs you", not "Failed"**: the tenant's money has gone. Its refund's state and check come from `captureRefund`.
+- **Receipts:** a link can't send the access token, so `apiFile` fetches the PDF (with the same refresh after a 401 as `apiFetch`) and `saveFile` saves it as `<receiptNumber>.pdf`. A payment that was undone says "Receipt (reversed)", as the PDF is stamped.
+- **The payments list** starts with "Money received", without what deposits and credit paid (`internal: false`): that money had arrived before.
 
 **Testing** (piece 39a)
 - Vitest in jsdom (`vite.config.ts`'s `test` block), Testing Library and user-event, jest-dom's matchers (`src/test/setup.ts`).
