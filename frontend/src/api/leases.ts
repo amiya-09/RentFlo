@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/api';
 import { usePagedList, type Warning } from './common';
-import type { InvoiceListItem, InvoiceSummary } from './invoices';
+import type { InvoiceListItem, InvoiceSummary, InvoiceType } from './invoices';
 import type { PaymentListItem } from './payments';
 import type { AccountStatus, DepositStatus, LeaseStatus } from './statuses';
 
@@ -184,4 +184,99 @@ export function useCancelLease(id: string) {
   return useLeaseWrite(() =>
     apiFetch<{ lease: LeaseDetail }>(`/leases/${id}/cancel`, { method: 'POST' }),
   );
+}
+
+// ── Activate, notice, renew (piece 45) ──
+
+// What ending a lease's rent on a given day writes, before it's written: the preview of
+// ending it, and of activating the renewal that ends it.
+export interface MoveOutPreview {
+  creditNotes: {
+    invoiceId: string;
+    number: string; // of the invoice being credited
+    month: string; // YYYY-MM
+    amountPaise: number;
+    alreadyCreditedPaise: number;
+    reason: string;
+  }[];
+  newInvoices: { type: InvoiceType; month: string; description: string; amountPaise: number }[];
+  depositInvoiceToClose: { id: string; number: string; unpaidPaise: number } | null;
+}
+
+// The same, once written.
+export interface MoveOutDocuments {
+  creditNotes: {
+    id: string;
+    number: string;
+    invoiceId: string;
+    amountPaise: number;
+    reason: string;
+  }[];
+  invoices: { id: string; type: InvoiceType; month: string; amountPaise: number }[];
+  closedInvoice: { id: string; number: string; unpaidPaise: number } | null;
+}
+
+// How the old lease's deposit covers the renewal's. All zero but `required` and `billed` for a
+// lease that renews nothing.
+export interface DepositSplit {
+  carriedOverPaise: number;
+  requiredPaise: number;
+  intoDepositPaise: number;
+  billedPaise: number;
+  toCreditPaise: number;
+}
+
+export interface ActivatePreview {
+  previousLease: ({ id: string; lastDay: string } & MoveOutPreview) | null; // a renewal only
+  deposit: DepositSplit;
+  credit: { carriedOverPaise: number };
+  rent: { month: string; amountPaise: number } | null; // this month's, billed by activating
+  warnings: Warning[];
+}
+
+export type InviteResult =
+  'SENT' | 'NOT_SENT' | 'ALREADY_INVITED' | 'HAS_ACCOUNT' | 'LOGIN_DISABLED';
+
+export interface ActivatedLease extends SavedLease {
+  invites: { tenantId: string; name: string; result: InviteResult }[]; // primary first
+  previousLease: { id: string; moveOut: MoveOutDocuments } | null;
+  transfer: {
+    deposit: DepositSplit;
+    credit: { carriedOverPaise: number };
+    topUpInvoice: { id: string; number: string; amountPaise: number } | null;
+  } | null;
+}
+
+// `gcTime: 0`: a preview is forgotten as soon as its page closes, so the next visit never
+// starts from an old one.
+export function useActivatePreview(id: string) {
+  return useQuery({
+    queryKey: [...LEASES_KEY, 'activate-preview', id],
+    queryFn: ({ signal }) =>
+      apiFetch<ActivatePreview>(`/leases/${id}/activate-preview`, { signal }),
+    gcTime: 0,
+  });
+}
+
+export function useActivateLease(id: string) {
+  return useLeaseWrite(() =>
+    apiFetch<ActivatedLease>(`/leases/${id}/activate`, { method: 'POST' }),
+  );
+}
+
+export function useRecordNotice(id: string) {
+  return useLeaseWrite((body: { moveOutDate: string }) =>
+    apiFetch<SavedLease>(`/leases/${id}/notice`, { method: 'POST', body }),
+  );
+}
+
+export function useWithdrawNotice(id: string) {
+  return useLeaseWrite(() =>
+    apiFetch<SavedLease>(`/leases/${id}/withdraw-notice`, { method: 'POST' }),
+  );
+}
+
+// Answers with the new draft, not with the lease that was renewed.
+export function useRenewLease(id: string) {
+  return useLeaseWrite(() => apiFetch<SavedLease>(`/leases/${id}/renew`, { method: 'POST' }));
 }

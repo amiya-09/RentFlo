@@ -1,9 +1,11 @@
 import { useState } from 'react';
-import { Link, useLocation, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   ROLE_LABEL,
   useCancelLease,
   useLease,
+  useRenewLease,
+  useWithdrawNotice,
   type LeaseDetail,
   type LeaseEndReason,
 } from '@/api/leases';
@@ -29,10 +31,11 @@ import { ApiError } from '@/lib/api';
 import { formatDate, termLength } from '@/lib/dates';
 import { formatPaise } from '@/lib/money';
 import { formatPhone } from '@/lib/phone';
-import { noticeFrom, warningsFrom } from '@/lib/routeNotice';
+import { noticeFrom, warningsFrom, type NoticeState } from '@/lib/routeNotice';
 import { plural } from '@/lib/text';
 import { floorName } from '@/pages/buildings/names';
 import { LeaseMoney } from './LeaseMoney';
+import { whyNotActivatable } from './leaseText';
 
 // GET /leases/:id: the terms, the people, the money, and what can be done now.
 export default function LeasePage() {
@@ -73,7 +76,7 @@ function whyEnded(reason: LeaseEndReason, note: string | null): string {
   return note === null || reason === 'RENEWED' ? text : `${text}: ${note}`;
 }
 
-type Dialog = 'cancel' | null;
+type Dialog = 'cancel' | 'withdraw' | 'renew' | null;
 
 function LeaseView({ lease }: { lease: LeaseDetail }) {
   const { id, flat, floor, building, previousLease, renewedBy } = lease;
@@ -82,10 +85,15 @@ function LeaseView({ lease }: { lease: LeaseDetail }) {
   const [notice, setNotice] = useState(() => noticeFrom(location.state));
   const [warnings, setWarnings] = useState(() => warningsFrom(location.state));
   const [dialog, setDialog] = useState<Dialog>(null);
+  const navigate = useNavigate();
   const cancel = useCancelLease(id);
+  const withdraw = useWithdrawNotice(id);
+  const renew = useRenewLease(id);
+  const notYet = whyNotActivatable(lease);
 
   function open(next: Dialog) {
     setNotice(null);
+    setWarnings([]);
     setDialog(next);
   }
   const onOpenChange = (isOpen: boolean) => {
@@ -112,6 +120,7 @@ function LeaseView({ lease }: { lease: LeaseDetail }) {
       </div>
 
       <div className="flex flex-wrap gap-2">
+        {can.has('ACTIVATE') && <ButtonLink to={`/leases/${id}/activate`}>Activate</ButtonLink>}
         {can.has('UPDATE') && (
           <ButtonLink to={`/leases/${id}/edit`} variant="outline">
             Edit
@@ -122,6 +131,22 @@ function LeaseView({ lease }: { lease: LeaseDetail }) {
             Change tenants
           </ButtonLink>
         )}
+        {can.has('RECORD_NOTICE') && (
+          <ButtonLink to={`/leases/${id}/notice`} variant="outline">
+            Record notice
+          </ButtonLink>
+        )}
+        {can.has('WITHDRAW_NOTICE') && (
+          <Button variant="outline" onClick={() => open('withdraw')}>
+            Withdraw notice
+          </Button>
+        )}
+        {/* The server lists RENEW even when there is a renewal; its link is below then. */}
+        {can.has('RENEW') && renewedBy === null && (
+          <Button variant="outline" onClick={() => open('renew')}>
+            Renew
+          </Button>
+        )}
         {can.has('CANCEL') && (
           <Button variant="ghost" className="text-destructive" onClick={() => open('cancel')}>
             Cancel draft
@@ -129,6 +154,7 @@ function LeaseView({ lease }: { lease: LeaseDetail }) {
         )}
       </div>
 
+      {notYet !== null && <p className="text-sm text-muted-foreground">{notYet}</p>}
       <DoneNotice message={notice} />
       <WarningsNotice warnings={warnings} onDismiss={() => setWarnings([])} />
 
@@ -144,17 +170,10 @@ function LeaseView({ lease }: { lease: LeaseDetail }) {
             'Term',
             `${formatDate(lease.startDate)} – ${formatDate(lease.endDate)} (${termLength(lease.startDate, lease.endDate)})`,
           ],
-          ...(lease.moveOutDate === null
-            ? []
-            : [['Last day', formatDate(lease.moveOutDate)] satisfies [string, string]]),
-          ...(lease.endReason === null
-            ? []
-            : [
-                ['Why it ended', whyEnded(lease.endReason, lease.endNote)] satisfies [
-                  string,
-                  string,
-                ],
-              ]),
+          lease.moveOutDate === null ? null : ['Last day', formatDate(lease.moveOutDate)],
+          lease.endReason === null
+            ? null
+            : ['Why it ended', whyEnded(lease.endReason, lease.endNote)],
           ['Monthly rent', formatPaise(lease.monthlyRentPaise)],
           ['Deposit', lease.depositPaise === 0 ? 'No deposit' : formatPaise(lease.depositPaise)],
           ['Notice period', plural(lease.noticePeriodDays, 'day')],
@@ -239,6 +258,35 @@ function LeaseView({ lease }: { lease: LeaseDetail }) {
         onConfirm={async () => {
           await cancel.mutateAsync(undefined);
           setNotice('Cancelled the draft.');
+        }}
+      />
+      <ConfirmDialog
+        open={dialog === 'withdraw'}
+        onOpenChange={onOpenChange}
+        title="Withdraw the notice?"
+        description="The tenants are staying: the lease goes back to active, with no last day, and rent is billed every month again."
+        confirmLabel="Withdraw notice"
+        pendingLabel="Withdrawing…"
+        onConfirm={async () => {
+          const result = await withdraw.mutateAsync(undefined);
+          setNotice('Withdrew the notice. The lease is active again.');
+          setWarnings(result.warnings);
+        }}
+      />
+      <ConfirmDialog
+        open={dialog === 'renew'}
+        onOpenChange={onOpenChange}
+        title="Make a renewal draft?"
+        description={`It copies this lease's tenants, rent, deposit and terms, and starts the day after this lease's last day (${formatDate(lease.moveOutDate ?? lease.endDate)}). You can change everything but the flat before activating it. Nothing happens to this lease until then.`}
+        confirmLabel="Make the draft"
+        pendingLabel="Making it…"
+        onConfirm={async () => {
+          const result = await renew.mutateAsync(undefined);
+          const state: NoticeState = {
+            notice: 'Made the renewal draft. Check its dates, rent and deposit.',
+            warnings: result.warnings,
+          };
+          navigate(`/leases/${result.lease.id}`, { state });
         }}
       />
     </section>

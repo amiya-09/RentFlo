@@ -2295,6 +2295,8 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 142. A flat's usual rent fills in the new lease's form. What must happen when the Owner picks another flat after typing a rent, and how does the form tell the two cases apart?
 143. Every lease write answers with the whole lease. What does the frontend do with it, and why not just refetch?
 144. Why does the "End lease" page check `allowedActions` once instead of on every render?
+145. Activating a lease gets no answer. Why is "try again" the wrong thing to say, and how does the page find out what happened?
+146. Why does the activation page read a preview the server will work out again anyway?
 
 ## 8. Frontend (the Owner UI track, from piece 39a)
 
@@ -2427,6 +2429,16 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
 - **Editing sends only the changed terms.** The flat never changes, and the tenants have a page of their own because the API replaces a whole roster at once.
 - **The lease's page** shows a button only for an action the server listed. Money (what's owed, deposit, credit, the latest invoices and payments) shows once the lease has been active.
 - **Zod 4 refuses `.pick()` on an object with a `.refine()`** (the rule might need a field that was left out), and throws when the module loads, so the whole app would have failed to start. `rosterSchema` is picked from the plain object, and the date rule is added after.
+
+**Leases II: activate, notice, renew** (piece 45; `ActivateLeasePage`, `LeaseNoticePage`, dialogs on `LeasePage`)
+- **Activating shows `activate-preview` first:** the deposit and rent that will be billed, and for a renewal what ending the current lease writes (`MoveOutPlan`), what moves across and the top-up. It's a page, not a dialog: it issues numbered invoices and there's a lot to read. The button is off while the preview is being read again.
+- **A preview is never kept** (`gcTime: 0`), so a page can't open on last week's numbers. The server plans again under its locks anyway.
+- **Afterwards** the lease's page says what happened to each tenant's invite (`activatedText`). One that couldn't be sent says where to send it again; the lease is active either way.
+- **`LeaseRefusal`** shows a refused preview or write: the server's message, with a link when the code has a way out (`TERM_ENDED` → edit the draft, `NO_PRIMARY_TENANT` → change tenants, `FLAT_OCCUPIED` → the flat).
+- **No answer, or a 5xx, from one of these writes** says "we couldn't tell if that was saved", never "try again". The error also reads the preview again, so if the write had gone through, the page says so ("This lease is ACTIVE…").
+- **A renewal draft with no Activate button says why:** the day it can be activated from (`activatableFrom`), or that the lease it renews has already ended.
+- **Notice** suggests the earliest day the lease asks for, counted from today in the Owner's time zone as the server does. An earlier day is allowed, and the server's warning follows to the lease's page.
+- **Withdraw and renew are dialogs.** Renew leads to the new draft. The server lists `RENEW` even when there's a renewal already, so the page shows the link to it instead of the button.
 
 **Testing** (piece 39a)
 - Vitest in jsdom (`vite.config.ts`'s `test` block), Testing Library and user-event, jest-dom's matchers (`src/test/setup.ts`).

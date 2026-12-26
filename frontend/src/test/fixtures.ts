@@ -1,6 +1,6 @@
 import type { TenantDetail } from '@/api/tenants';
 import type { InvoiceListItem } from '@/api/invoices';
-import type { Lease, LeaseDetail } from '@/api/leases';
+import type { ActivatedLease, ActivatePreview, Lease, LeaseDetail } from '@/api/leases';
 import type { PaymentListItem } from '@/api/payments';
 import type { Building, BuildingDetail, Flat, FlatDetail, Floor } from '@/api/property';
 
@@ -247,4 +247,53 @@ export function aPayment(overrides: Partial<PaymentListItem> = {}): PaymentListI
     building,
     ...overrides,
   };
+}
+
+// Activating an ordinary draft: its whole deposit is billed, and this month's rent.
+export function anActivatePreview(overrides: Partial<ActivatePreview> = {}): ActivatePreview {
+  return {
+    previousLease: null,
+    deposit: {
+      carriedOverPaise: 0,
+      requiredPaise: 3_000_000,
+      intoDepositPaise: 0,
+      billedPaise: 3_000_000,
+      toCreditPaise: 0,
+    },
+    credit: { carriedOverPaise: 0 },
+    rent: { month: '2026-12', amountPaise: 1_500_000 },
+    warnings: [],
+    ...overrides,
+  };
+}
+
+export function anActivatedLease(overrides: Partial<ActivatedLease> = {}): ActivatedLease {
+  return {
+    lease: aLeaseDetail(),
+    invites: [{ tenantId: TENANT_ID, name: 'Priya Sharma', result: 'SENT' }],
+    warnings: [],
+    previousLease: null,
+    transfer: null,
+    ...overrides,
+  };
+}
+
+// A renewal draft of aLeaseDetail(), starting the day after it ends.
+export const RENEWAL_ID = '0190b5a0-0000-7000-8000-00000000c002';
+export function aRenewalDraft(overrides: Partial<LeaseDetail> = {}): LeaseDetail {
+  return aDraftLease({
+    id: RENEWAL_ID,
+    startDate: '2027-01-01',
+    endDate: '2027-12-31',
+    previousLeaseId: LEASE_ID,
+    previousLease: {
+      id: LEASE_ID,
+      status: 'ACTIVE',
+      startDate: '2026-01-01',
+      moveOutDate: null,
+      endReason: null,
+    },
+    activatableFrom: '2026-12-01',
+    ...overrides,
+  });
 }
