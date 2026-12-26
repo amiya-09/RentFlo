@@ -67,9 +67,9 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 ## 3. Status
 
-**Phases 1 to 5 are complete, backend only: Auth, Property and tenants, Leases without money, Billing (pieces 18–28) and Online payments (pieces 30–38). Tests: 1294 (115 files), with 39b's.**
+**Phases 1 to 5 are complete, backend only: Auth, Property and tenants, Leases without money, Billing (pieces 18–28) and Online payments (pieces 30–38). Tests: 1295 (115 files), with 39b's and `captureRefund`'s.**
 
-**The Owner UI track (frontend) is under way: 39a, 39b, 40, 41, group A (42 and 43) and group B (44 to 46, leases).** Frontend tests: 509 (43 files).
+**The Owner UI track (frontend) is under way: 39a, 39b, 40, 41, group A (42 and 43), group B (44 to 46, leases) and group C (47 to 49, money). The whole Owner path can be shown, from login to refund (the demo script below).** Frontend tests: 717 (53 files).
 
 **Phase 1:**
 
@@ -200,15 +200,21 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 41 | Buildings and floors: the list (`?archived` in the address, paged), add and edit a building (only changed fields), the building's page with its floors (archived ones behind a tick box), add and edit a floor in a dialog, archive and unarchive with the `cascade` counts, `ARCHIVE_BLOCKED` in the dialog, delete with `DELETE_BLOCKED` → "Archive instead". `usePropertyWrite` refreshes the area on settle. Kit: `ConfirmDialog`'s `errorAction`, `DoneNotice`, `noticeFrom`; typed fixtures. shadcn `dialog` and `table` added | `054decd` | 329 |
 | 42 | Flats: the list (building, floor, occupancy and archived in the address; who lives there), add under a floor, edit, archive, unarchive, delete; the flat's page with its leases. Kit: `useFormError`, optional fields (`optionalRupeesSchema`, `withoutNulls`, `pickChanged`), `BuildingFloorPicker`, `DetailList`, `LeaseTable`, `RecordNotFound`; warnings carried to the next page | `558de92` | 365 |
 | 43 | Tenants: the list with search, add (with an invite), edit, the tenant's page with their leases, invites, login on and off, archive and unarchive; the public accept-invite page. `useAreaWrite` shared, `DateTime`, `ButtonLink`, account badges | `dfaa240` | 420 |
-| 44 | Leases: the list with its views (needs ending, last day in 30 days, credit to refund), a new draft (flat, tenants, terms; the flat's usual amounts filled in), edit, change tenants, cancel; the lease's page with its money, invoices and payments. `useLeaseWrite`, `LeaseActionPage`, `RosterPicker`, date arithmetic (`termEnd`, `termLength`) | `feat(frontend): lease drafts and the lease page` | 457 |
-| 45 | Activate with its preview (a renewal's too), what happened to each invite, record and withdraw notice, renew. `LeaseRefusal`, `MoveOutPlan` | `feat(frontend): activate, notice and renewal` | 478 |
-| 46 | End a lease and back out, each with its preview; change the deposit; "Check payment" when one is in the way. `useCheckDepositPayments` | `feat(frontend): end a lease and change its deposit` | 509 |
+| 44 | Leases: the list with its views (needs ending, last day in 30 days, credit to refund), a new draft (flat, tenants, terms; the flat's usual amounts filled in), edit, change tenants, cancel; the lease's page with its money, invoices and payments. `useLeaseWrite`, `LeaseActionPage`, `RosterPicker`, date arithmetic (`termEnd`, `termLength`) | `33b5bae` | 457 |
+| 45 | Activate with its preview (a renewal's too), what happened to each invite, record and withdraw notice, renew. `LeaseRefusal`, `MoveOutPlan` | `c2a11ef` | 478 |
+| 46 | End a lease and back out, each with its preview; change the deposit; "Check payment" when one is in the way. `useCheckDepositPayments` | `6775509` | 509 |
+| 47 | Invoices: the list (status, kind, month, building, overdue), the invoice's page, credit note, void; on a lease "Generate rent" and "Raise a charge", which the warnings now link to. `useMoneyWrite` (one refresh rule for money), `WriteRefusal`, `ActionDialog`, `useFormError`'s `once` | `feat(frontend): invoices, charges and credit notes` | 569 |
+| Backend | `captureRefund` on the Owner's payment rows: where a capture problem's refund stands, and the id to check it with. Read-only, no migration (+1 backend test: 1295) | `feat(payments): show where a capture problem's refund stands` | 569 |
+| 48 | Payments: record one received outside the app, the list with its views, reverse, Check payment, resolve or refund a capture problem, Check refund, receipts. Request ids kept in the tab until the write is known to be recorded | `feat(frontend): payments, receipts and checks` | 632 |
+| 49 | Deposits: the list, the settlement, deduct, refund by hand or through Razorpay, undo, settle; a lease's credit with its statement and refund. One `RefundForm`, `StatementTable`, `RefundState` | `feat(frontend): deposits, settlement and refunds` | 717 |
+
+**Demo script (the Owner's path):** log in → add a building, a floor and a flat → add a tenant with an invite → new lease for the flat → activate (deposit and first rent are billed) → open the rent invoice, record a payment, download the receipt → raise a charge → end the lease → settle the deposit: deduct the charge, refund the rest by hand, settle.
 
 **Next:**
 - **Phase 5 is complete with 38d,** and the real refund run is done (2026-12-23, §9). Its one finding, Razorpay's HTTP 429, is fixed in 38d.
 - **Owner UI track (decided 2026-12-09, planned 2026-12-23):** the Owner UI for the MVP demo, driven by `allowedActions`, `warnings` and `error.details`. The design is in ARCHITECTURE §8.
 - **How the UI is built since 42 (fast mode, decided 2026-12-24):** one plan per area, approved once, then the whole group is built. Claude runs the frontend tests, typecheck, lint, format:check and build, and never commits: the report at the end of a group has the test counts, the decisions needed, one click-through list and one commit command per piece. Mutants and race tests only for logic and money. HANDOFF is updated once per group. Claude stops early only for a new library, a backend change, an API gap or anything that could cost money.
-- **Groups:** A = 42–43 (done); B = 44–46, leases (done); **next: C = 47–49, invoices, payments, deposits and refunds**; D = 50–51, dashboard counts. Then the next areas are planned the same way. Nothing moves to "future work": Phases 6–10 and every open item will be built.
+- **Groups:** A = 42–43 (done); B = 44–46, leases (done); C = 47–49, invoices, payments, deposits and refunds (done); **next: D = 50–51, dashboard counts**. Then the next areas are planned the same way. Nothing moves to "future work": Phases 6–10 and every open item will be built.
 - Tenant email change is a later piece.
 
 ## 4. Auth design, pieces 1–7 (short)
@@ -550,6 +556,9 @@ Details and reasons are in ARCHITECTURE §1 (locks, "today", money), §2.4–2.7
 - An interface that changes one field of another: `LeaseDetail extends Omit<Lease, 'tenants'>` with its own, fuller `tenants` (44)
 - An intersection with a union, `{ payment } & ({ outcome: 'IN_PROGRESS'; releasableAt: string } | { outcome: 'PAID' | …; releasableAt: null })`: fields common to all, and the ones that depend on `outcome` (`CheckedPayment`, `src/api/payments.ts`, 46)
 - `ReturnType<typeof depositChangeSchema>`: the type of a schema that a function builds, for `z.input` and `z.output` (`ChangeDepositPage`, 46)
+- A tuple as a return type, `[id: string, release: () => void]`: the caller names the two parts itself, and the labels only document them (`useRequestId`, 48)
+- A union of bodies, `{ requestId; amountPaise } & ({ method: 'UPI' | …; paidOn; … } | { method: 'RAZORPAY'; sourcePaymentId })`: a body that mixes the fields of both doesn't type-check (`RefundBody`, `src/api/refunds.ts`, 49)
+- `'status' in view ? { status: view.status } : {}`: `in` narrows a union to the members that have the key (`DepositsPage`, 49)
 
 ## 9. Open items and known risks
 
@@ -616,6 +625,7 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
 - Changing the move-out date in one call instead of withdraw + notice (§6 item 9).
 
 ### Other open items
+- **To be checked: a real run of "Check payment" while ending a lease** (piece 46), once the tenant portal can pay. A tenant leaves an online payment of the deposit unfinished in test mode; the Owner starts to end the lease, sees `PAYMENT_IN_PROGRESS`, presses "Check payment", and the preview appears once the way is clear. So far only the tests, with a fake Razorpay, have done this.
 - **To be built: the tenant's id in the `EMAIL_TAKEN` refusal, then an "Unarchive" button on the tenant form** (decided 2026-12-26). Today the form links to a search for that email, archived tenants included. First the backend: the refusal says which tenant has the email and whether they're archived. Then the frontend: the button beside the message under the email.
 - **Owner UI track (decided 2026-12-09): the backend goes through Phase 5 (leases, billing, payments) first, then the Owner UI for the MVP demo in one pass.**
 - **The deployment must ship `backend/assets/` (piece 36).** The receipt fonts are there, and `tsc` copies no assets. `lib/pdf.ts` finds the nearest `assets/fonts` at or above its own folder, so either keep `assets/` beside `dist/` or copy it into `dist/`. Both were tried with a real build (`tsc --noEmit false --outDir dist`). Without it the API stops at startup with "No assets/fonts folder above …". Keep `OFL.txt` with the fonts: the licence asks for it. There's no build script yet; `npm start` runs `tsx`. A bundler would put everything in one file: the fonts still have to be shipped.
@@ -633,17 +643,13 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
 - **Tenant email change** is a later piece. It is also the fix for a typo'd email stuck on an archived tenant, since there is no tenant hard delete.
 - **Tenant search scans the table** (`ILIKE '%x%'`). Fine at this scale; a `pg_trgm` index if it ever matters.
 - **Test helpers:** older test files keep local copies of `track` / `pauseAfter`; move them to `src/test/raceHelpers.ts` in a later refactor (the lease tests already use it).
-- **For the future frontend** (what 39a–46 already do is removed from this list):
-  - drive invoice, payment and deposit buttons from `allowedActions` (leases do since 44);
-  - warnings and previews say "generate it from the lease page" and "raise a charge": those buttons come in piece 47;
+- **For the future frontend** (what 39a–49 already do is removed from this list):
   - in the portal, a 401 on `/me` means "log in again"; the first ACTIVE or NOTICE item of `/me/leases` is "my home";
   - in the portal, a payment with status `NEEDS_CHECK` shows "Your payment reached the gateway but needs a manual check. Please don't pay again; the Owner will contact you." Only there: an ordinary `FAILED` payment gets no such warning. For a roommate (`payer.isMe` false), name the payer instead of "your";
   - in the portal, on 409 `PAYMENT_NEEDS_CHECK` show its message with a "Pay anyway" button that sends the same request with `confirmNeedsCheck: true`. Never send it the first time;
   - in the portal, "Pay" may take up to 20 seconds (two calls to Razorpay), so show a busy state. Give `timeoutSeconds` to Checkout's `timeout`. "Continue paying" is the same request with my PENDING payment's amount. Close an open window before starting another amount. On 409 `PAYMENT_ARRIVED` reload the invoice;
   - in the portal, after Checkout calls its handler, send `verify` and switch on `outcome`: `PAID` shows the amount and receipt number; `CONFIRMING` shows "We're confirming your payment. Don't pay again." and polls `GET /me/payments/:id`; `NEEDS_CHECK` as above. On a 400 show its message, not "payment failed". If `verify` itself gets no response, send it again; on a 401, refresh the token first, then send it again (seen in the real run). Never show either as a failed payment;
-  - show "Download receipt" when `receiptNumber` isn't null, for both roles. A plain link can't send the access token: fetch the PDF, then save it as `<receiptNumber>.pdf` (a script can't read `Content-Disposition` across origins). For REVERSED and REFUNDED say "Download (reversed)": the PDF is stamped;
-  - for the Owner, drive "Check payment" from `allowedActions` and switch on `outcome`. On `IN_PROGRESS` show `releasableAt`; on `NOT_PAID` show `failureReason`. The payment screens can reuse `checkedText` (the leases' "Check payment", 46);
-  - for the Owner, resolving a capture problem is final: ask to confirm, and remind them to record or refund the money first;
+  - in the portal, show "Download receipt" when `receiptNumber` isn't null, with `apiFile` and `saveFile` as the Owner's screens do (48). For REVERSED and REFUNDED say "Download (reversed)": the PDF is stamped;
   - in the portal, `canPay` false with a balance left means roommates are paying it: the invoice's `payments` say who. My own payment in progress never turns it off (35a), so roommates can see different amounts;
   - in the portal, `deposit` null on a lease means no deposit page. Status: PENDING "₹20,000 still to pay" (`toCollectPaise`, with a Pay link per `unpaidInvoices` row), HELD "Held by the Owner", IN_SETTLEMENT "Being settled", SETTLED with its `outcome`;
   - in the portal, **never sort a deposit or credit statement by date.** Rows are in the order they were recorded, and the running balance only adds up that way. A null `id` on an invoice, or a null `fromLease` / `toLease`, means plain text, not a link;

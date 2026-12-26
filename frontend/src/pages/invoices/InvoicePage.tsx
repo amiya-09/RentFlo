@@ -137,7 +137,9 @@ function InvoiceView({ invoice }: { invoice: InvoiceDetail }) {
             ? null
             : [
                 'Deposit held',
-                `${formatPaise(deposit.balancePaise)} of ${formatPaise(deposit.requiredPaise)}`,
+                <Link key="deposit" to={`/deposits/${deposit.id}`} className="underline">
+                  {formatPaise(deposit.balancePaise)} of {formatPaise(deposit.requiredPaise)}
+                </Link>,
               ],
           invoice.voidedAt === null
             ? null

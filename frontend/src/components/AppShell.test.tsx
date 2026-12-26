@@ -40,6 +40,7 @@ describe('AppShell', () => {
       'Leases',
       'Invoices',
       'Payments',
+      'Deposits',
       'Settings',
       'System status',
     ]);

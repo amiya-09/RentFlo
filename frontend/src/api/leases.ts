@@ -128,7 +128,7 @@ export interface LeaseFilters {
 }
 
 const LEASES_KEY = ['leases'] as const;
-const leaseKey = (id: string) => [...LEASES_KEY, 'one', id] as const;
+export const leaseKey = (id: string) => [...LEASES_KEY, 'one', id] as const;
 
 export function useLeases(filters: LeaseFilters) {
   return usePagedList<Lease>([...LEASES_KEY, 'list'], '/leases', { ...filters });

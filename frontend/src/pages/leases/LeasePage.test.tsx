@@ -44,8 +44,13 @@ describe('Lease page', () => {
     expect(screen.getByText('1 Jan 2026 – 31 Dec 2026 (12 months)')).toBeVisible();
     expect(screen.getByText('30 days')).toBeVisible();
     expect(screen.getByText('₹35,000 on 2 invoices, 1 overdue')).toBeVisible();
-    expect(screen.getByText(/₹10,000 of ₹30,000/)).toHaveTextContent('Not fully collected');
-    expect(screen.getByText('₹500')).toBeVisible();
+    const deposit = screen.getByRole('link', { name: '₹10,000 of ₹30,000' });
+    expect(deposit).toHaveAttribute('href', '/deposits/e1');
+    expect(deposit.parentElement).toHaveTextContent('Not fully collected');
+    expect(screen.getByRole('link', { name: '₹500' })).toHaveAttribute(
+      'href',
+      `/leases/${LEASE_ID}/credit`,
+    );
     const invoice = screen.getAllByText('INV-2026-000001')[0]?.closest('tr');
     expect(invoice).toHaveTextContent('Rent, December 2026');
     expect(invoice).toHaveTextContent('Overdue');

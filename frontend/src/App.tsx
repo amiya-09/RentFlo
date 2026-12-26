@@ -12,6 +12,11 @@ import NewFlatPage from '@/pages/flats/NewFlatPage';
 import AcceptInvitePage from '@/pages/AcceptInvitePage';
 import HealthPage from '@/pages/HealthPage';
 import HomePage from '@/pages/HomePage';
+import LeaseCreditPage from '@/pages/credit/LeaseCreditPage';
+import RefundCreditPage from '@/pages/credit/RefundCreditPage';
+import DepositPage from '@/pages/deposits/DepositPage';
+import DepositsPage from '@/pages/deposits/DepositsPage';
+import RefundDepositPage from '@/pages/deposits/RefundDepositPage';
 import CreditNotePage from '@/pages/invoices/CreditNotePage';
 import GenerateRentPage from '@/pages/invoices/GenerateRentPage';
 import InvoicePage from '@/pages/invoices/InvoicePage';
@@ -79,6 +84,11 @@ export default function App() {
           <Route path="invoices/:id/credit-note" element={<CreditNotePage />} />
           <Route path="invoices/:id/payment" element={<RecordPaymentPage />} />
           <Route path="payments" element={<PaymentsPage />} />
+          <Route path="leases/:id/credit" element={<LeaseCreditPage />} />
+          <Route path="leases/:id/credit/refund" element={<RefundCreditPage />} />
+          <Route path="deposits" element={<DepositsPage />} />
+          <Route path="deposits/:id" element={<DepositPage />} />
+          <Route path="deposits/:id/refund" element={<RefundDepositPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="status" element={<HealthPage />} />
           <Route path="*" element={<NotFoundPage />} />

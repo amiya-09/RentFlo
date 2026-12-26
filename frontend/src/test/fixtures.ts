@@ -1,4 +1,6 @@
 import type { TenantDetail } from '@/api/tenants';
+import type { CreditEntry } from '@/api/credit';
+import type { DepositDetail, DepositEntry, DepositListItem, SettlementRow } from '@/api/deposits';
 import type { InvoiceDetail, InvoiceListItem } from '@/api/invoices';
 import type {
   ActivatedLease,
@@ -416,4 +418,128 @@ export function aCaptureProblem(overrides: Partial<PaymentListItem> = {}): Payme
     allowedActions: ['RESOLVE_CAPTURE_PROBLEM', 'REFUND_CAPTURE_PROBLEM'],
     ...overrides,
   });
+}
+
+export const DEPOSIT_ID = '0190b5a0-0000-7000-8000-00000000e001';
+
+export function aDepositListItem(overrides: Partial<DepositListItem> = {}): DepositListItem {
+  const { flat, floor, building } = aLease();
+  return {
+    id: DEPOSIT_ID,
+    status: 'IN_SETTLEMENT',
+    requiredPaise: 3_000_000,
+    balancePaise: 3_000_000,
+    waitingCreditPaise: 0,
+    settledAt: null,
+    lease: {
+      id: LEASE_ID,
+      status: 'ENDED',
+      moveOutDate: '2026-12-20',
+      endedAt: '2026-12-20T10:00:00.000Z',
+    },
+    flat,
+    floor,
+    building,
+    primaryTenant: { id: TENANT_ID, name: 'Priya Sharma' },
+    ...overrides,
+  };
+}
+
+export function aDepositEntry(overrides: Partial<DepositEntry> = {}): DepositEntry {
+  return {
+    id: '0190b5a0-0000-7000-8000-00000000dd01',
+    type: 'COLLECTION',
+    amountPaise: 3_000_000,
+    balanceAfterPaise: 3_000_000,
+    occurredOn: '2026-01-01',
+    createdAt: '2026-01-01T10:00:00.000Z',
+    reason: null,
+    invoice: { id: 'f2', number: 'INV-2026-000002', type: 'DEPOSIT' },
+    payment: { id: 'p1', method: 'CASH', status: 'SUCCEEDED', receiptNumber: 'RCT-2026-000002' },
+    number: null,
+    refundMethod: null,
+    reference: null,
+    payee: null,
+    reversesId: null,
+    reversedById: null,
+    fromLease: null,
+    toLease: null,
+    allowedActions: [],
+    ...overrides,
+  };
+}
+
+// ₹10,000 of it given back by UPI.
+export function aRefundEntry(overrides: Partial<DepositEntry> = {}): DepositEntry {
+  return aDepositEntry({
+    id: '0190b5a0-0000-7000-8000-00000000dd02',
+    type: 'REFUND',
+    amountPaise: -1_000_000,
+    balanceAfterPaise: 2_000_000,
+    occurredOn: '2026-12-22',
+    invoice: null,
+    payment: null,
+    number: 'RFD-2026-000001',
+    refundMethod: 'UPI',
+    reference: 'UTR9',
+    payee: { id: TENANT_ID, name: 'Priya Sharma' },
+    allowedActions: ['REVERSE'],
+    ...overrides,
+  });
+}
+
+export function aSettlementRow(overrides: Partial<SettlementRow> = {}): SettlementRow {
+  return {
+    invoiceId: INVOICE_ID,
+    number: 'INV-2026-000001',
+    type: 'RENT',
+    description: 'Rent, December 2026',
+    lease: { id: LEASE_ID, startDate: '2026-01-01', current: true },
+    dueDate: '2026-12-05',
+    duePaise: 1_000_000,
+    fromCreditPaise: 0,
+    proposedPaise: 1_000_000,
+    ...overrides,
+  };
+}
+
+// ₹30,000 held after the tenants moved out, nothing owed: all of it is to be refunded.
+export function aDeposit(overrides: Partial<DepositDetail> = {}): DepositDetail {
+  return {
+    ...aDepositListItem(),
+    tenants: aLeaseDetail().tenants,
+    depositInvoice: { id: 'f2', number: 'INV-2026-000002', status: 'PAID' },
+    settlement: { unpaid: [], unpaidPaise: 0, refundDuePaise: 3_000_000, shortfallPaise: 0 },
+    totals: {
+      collectedPaise: 3_000_000,
+      transferredPaise: 0,
+      creditPaise: 0,
+      deductedPaise: 0,
+      refundedPaise: 0,
+      releasedPaise: 0,
+    },
+    outcome: null,
+    statement: [aDepositEntry()],
+    allowedActions: ['REFUND'],
+    ...overrides,
+  };
+}
+
+export function aCreditEntry(overrides: Partial<CreditEntry> = {}): CreditEntry {
+  return {
+    id: '0190b5a0-0000-7000-8000-00000000cc01',
+    type: 'OVERPAYMENT',
+    amountPaise: 500_000,
+    balanceAfterPaise: 500_000,
+    reason: null,
+    occurredOn: '2026-12-04',
+    createdAt: '2026-12-04T10:00:00.000Z',
+    creditNoteNumber: null,
+    invoice: { id: INVOICE_ID, number: 'INV-2026-000001' },
+    payment: null,
+    refund: null,
+    reversedById: null,
+    allowedActions: [],
+    ...overrides,
+  };
 }

@@ -147,6 +147,12 @@ function LeaseView({ lease }: { lease: LeaseDetail }) {
             Renew
           </Button>
         )}
+        {lease.deposit?.status === 'IN_SETTLEMENT' && (
+          <ButtonLink to={`/deposits/${lease.deposit.id}`}>Settle the deposit</ButtonLink>
+        )}
+        {can.has('REFUND_CREDIT') && (
+          <ButtonLink to={`/leases/${id}/credit/refund`}>Refund credit</ButtonLink>
+        )}
         {can.has('GENERATE_RENT') && (
           <ButtonLink to={`/leases/${id}/rent`} variant="outline">
             Generate rent

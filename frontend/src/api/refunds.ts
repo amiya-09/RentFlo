@@ -1,5 +1,9 @@
+import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/api';
+import { fetchAllPages, type Warning } from './common';
+import type { LeaseDetail } from './leases';
 import { useMoneyWrite } from './money';
+import type { PaymentListItem } from './payments';
 import type { RazorpayRefundState } from './statuses';
 
 // Refunds that go back through Razorpay (ARCHITECTURE §5 "Refunds through Razorpay"): of a
@@ -39,4 +43,62 @@ export function useCheckRefund() {
   return useMoneyWrite((id: string) =>
     apiFetch<CheckedRefund>(`/razorpay-refunds/${id}/check`, { method: 'POST' }),
   );
+}
+
+// ── Asking for a refund of a deposit or of a lease's credit (piece 49) ──
+
+export const REFUND_METHODS = ['UPI', 'BANK_TRANSFER', 'CASH', 'RAZORPAY'] as const;
+export type RefundMethod = (typeof REFUND_METHODS)[number];
+
+export const REFUND_METHOD_LABEL: Record<RefundMethod, string> = {
+  UPI: 'UPI',
+  BANK_TRANSFER: 'bank transfer',
+  CASH: 'cash',
+  RAZORPAY: 'Razorpay',
+};
+
+// One the Owner has paid themselves, or one Razorpay sends back through an online payment.
+export type RefundBody = { requestId: string; amountPaise: number } & (
+  | {
+      method: 'UPI' | 'BANK_TRANSFER' | 'CASH';
+      paidOn: string;
+      payeeTenantId: string;
+      reference?: string;
+    }
+  | { method: 'RAZORPAY'; sourcePaymentId: string }
+);
+
+export interface AskedRefund {
+  created: boolean; // false: this requestId was used before, and this is that refund
+  razorpayRefund: RazorpayRefundView | null; // null: the Owner paid it themselves
+  warnings: Warning[]; // RAZORPAY_REFUSED, RAZORPAY_NO_ANSWER, RAZORPAY_BUSY
+}
+
+// The online payments a refund can go back through: of this lease, and for a deposit also of the
+// leases it renews, since the deposit moved along with them. Only those with something left to
+// send back (refundablePaise), made by someone on this lease.
+export function useRefundSources(kind: 'DEPOSIT' | 'CREDIT', leaseId: string) {
+  return useQuery({
+    queryKey: ['payments', 'refund-sources', kind, leaseId],
+    queryFn: async ({ signal }) => {
+      const sources: PaymentListItem[] = [];
+      let members: Set<string> | null = null;
+      let next: string | null = leaseId;
+      while (next !== null) {
+        const { lease }: { lease: LeaseDetail } = await apiFetch(`/leases/${next}`, { signal });
+        members ??= new Set(lease.tenants.map((tenant) => tenant.id));
+        const payments = await fetchAllPages<PaymentListItem>(
+          '/payments',
+          { leaseId: next, method: 'RAZORPAY', status: 'SUCCEEDED' },
+          signal,
+        );
+        sources.push(...payments);
+        next = kind === 'DEPOSIT' ? (lease.previousLease?.id ?? null) : null;
+      }
+      return sources.filter(
+        ({ refundablePaise, payer }) =>
+          (refundablePaise ?? 0) > 0 && payer !== null && members?.has(payer.id) === true,
+      );
+    },
+  });
 }

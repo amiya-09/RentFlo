@@ -34,12 +34,19 @@ export function LeaseMoney({ lease }: { lease: LeaseDetail }) {
                 'None'
               ) : (
                 <>
-                  {formatPaise(deposit.balancePaise)} of {formatPaise(deposit.requiredPaise)}{' '}
+                  <Link to={`/deposits/${deposit.id}`} className="underline">
+                    {formatPaise(deposit.balancePaise)} of {formatPaise(deposit.requiredPaise)}
+                  </Link>{' '}
                   <StatusBadge kind="deposit" status={deposit.status} />
                 </>
               ),
             ],
-            ['Credit', formatPaise(lease.creditBalancePaise)],
+            [
+              'Credit',
+              <Link key="credit" to={`/leases/${lease.id}/credit`} className="underline">
+                {formatPaise(lease.creditBalancePaise)}
+              </Link>,
+            ],
           ]}
         />
       </section>
