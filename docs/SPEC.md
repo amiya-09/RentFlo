@@ -53,7 +53,7 @@ Tenant can:
 | Billing | Fixed-day monthly invoicing, proration, no late fees — grace-period reminder engine instead |
 | Payments | Multiple partial payments per invoice, idempotent webhook handling, reconciliation polling. Online payments capped at the remaining balance; offline excess becomes lease credit |
 | Invoices | Immutable once issued, made of invoice lines; corrections via credit notes or supplementary invoices |
-| Documents | Private Cloudinary + backend-authorized signed URLs |
+| Documents | Private Cloudinary (`authenticated` files) + backend-signed links that last 5 minutes. The rental agreement is drawn by our server and isn't stored there |
 | Maintenance | 5-state workflow with reopen path, Vendor as free text |
 | Notifications | Hybrid cron + event-triggered |
 | Analytics | Real-time Postgres + Redis cache-aside, event-based invalidation |
@@ -159,6 +159,10 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
     - A reduction is a **credit note** (lease credit linked to the invoice). An increase is a supplementary `CHARGE` invoice.
     - An invoice can be voided only when nothing has been paid on it, no payment is in progress and no credit note has been issued on it. Voiding a rent invoice waives that month; a wrong amount needs a credit note.
 12. **Documents** belong to exactly one parent: building, flat, tenant, lease, maintenance request or expense. This is enforced by a database CHECK.
+    - **Files:** PDF, JPG, PNG or WebP, at most 10 MB. Their real type and size are checked when they're saved. A document is archived, never deleted.
+    - **Tenants see** their own personal documents and their leases' documents, only while the Owner shows them and they aren't archived. They may upload only photos, on their household's maintenance requests: at most 5 per request, together.
+    - **The rental agreement** isn't uploaded. Its whole text, clauses included, is frozen when the lease is activated, so a name, address or setting changed later never changes it. A lease that was active before agreements existed gets one prepared at its first download, which says when, and that it isn't the text from activation. A draft's is stamped DRAFT and only the Owner sees it.
+    - Names and addresses may be in Hindi, in English or in both, on receipts and agreements.
 13. **A tenant's email address** is changed by the Owner; the tenant sees it but can't edit it.
     - A tenant who can log in confirms the new address by a link sent to it (valid 24 hours) **and their current password**, and keeps using the old one until then. If they forgot the password, the Owner turns the login off, changes the email, and turns it back on. One who can't (no password yet, login off, archived) gets the new address at once, which also frees an address stuck on an archived account.
     - The old address is told that it's no longer used, without the new one. Invites and reset links sent earlier stop working.

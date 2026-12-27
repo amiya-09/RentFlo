@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { z } from 'zod';
+import { fakeCloudinary } from './cloudinary.js';
 
 // The other companies, played by one small server on this machine (see preload.ts).
 
@@ -25,12 +26,15 @@ export async function startOutside() {
   const emails: SentEmail[] = [];
   const keysSeen = new Set<string>();
   const unexpected: string[] = []; // requests nothing here answers: the run fails on any
+  const cloudinary = fakeCloudinary();
 
   const server = createServer((req, res) => {
-    let raw = '';
-    req.on('data', (chunk) => (raw += chunk));
-    req.on('end', () => {
-      const answer = (status: number, body: string) => res.writeHead(status).end(body);
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    const respond = async () => {
+      const body = Buffer.concat(chunks);
+      const raw = body.toString();
+      const answer = (status: number, text: string | Buffer) => res.writeHead(status).end(text);
       const [, host, ...rest] = (req.url ?? '').split('/');
       const path = `/${rest.join('/')}`;
 
@@ -49,8 +53,24 @@ export async function startOutside() {
         const known = path === `/range/${hash.slice(0, 5)}`;
         return answer(200, known ? `${hash.slice(5)}:1000` : `${'0'.repeat(35)}:0`);
       }
+      if (host === 'api.cloudinary.com') {
+        const said = await cloudinary({
+          method: req.method ?? '',
+          path,
+          authorization: req.headers.authorization,
+          contentType: req.headers['content-type'],
+          body,
+        });
+        if (said !== undefined) return answer(said.status, said.body);
+      }
       unexpected.push(`${req.method} ${req.url}`);
       return answer(500, '{}');
+    };
+    req.on('end', () => {
+      respond().catch((err: unknown) => {
+        unexpected.push(`${req.method} ${req.url}: ${String(err)}`);
+        res.writeHead(500).end('{}');
+      });
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

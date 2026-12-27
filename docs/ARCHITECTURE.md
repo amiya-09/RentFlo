@@ -142,6 +142,7 @@ Standalone tables: `AppSettings` (singleton), `WebhookEvent`, `Counter`, `AuditL
 | Building → Announcement | 1:N optional | Null means the announcement goes to all buildings. |
 | Document → Building / Flat / Tenant / Lease / MaintenanceRequest / Expense | N:1, exactly one | One nullable FK per parent type rather than a polymorphic `entityType + entityId`. Postgres enforces every link, and a CHECK enforces "exactly one". |
 | Document → User | N:1 | Uploader. |
+| LeaseAgreement → Lease | 1:1 | The agreement's frozen text (group G). `leaseId` is the primary key too. |
 | NotificationLog → User / Invoice | N:1 / N:1 optional | Recipient, and the invoice a reminder is about. |
 | AuditLog → (nothing) | — | `actorUserId` and `entityId` are plain columns. The log must never block, or be blocked by, other tables. |
 
@@ -201,6 +202,7 @@ Postgres creates indexes for primary keys and `@unique` automatically, but **not
 | `Expense(buildingId, incurredOn)` | Per-building expense report. |
 | `Expense(maintenanceRequestId)` | Cost of a request. |
 | `Document.cloudinaryPublicId` unique | One row per stored file. Prevents registering the same upload twice. |
+| `LeaseAgreement.leaseId` primary key | One agreement per lease, and it can't be written twice: of two first downloads at once, the first text stands. |
 | `Document(buildingId)`, `(flatId)`, `(tenantId)`, `(leaseId)`, `(maintenanceRequestId)`, `(expenseId)` | One per "documents of X" screen. |
 | `Announcement(buildingId, publishedAt)` | Tenant feed: my buildings' and global announcements, newest first. |
 | `NotificationLog.dedupeKey` unique | A retried reminder job can't email twice. |
@@ -220,7 +222,7 @@ Postgres creates indexes for primary keys and `@unique` automatically, but **not
 - **Invoice status is recomputed, never hand-set.** One function, `computeInvoiceStatus(totalPaise, paidPaise, voidedAt)` (`invoices.rules.ts`, built in piece 20), decides ISSUED, PARTIALLY_PAID, PAID or VOID. The fifth status, **CLOSED**, isn't about what was paid: a DEPOSIT invoice still unpaid or part-paid stops being owed when its lease ends (`end`, piece 26b), when the lease is renewed (piece 28b), or when the deposit amount changes after part of it was paid (piece 28e). What was paid stays paid; the rest isn't in any unpaid total, is never overdue and blocks no archive, because every such query names the unpaid statuses. The alternative, an exception for ended leases in each of those queries, is one someone would forget.
 - **Overdue is derived:** `status IN (ISSUED, PARTIALLY_PAID) AND dueDate < today`. A stored OVERDUE status would need a cron to flip it, could go stale, and conflicts with PARTIALLY_PAID.
 - **Lease terms are frozen once ACTIVE: rent, dates and the roster.** A rent increase or a roommate change is a **renewal**, meaning a new lease with `previousLeaseId`.
-- **Generated agreements are stored; receipts are not.** The agreement PDF is frozen at activation. Receipts are rebuilt on demand from immutable Payment data.
+- **An agreement's text is stored; no PDF is.** `LeaseAgreement.content` holds every word, clauses included, frozen at activation (group G, §5 "The agreement"). The PDF is drawn from it on request, as receipts are drawn from immutable Payment data.
 - **Ledger amounts are signed** (+ in, − out), so `balance = SUM(amountPaise)`. A CHECK makes the sign match the type.
 - **Invoice, credit note and receipt numbers come from `Counter`** (`allocateNumber(tx, kind, year)`, `src/lib/counter.ts`, built in piece 20), one statement inside the issuing transaction:
   ```sql
@@ -391,6 +393,14 @@ ALTER TABLE "Expense" ADD CONSTRAINT "Expense_not_razorpay" CHECK ("paymentMetho
 -- Documents: exactly one parent
 ALTER TABLE "Document" ADD CONSTRAINT "Document_exactly_one_parent" CHECK (
   num_nonnulls("buildingId", "flatId", "tenantId", "leaseId", "maintenanceRequestId", "expenseId") = 1);
+-- Group G: the size and type; which paper hangs where (the CASE is in the migration); who could see it
+ALTER TABLE "Document" ADD CONSTRAINT "Document_file" CHECK (
+  "sizeBytes" BETWEEN 1 AND 10485760
+  AND "mimeType" IN ('application/pdf', 'image/jpeg', 'image/png', 'image/webp'));
+ALTER TABLE "Document" ADD CONSTRAINT "Document_category" CHECK (CASE "category" WHEN … END);
+ALTER TABLE "Document" ADD CONSTRAINT "Document_visible" CHECK (
+  NOT "visibleToTenant"
+  OR "tenantId" IS NOT NULL OR "leaseId" IS NOT NULL OR "maintenanceRequestId" IS NOT NULL);
 ```
 
 **Rules the database can't check, and how they're enforced**
@@ -451,6 +461,7 @@ A trigger could enforce these in the database, but it would hide business logic 
 - Migration `20261227150000_maintenance_and_expenses` (group F) is hand-written: `leaseId` and `requestId` on MaintenanceRequest, `requestId` on Expense, and five CHECKs. Nothing had written these tables before. Tests: `maintenance.constraints.test.ts`.
   - **`MaintenanceRequest_state`:** each status has its time and only its own, so a reopened request has no `resolvedAt`. **`MaintenanceRequest_household`:** a household's request has a flat, and a tenant's has a household.
   - **`MaintenanceEvent_kind`:** a comment has words and moves nothing; only SYSTEM has no user. **`Expense_void`:** void ⇔ a reason. **`Expense_place`:** a flat's expense names its building too, so a report per building needs no join.
+- Migration `20261227180000_documents_and_agreements` (group G) is hand-written: the `LeaseAgreement` table and three CHECKs on Document. Nothing had written Document before. Tests: `documents.constraints.test.ts`, which tries every category on every parent and compares the database's answer with `placeProblems`, so the two can't drift apart.
 - **Use `migrate diff` for this check.** `migrate dev --create-only --name x` *always* writes a migration file, even an empty one, so an empty file is not a sign of drift.
 
 ### 2.6 Roommates (LeaseTenant)
@@ -632,7 +643,7 @@ stateDiagram-v2
 |---|---|---|---|
 | — → DRAFT | Owner `POST /leases` (with roster) or `POST /leases/:id/renew` (copies the roster and terms of an ACTIVE or NOTICE lease) | Flat and all tenants not archived. `endDate ≥ startDate`. Renew: the source is ACTIVE or NOTICE and has no renewal that isn't CANCELLED (409 `ALREADY_RENEWED`); a renewal's start stays after the source's start. | Audit LEASE_CREATED (a renewal's `after` includes `previousLeaseId`) |
 | DRAFT → DRAFT | Owner edits terms or roster | Only in DRAFT | Audit LEASE_UPDATED |
-| DRAFT → ACTIVE | Owner `activate` (piece 22; renewal drafts since piece 28b) | Exactly one PRIMARY. No other live lease on the flat (service check under the Flat lock; partial unique index as backstop). No tenant archived, flat not archived. `endDate ≥ today` (409 `TERM_ENDED`). | If `depositPaise > 0`: Deposit (PENDING) and a DEPOSIT invoice. The current month's RENT invoice (prorated) if the lease starts this month or started earlier (D1); a later start is billed by the job. Invites to members without a password, after the commit. The agreement PDF moves to Phase 8 (piece 29 was dropped). **If it's a renewal** (piece 28b): only from the 1st of the month of the old lease's last day (409 `RENEWAL_NOT_DUE`), and only while the old lease is live. The previous lease goes to ENDED/RENEWED (`moveOutDate = startDate − 1`) first, its rent settled to that day as `end` does; its deposit and credit move TRANSFER_OUT → TRANSFER_IN. What the renewal requires beyond what moved is billed as a top-up DEPOSIT invoice; what moved beyond it becomes the renewal's credit (§5 "Activating a renewal"). Audit LEASE_ENDED on the old lease, LEASE_ACTIVATED on the renewal. |
+| DRAFT → ACTIVE | Owner `activate` (piece 22; renewal drafts since piece 28b) | Exactly one PRIMARY. No other live lease on the flat (service check under the Flat lock; partial unique index as backstop). No tenant archived, flat not archived. `endDate ≥ today` (409 `TERM_ENDED`). | If `depositPaise > 0`: Deposit (PENDING) and a DEPOSIT invoice. The current month's RENT invoice (prorated) if the lease starts this month or started earlier (D1); a later start is billed by the job. Invites to members without a password, after the commit. The agreement's text is frozen in the same transaction (group G). **If it's a renewal** (piece 28b): only from the 1st of the month of the old lease's last day (409 `RENEWAL_NOT_DUE`), and only while the old lease is live. The previous lease goes to ENDED/RENEWED (`moveOutDate = startDate − 1`) first, its rent settled to that day as `end` does; its deposit and credit move TRANSFER_OUT → TRANSFER_IN. What the renewal requires beyond what moved is billed as a top-up DEPOSIT invoice; what moved beyond it becomes the renewal's credit (§5 "Activating a renewal"). Audit LEASE_ENDED on the old lease, LEASE_ACTIVATED on the renewal. |
 | DRAFT → CANCELLED | Owner `cancel` | Only in DRAFT | Audit LEASE_CANCELLED. No financial effects. |
 | ACTIVE → NOTICE | Owner `notice` with `moveOutDate` | `moveOutDate ≥ today` (the Owner's today; leaving today is allowed) and `≥ startDate`. No rule against `endDate`: before it is an early exit, after it a holdover ending. Warn (don't block) if shorter than `noticePeriodDays`. | Billing will stop at `moveOutDate`. Audit LEASE_NOTICE_RECORDED. |
 | NOTICE → ACTIVE | Owner `withdraw-notice` | Not past `moveOutDate`: allowed while `today ≤ moveOutDate` (the move-out day itself included), else 409 `MOVE_OUT_PASSED` | Clear `moveOutDate`. Warning `MONTH_BILLED_SHORT` if this month was billed only to the noticed day. Audit LEASE_NOTICE_WITHDRAWN. |
@@ -991,9 +1002,13 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 | `INVALID_RESET_LINK` | 400 | From `/auth/password/reset`: unknown, expired, used or replaced (not saying which). Offer "send me a new link" |
 | `INVALID_EMAIL_LINK` | 400 | From `/auth/email/confirm`, also when the address has been taken by another account meanwhile, which a tenant must not learn. "Ask your landlord to change it again" |
 | `WRONG_PASSWORD` | 400 | Change password (`details` point at `currentPassword`) and confirming a new email (`password`). Not a 401, which would make the app refresh its session |
+| `FILES_NOT_SET_UP` | 503 | No Cloudinary account in the API's settings, so files can't be uploaded or opened. Everything else works |
+| `UPLOAD_REFUSED` | 400 | The uploaded file isn't there, is the wrong type, is over 10 MB, or was uploaded for something or somebody else. `details` at `publicId`. Upload it again |
+| `ALREADY_REGISTERED` | 409 | This upload was saved before. After a lost answer it means "done": reload |
+| `PHOTO_LIMIT` | 409 | The household already has 5 photos on this request |
 | `ALREADY_REMINDED` | 409 | A reminder for this invoice was already sent today. Not a 429: it's a rule (SPEC rule 3), and waiting a minute won't help |
 | `INVITE_NOT_ALLOWED` | 409 | Show the message: tenant archived, login disabled, or already set a password |
-| `GATEWAY_BUSY` | 503 | Razorpay is rate-limiting us (its HTTP 429, piece 38d). Nothing changed. Sent with `Retry-After` (Razorpay's own, in seconds, when it sends one; else 60), so a button can wait that long. Whole form, no `details`. Checkout and verify keep their own wording (502 `GATEWAY_ERROR`, "you haven't been charged"), which is still true |
+| `GATEWAY_BUSY` | 503 | Razorpay is rate-limiting us (its HTTP 429, piece 38d), or Cloudinary is (its 420). Nothing changed. Sent with `Retry-After` (Razorpay's own, in seconds, when it sends one; else 60), so a button can wait that long. Whole form, no `details`. Checkout and verify keep their own wording (502 `GATEWAY_ERROR`, "you haven't been charged"), which is still true |
 | `GATEWAY_ERROR` | 502 | Razorpay didn't answer, or is having trouble (piece 32a); offer "try again". It belongs to the whole form, so it has no `details`. A caller may say more, e.g. that nobody was charged |
 | `EMAIL_SEND_FAILED` | 502 | The change was saved but the email failed; offer "try again" |
 | `INVALID_INVITE` | 400 | From `/auth/invite/accept`: the link is unknown, expired, used or replaced (deliberately not saying which). Show "ask the owner for a new invite" |
@@ -1344,13 +1359,13 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 | POST | /leases/:id/back-out | O | → ENDED (backed out before the start) `{note?}`, body optional. **Built (piece 28d)** |
 | POST | /leases/:id/deposit-amount | O | Change a live lease's deposit `{depositPaise, reason}`. **Built (piece 28e)** |
 | POST | /leases/:id/renew | O | Create a DRAFT renewal with `previousLeaseId` (copies roster and terms). **Built (piece 16)** |
-| GET | /leases/:id/agreement | O | Signed URL for the agreement PDF |
+| GET | /leases/:id/agreement | O | The agreement as a PDF; a draft's is stamped DRAFT. **Built (group G)**, see "The agreement" under Documents |
 | GET | /leases/:id/credit | O | Credit balance and statement, newest first (`?limit&cursor`). **Built (piece 24)** |
 | POST | /leases/:id/credit/refunds | O | `{requestId, amountPaise, method, paidOn, payeeTenantId, reference}`: credit on an ENDED lease whose deposit is SETTLED or absent. **Built (piece 27c)**, see §5 Deposits "Refunds". Through Razorpay since piece 38c: `{requestId, amountPaise, method: 'RAZORPAY', sourcePaymentId}` |
 | POST | /leases/:id/credit/refunds/:refundId/reverse | O | `{reason}`. **Built (piece 27c)** |
 | GET | /me/leases | T | Leases I'm on (current and past), with roommates' names. **Built (piece 17)** |
 | GET | /me/leases/:id | T | Lease detail (member only; anything else is 404). **Built (piece 17)** |
-| GET | /me/leases/:id/agreement | T | Signed URL for the agreement |
+| GET | /me/leases/:id/agreement | T | The same PDF, for anybody on the lease; a draft is a 404. **Built (group G)** |
 | GET | /me/leases/:id/deposit | T | `{ deposit }` with its statement, or `{ deposit: null }`. **Built (piece 37)**, see §5 Deposits "Tenant portal deposit and credit" |
 | GET | /me/leases/:id/credit | T | Credit balance and statement, newest first (`limit`, `cursor`). **Built (piece 37)**, same place |
 
@@ -1810,14 +1825,15 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - **Who has one:** a payment with a `receiptNumber`. That's the only rule: money that arrived has a number, nothing else does. So cash, UPI, bank transfers and captured online payments have a receipt, also after they're reversed or refunded. Credit and deposit payments, and online ones that are PENDING, FAILED or `NEEDS_CHECK`, are 404 "Receipt not found"; a payment that isn't there, or isn't mine, is 404 "Payment not found".
 - **Who may download it in the portal:** every member of the payment's lease, whoever paid (`myPaymentWhere`), also once the lease has ended. Somebody who joined at a renewal can't reach the lease before it.
 - **One document for both.** The Owner will forward theirs, so a fuller Owner's copy would hand the tenant what the portal leaves out. Razorpay ids, the reversal reason and the Owner's other notes aren't read at all.
-- **Three parts:** `receiptData` turns rows into plain strings and holds every rule; `renderReceipt` only places them on an A4 page; `renderPdf` knows fonts and files, so agreements and invoices can use it later.
+- **Three parts:** `receiptData` turns rows into plain strings and holds every rule; `renderReceipt` only places them on an A4 page; `renderPdf` knows fonts and files, so agreements use it too (group G).
 - **What's printed:** number, the day the money arrived (`paidOn`, so a January number can carry a December day), payer, flat and address, invoice and what it was for, method, reference, amount, and the split between the invoice and the lease's credit. A part of ₹0 isn't printed. **No balance:** it changes with the next payment, and a receipt must say the same every time.
 - **REVERSED** is stamped across the page, over the text, and said in a sentence under the header for black-and-white prints and screen readers. It gives its day in the Owner's time zone, never its reason. A copy downloaded earlier can't be recalled. (The REFUNDED stamp went in piece 38a: no payment is REFUNDED any more. 38c adds one line per refund through Razorpay, and the receipt stays valid.)
 - **Finished in memory, then sent.** If drawing fails the answer is an ordinary JSON 500; a stream would already have answered 200 and then sent half a file. Headers: `application/pdf`, `attachment; filename="RCPT-….pdf"`, `no-store`. The PDF's own title is the receipt number.
 - **Fonts:** Noto Sans Regular and Bold (unhinted, 430 KB each, SIL Open Font License, `OFL.txt` beside them), because PDF's built-in fonts have no ₹. Read once at startup, so a missing file stops the app then. `lib/pdf.ts` looks for the nearest `assets/fonts` at or above its own folder, which works from `src/` under tsx and from `dist/src/` after a build. tsc doesn't copy them: a deployment must ship `backend/assets`.
 - **One page, always.** The longest texts the API accepts are cut with "…" before they can push anything off the page; the payer's name and the reference never are. Line breaks inside a text become commas.
 - **No rate limit:** about 35 ms per receipt through the whole API (at most 51 ms in 200), against a limit of 100 ms agreed for adding one. Drawing takes about 26 ms of that and holds up other requests meanwhile, so ten at once take about 0.3 s.
-- **Limits:** Noto Sans has no Devanagari or other Indian scripts, so a name written in one prints as empty boxes (names can be edited; the app is in English). Business, tenant and flat names are today's, also on old receipts. It's not a tax document: the Owner's PAN isn't stored.
+- **Hindi (group G):** `writeText` (`lib/pdfText.ts`), below under Documents.
+- **Limits:** other Indian scripts (Tamil, Bengali…) have no font here, so a name written in one prints as empty boxes. Business, tenant and flat names are today's, also on old receipts. It's not a tax document: the Owner's PAN isn't stored.
 - **Testing a PDF without comparing bytes:** the rules are tested on `receiptData`; for the file, a helper watches what is drawn, counts pages and looks for glyph 0, the box a font draws for a character it lacks. How it looks needs eyes.
 - **Mutants:** 30 run once each, all caught: the lease filter removed or narrowed to the payer, the number not checked, only SUCCEEDED allowed, each split line wrong, zero lines printed, the reversal day in UTC, each stamp missing, the reference rule removed on either side or widened to any `pay_`, each header changed, a built-in font, the title, no height limits. No races: nothing is written.
 
@@ -2067,10 +2083,11 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 | POST | /me/maintenance/:id/confirm | T | RESOLVED → CLOSED |
 | POST | /me/maintenance/:id/reopen | T | RESOLVED → OPEN `{reason}` (≤ 7 days) |
 | POST | /me/maintenance/:id/comments | T | Add a comment |
+| POST | /me/maintenance/:id/attachments | T | Add a photo (Documents, below) |
 
 **Built (group F)** (`src/modules/maintenance/`). Every write answers with the whole request, so a screen never has to load it again.
 - **Whose request it is.** It hangs on the lease that was live when it was raised, not on the flat. If it hung on the flat, the next tenants would read what the last ones wrote. A renewal is a new lease for the same household, so `householdLeases` walks up `previousLeaseId` (a recursive query): whoever is on the renewal sees the requests of the leases before it too, a roommate who joined at the renewal included. Whoever has left keeps reading their own lease's requests, and can't act.
-- **One filter for all of it:** `myRequestWhere`. Anything outside it is a 404, as if it didn't exist, on every `/me/maintenance` route. The photos (group G) go through the same function.
+- **One filter for all of it:** `myRequestWhere`. Anything outside it is a 404, as if it didn't exist, on every `/me/maintenance` route. The photos go through the same function: `lockMyRequest` when one is added, the filter when one is opened.
 - **What a tenant isn't shown:** ids of people and places, what it cost, roommates' phone numbers. The vendor's name and number they do see: they open the door to them.
 - **An empty flat's request, or a common area's** (`leaseId` null), is the Owner's alone. There's nobody on it to tell or to protect.
 - **The Owner can't close a tenant's request.** They resolve it; the tenant confirms, or it closes after 7 days. Their own requests they close themselves.
@@ -2081,23 +2098,49 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 ### Documents (direct-to-Cloudinary upload, so the file never passes through our server)
 | Method | Path | Who | Purpose |
 |---|---|---|---|
-| POST | /documents/upload-signature | O | Signed upload parameters (folder, timestamp, signature) |
-| POST | /documents | O | Register an uploaded file (verify the public_id exists in our folder) with **exactly one** parent ID |
-| GET | /documents | O | List (`?buildingId&flatId&tenantId&leaseId&maintenanceRequestId&expenseId&category`) |
-| GET | /documents/:id/url | O | Short-lived signed URL |
-| PATCH | /documents/:id | O | `visibleToTenant`, category |
-| POST | /documents/:id/archive | O | Archive |
-| POST | /me/documents/upload-signature | T | Signed upload params (maintenance photos only) |
-| POST | /me/maintenance/:id/attachments | T | Register a photo on a request I can see |
-| GET | /me/documents | T | My personal documents + documents of my leases, where `visibleToTenant` |
-| GET | /me/documents/:id/url | T | Signed URL (membership and visibility checked) |
+| POST | /documents/upload-signature | O | `{ category, <one parent id> }` → `{ upload: { url, fields, publicId, maxBytes } }`. The browser posts `fields` and the file to `url` |
+| POST | /documents | O | Register it: `{ publicId, originalFilename, category, visibleToTenant?, <the same parent id> }` → 201 `{ document }` |
+| GET | /documents | O | Newest first (`?buildingId&flatId&tenantId&leaseId&maintenanceRequestId&expenseId&category&archived&limit&cursor`). Each row names its parent |
+| GET | /documents/:id/url | O | `{ url, expiresAt }`, five minutes. Archived ones too |
+| PATCH | /documents/:id | O | `originalFilename`, `category`, `visibleToTenant` |
+| POST | /documents/:id/archive | O | Archive. There's no unarchive |
+| POST | /me/documents/upload-signature | T | `{ maintenanceRequestId }` → the same, for one photo |
+| POST | /me/maintenance/:id/attachments | T | Register the photo `{ publicId, originalFilename }` → 201 `{ request }` |
+| GET | /me/documents | T | My personal documents and my leases', while they're shown and not archived |
+| GET | /me/documents/:id/url | T | `{ url, expiresAt }`; also for a photo on my household's request |
+
+**Built (group G)** (`src/modules/documents/`, `src/lib/cloudinary.ts`). Everything was tested against a fake: there's no Cloudinary account yet. What to check on the first real run is in HANDOFF §9.
+- **Two halves.** `signUpload`: we choose the file's name and sign it. `checkUpload`: the browser says "it's there", and we ask Cloudinary what really arrived.
+- **What the signature fixes:** the name (so the folder), the formats, `type=authenticated` and `overwrite=false`. Changing any of them breaks it, and it's valid for an hour. It can't fix the size, so a file that's too big is refused when it's registered.
+- **Whose upload it is, is in its name:** `rentflo/<kind of parent>/<parent id>/<hash of the uploader's user id>/<random>`. Registering accepts only names from the folder of this parent and this person. So a file uploaded for somebody else's request, or by a roommate, is refused without a lookup table. Hashed, because the name shows in every link and a tenant mustn't learn a roommate's id.
+- **Real type and size:** `findUpload` asks Cloudinary's Admin API, never the browser. What's stored (`mimeType`, `sizeBytes`) is its answer; the file's name is only for show.
+- **`authenticated`, not `private`:** a `private` file's resized copies are public. `authenticated` protects both.
+- **PDFs are "images" there.** Cloudinary keeps them under that type, and only then reports a format, so `resourceType` is always IMAGE. RAW stays unused.
+- **The order when a photo is added:** access → our folder → not registered yet → Cloudinary → access again under the request's row lock, count, insert. Access comes first, so somebody else's request tells nothing and costs nothing. Cloudinary is asked with no lock held. The second check catches a request closed, or a fifth photo saved, in between.
+- **A link is made only from a row read through the reader's own filter.** Making one is a local signature, no call. Whoever holds it can open the file until it runs out, logged in or not, which is why it lasts five minutes. Archiving a document or turning `visibleToTenant` off stops new links at once.
+- **Photos come with their request:** `attachments` in both request details, each with its `link`, so a page with five photos needs one call and not six.
+- **Which paper goes where** (`placeProblems`, and the CHECK `Document_category`): SIGNED_AGREEMENT on a lease, ID_PROOF on a tenant, EXPENSE_RECEIPT on an expense, MAINTENANCE_PHOTO (never a PDF) on a request, OTHER anywhere. LEASE_AGREEMENT is never uploaded. Archived parents take documents: papers arrive after a tenant has left.
+- **No Cloudinary account:** the three settings are all there or all missing. Missing, the API starts and says so, and only the file endpoints answer 503 `FILES_NOT_SET_UP`.
+- **Unregistered uploads stay in Cloudinary.** Nobody can open them, and a tenant gets at most 20 signatures an hour. *Trade-off:* no clean-up job that deletes files.
+- **Not audited** (SPEC rule 8 doesn't list documents). The row says who uploaded it and when.
+- **Races** (`documents.races.test.ts`; 10/10 on the real code, each mutant fails 10/10): the sixth photo waits for the fifth and is refused; one file registered twice at once; a request cancelled while Cloudinary is being asked.
+
+**The agreement** (`leases.agreement.ts`, `.content.ts`, `.draw.ts`).
+- **What's frozen is the text,** not a file and not the inputs. `agreementContent` turns the lease and the settings into every string that's printed, and `freezeAgreement` stores that as JSON inside the activation transaction: one insert into our own database, no request to anybody. If the activation is rolled back, so is the agreement. A clause reworded in the code changes future agreements only.
+- **Why not store the PDF:** it would need Cloudinary inside, or right after, a transaction that must not wait for anyone, and a failure would leave a lease without its agreement. The layout may still change; the words can't.
+- **Leases active before group G** have no text from their activation. `freezeLate` writes one at the first download, with `atActivation: false` and the sentence "Prepared on …, from the records of that day. It is not the text from the day the lease was activated (…)." Two first downloads at once: `ON CONFLICT DO NOTHING`, then both read the one that stands.
+- **A draft** is written new each time, stamped DRAFT on every page and never stored. **A cancelled lease** has none: 409 `INVALID_STATUS`.
+- **On it:** names, the flat and its address, dates, amounts, the clauses, the Owner's own terms, and lines to sign on. No phone numbers, emails or ids. The clauses were drafted by a programmer, not a lawyer.
+- **The clauses say what the app does** (due day, billing by the day with both end days counted, no late fee, carrying a deposit over to a renewal). A change to those rules has to change them too.
+
+**Hindi in PDFs** (`lib/pdfText.ts`). pdfkit draws a text in one font, Noto Sans has no Devanagari and Noto Sans Devanagari has no Latin letters. So `writeText` cuts a text into runs of one script, breaks the lines itself (between letters if a word is too long, never inside one), and stands every run on the same baseline. fontkit joins the letters (प् + र + ि = प्रि). A text without Devanagari takes the same path as before. A PDF carries the Hindi fonts only when it uses them.
 
 ### Expenses
 | Method | Path | Who | Purpose |
 |---|---|---|---|
 | GET | /expenses | O | Newest entry first (`?from&to&category&buildingId&flatId&maintenanceRequestId&includeVoided&limit&cursor`) |
 | POST | /expenses | O | Create, with a required `requestId` → `{ expense, created }` |
-| GET | /expenses/:id | O | Detail (receipts with group G) |
+| GET | /expenses/:id | O | Detail. Its receipts: `GET /documents?expenseId=` |
 | PATCH | /expenses/:id | O | Edit (audited) |
 | POST | /expenses/:id/void | O | `{reason}` |
 
@@ -2460,6 +2503,15 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 185. Why `FOR NO KEY UPDATE` instead of `FOR UPDATE` on a row that others point at or that points at others?
 186. Why is an expense voided instead of deleted, and why can't a void be undone?
 187. An announcement is edited after its emails went out. Why no second email, and why can't its building change?
+188. The browser uploads straight to Cloudinary. What stops it from uploading anything, anywhere?
+189. A tenant registers a file that somebody else uploaded. Where exactly is that caught, without a table of uploads?
+190. Why ask Cloudinary for the type and size when the browser already told you?
+191. Access is checked twice around the Cloudinary call. What breaks if you drop the first check? The second?
+192. A signed link works for anyone who has it. How do you keep that safe, and what does archiving a document change?
+193. Why store the agreement's text and not the PDF, or the names and amounts it was made from?
+194. Why is the agreement frozen inside the activation transaction, when invites are sent after it?
+195. A lease was activated before agreements existed. What do you give the tenant, and why does the document say so?
+196. Why does a Hindi name print as empty boxes with a Latin font, and what does "shaping" mean?
 
 ## 8. Frontend (the Owner UI track, from piece 39a)
 

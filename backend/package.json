@@ -16,6 +16,7 @@
     "test:watch": "vitest",
     "smoke:e": "tsx src/smoke/groupE.ts",
     "smoke:f": "tsx src/smoke/groupF.ts",
+    "smoke:g": "tsx src/smoke/groupG.ts",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

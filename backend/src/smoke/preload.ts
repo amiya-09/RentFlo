@@ -8,7 +8,12 @@ if (outside === undefined) {
   throw new Error('smoke preload: SMOKE_OUTSIDE_URL is not set');
 }
 
-const FAKED = ['api.resend.com', 'api.pwnedpasswords.com', 'api.razorpay.com'];
+const FAKED = [
+  'api.resend.com',
+  'api.pwnedpasswords.com',
+  'api.razorpay.com',
+  'api.cloudinary.com',
+];
 const realFetch = globalThis.fetch;
 
 globalThis.fetch = (input, init) => {

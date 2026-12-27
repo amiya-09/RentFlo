@@ -69,7 +69,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 **Phases 1 to 5 are complete, backend only: Auth, Property and tenants, Leases without money, Billing (pieces 18–28) and Online payments (pieces 30–38). Tests: 1362 (120 files), with 39b's, `captureRefund`'s and the dashboard's.**
 
-**The rest of the backend (decided 2026-12-27) is built in five groups, E to I, before any more frontend.** The plan was approved once; each group ends with a report and one commit command per piece, and a **smoke script** takes the place of a click-through. **Group E is done** (emails, passwords, email change, login limits). **Group F is done** too (maintenance, expenses, announcements), after a fix: confirming a new email also asks for the current password. Tests with it: 1563 (139 files), `npm run smoke:e` (61 checks) and `npm run smoke:f` (70). **Next: group G** (documents, agreement PDF, Hindi names on receipts), then H (analytics, reports, logs, failed webhooks, request ids for charges and credit notes), I (production build, deployment setup, README). Prisma stays on 7: version 8 is a rewrite with a different client.
+**The rest of the backend (decided 2026-12-27) is built in five groups, E to I, before any more frontend.** The plan was approved once; each group ends with a report and one commit command per piece, and a **smoke script** takes the place of a click-through. **Group E is done** (emails, passwords, email change, login limits). **Group F is done** too (maintenance, expenses, announcements), after a fix: confirming a new email also asks for the current password. Tests with it: 1563 (139 files), `npm run smoke:e` (61 checks) and `npm run smoke:f` (70). **Group G is done** (documents and maintenance photos, the rental agreement, Hindi names on receipts and agreements), everything against a fake Cloudinary. Tests with it: 1660 (149 files), and `npm run smoke:g` (63 checks). **Next: group H** (analytics, reports, logs, failed webhooks, request ids for charges and credit notes), then I (production build, deployment setup, README). Prisma stays on 7: version 8 is a rewrite with a different client.
 
 **The Owner UI track (frontend) is complete: 39a, 39b, 40, 41, group A (42 and 43), group B (44 to 46, leases), group C (47 to 49, money) and group D (50 and 51, the home page's counts). The whole Owner path can be shown, from login to refund (the demo script below).** Frontend tests: 750 (55 files).
 
@@ -165,7 +165,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 **Phase 4 complete.**
 
-**The rental agreement PDF isn't dropped: it moved from Phase 4 (old piece 29) to Phase 8.** Only the number 29 is retired, so Phase 5 starts at piece 30. ARCHITECTURE §2.4 freezes the agreement at activation, so Phase 8 must also decide what leases activated before it get.
+**The rental agreement PDF moved from Phase 4 (old piece 29) to group G, and is built (piece 63).** Only the number 29 is retired, so Phase 5 starts at piece 30.
 
 **Phase 5 (online payments, in progress).** Overview approved 2026-12-19, pieces 30–38:
 
@@ -227,13 +227,23 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 | Piece | What | Commit |
 |---|---|---|
-| Fix | Confirming a tenant's new email also needs their current password, counted against the login limits | `fix(auth): confirm a new email with the current password` |
-| 57 | Maintenance requests from both sides, their timeline, emails and the 7-day close. Migration `20261227150000_maintenance_and_expenses` | `feat(maintenance): raise, follow and close requests` |
-| 58 | Expenses: create once, edit and void with an audit trail, tied to a building, flat or request | `feat(expenses): record what the owner spends` |
-| 59 | Announcements to one building or all, emailed once | `feat(announcements): publish notices to tenants` |
-| 60 | The smoke script, docs | `test(smoke): walk group f over http, and update the docs` |
+| Fix | Confirming a tenant's new email also needs their current password, counted against the login limits | `3aa78c7` |
+| 57 | Maintenance requests from both sides, their timeline, emails and the 7-day close. Migration `20261227150000_maintenance_and_expenses` | `c305936` |
+| 58 | Expenses: create once, edit and void with an audit trail, tied to a building, flat or request | `931d65c` |
+| 59 | Announcements to one building or all, emailed once | `de83c42` |
+| 60 | The smoke script, docs | `f495e8d` |
+| Fix | A test that failed one run in 16 | `562b9a1` |
 
-**Smoke scripts** (`backend/src/smoke/`): `npm run smoke:e` and `npm run smoke:f` each start the real API and worker on a new database, its own Redis container and a fake Resend, Have I Been Pwned and Razorpay, walk the group's main flows over HTTP and print pass or fail (about a minute). They need Docker with `docker compose up`, read no `.env`, and clean up after themselves. `harness.ts` is shared by the later groups.
+**The rest of the backend, group G (tests: 1660):**
+
+| Piece | What | Commit |
+|---|---|---|
+| 61 | Hindi in PDFs, used by receipts | `feat(receipts): print names written in hindi` |
+| 62 | Documents and maintenance photos: signed uploads, checks with Cloudinary, links that last 5 minutes. Migration `20261227180000_documents_and_agreements` | `feat(documents): keep files and maintenance photos` |
+| 63 | The rental agreement, its text frozen at activation | `feat(leases): freeze and print the rental agreement` |
+| 64 | The smoke script, docs | `test(smoke): walk group g over http, and update the docs` |
+
+**Smoke scripts** (`backend/src/smoke/`): `npm run smoke:e`, `smoke:f` and `smoke:g` each start the real API and worker on a new database, its own Redis container and a fake Resend, Have I Been Pwned, Razorpay and Cloudinary, walk the group's main flows over HTTP and print pass or fail (about a minute). They need Docker with `docker compose up`, read no `.env`, and clean up after themselves. `harness.ts` is shared by the later groups.
 
 **Demo script (the Owner's path):** log in → add a building, a floor and a flat → add a tenant with an invite → new lease for the flat → activate (deposit and first rent are billed) → open the rent invoice, record a payment, download the receipt → raise a charge → end the lease → settle the deposit: deduct the charge, refund the rest by hand, settle.
 
@@ -257,6 +267,7 @@ Details and reasons are in ARCHITECTURE §5 (Auth, Tenants) and §6.
   - invite accept: 10 per IP per 15 minutes;
   - invite re-send: 5 per tenant per hour;
   - maintenance requests raised: 10 per tenant per hour (group F);
+  - photo uploads signed: 20 per tenant per hour (group G);
   - checkout: 10 per tenant per 15 minutes, counted only when it reaches Razorpay (piece 35a);
   - `/refresh` is not limited (recorded in ARCHITECTURE).
 - **Refresh / logout / logout-all:** refresh rotates and returns `user`; logout is 204 whatever the cookie; logout-all revokes every family and writes an audit row. Logging in again on the same browser revokes that browser's previous session.
@@ -591,6 +602,10 @@ Details and reasons are in ARCHITECTURE §1 (locks, "today", money), §2.4–2.7
 - `Parameters<typeof f>[0]['data']`: the type of a field in a function's first argument, when the library doesn't export it by name (`finish` in `notifications.send.ts`, group E)
 - A union of two shapes without a `kind` field, `{ send: … } | { skip: string }`: `'skip' in email` tells them apart (`WrittenEmail`, group E)
 - `Prisma.MaintenanceRequest$eventsArgs`: the type Prisma makes for reading a relation (`select`, `orderBy`), to check a piece of a query kept in its own constant (`timelineSelect` in `maintenance.views.ts`, group F)
+- `keyof typeof MIME_TYPES`: the names of a constant object's keys as a type, `'jpg' | 'png' | 'webp' | 'pdf'` (`documents.rules.ts`, group G)
+- `z.NEVER` in a Zod `transform`: "this value is never used", after `ctx.addIssue` has failed the parse, so the return type stays the good one (`cloudinaryEnv.ts`, group G)
+- A type guard written in place, `(format: string): format is FileFormat => …`: past the check, a string from outside is one of ours (`documents.uploads.ts`, group G)
+- A function that returns `never` (`notSetUp`) fits where any function is expected, because it never returns at all (`cloudinary.ts`, group G)
 
 ## 9. Open items and known risks
 
@@ -601,6 +616,10 @@ Details and reasons are in ARCHITECTURE §1 (locks, "today", money), §2.4–2.7
 - *Group F, Owner:* maintenance (list with filters, detail with timeline, raise, start, resolve, reject, close, comment, vendor and visit), "Record what it cost" from a request; expenses (list, new, edit, void); announcements (list, draft, edit, publish, archive; show `emailed` and the `NO_RECIPIENTS` warning).
 - *Group F, tenant portal:* my requests (list, detail, raise, withdraw, confirm, reopen, comment) and the announcements.
 - **The new-request and new-expense forms must send a `requestId`** made when the form opens (`useRequestId`), as payments do. The API refuses them without one.
+- *Group G, Owner:* documents (a list with filters, and a "Documents" part on the building, flat, tenant, lease, request and expense pages; upload, rename, show to the tenant, archive); photos on a request; "Agreement" on a lease (a file, `apiFile` and `saveFile` as for receipts).
+- *Group G, tenant portal:* my documents, "Agreement" on my lease, photos on my requests (add and look at).
+- **How a screen uploads a file:** ask for a signature; post a form with every one of `upload.fields` and then the file as `file` to `upload.url` (plain `fetch`, no access token, no cookies); then register `publicId`. Check the size against `maxBytes` first. 409 `ALREADY_REGISTERED` after a lost answer means it worked.
+- **Never keep a file's link:** it lasts five minutes. An image that no longer loads gets a new one from `/documents/:id/url`. `link` is null when the file storage is switched off.
 - Buttons come from `allowedActions`; `closesAt` is the day a resolved request closes by itself.
 
 From ARCHITECTURE §6 (read it for the full list).
@@ -669,7 +688,7 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
 - **To be built: request ids for charges and credit notes in the API** (`POST /invoices`, `POST /invoices/:id/credit-notes`), as payments, deductions and refunds have. Today, after a lost answer, a repeat would be a second real charge or credit note, so the screen keeps its button off until the Owner has looked (piece 47). With an id the repeat gets the first one back. Backend first (a unique column on each, so a migration), then the two forms.
 - **To be built: webhook messages that failed, where the Owner can see them** (`WebhookEvent.error`). Suggested place: a "Razorpay messages with a problem" part of the System status page, with a list (when, what kind, the error, the payment or refund it's about) and "dealt with" on each, and a card on Home counting the ones not dealt with. Without "dealt with" the count could never go down, the reason late payments aren't counted. So it needs a migration (when and by whom), a list endpoint and the count, planned together.
 - **Owner UI track (decided 2026-12-09): the backend goes through Phase 5 (leases, billing, payments) first, then the Owner UI for the MVP demo in one pass.**
-- **The deployment must ship `backend/assets/` (piece 36).** The receipt fonts are there, and `tsc` copies no assets. `lib/pdf.ts` finds the nearest `assets/fonts` at or above its own folder, so either keep `assets/` beside `dist/` or copy it into `dist/`. Both were tried with a real build (`tsc --noEmit false --outDir dist`). Without it the API stops at startup with "No assets/fonts folder above …". Keep `OFL.txt` with the fonts: the licence asks for it. There's no build script yet; `npm start` runs `tsx`. A bundler would put everything in one file: the fonts still have to be shipped.
+- **The deployment must ship `backend/assets/` (piece 36).** The fonts of the receipts and agreements are there, and `tsc` copies no assets. `lib/pdf.ts` finds the nearest `assets/fonts` at or above its own folder, so either keep `assets/` beside `dist/` or copy it into `dist/`. Both were tried with a real build (`tsc --noEmit false --outDir dist`). Without it the API stops at startup with "No assets/fonts folder above …". Keep `OFL.txt` and `OFL-Devanagari.txt` with the fonts: the licence asks for it. There's no build script yet; `npm start` runs `tsx`. A bundler would put everything in one file: the fonts still have to be shipped.
 - **Production must restart the API and the worker automatically (decided 2026-12-20).** An uncaught error stops a Node process, and it stays down until something starts it again. Use whatever the host offers (a restart policy in Docker, systemd or the platform), for both processes, with an alert on repeated restarts. **Don't add an `uncaughtException` handler that keeps running:** after an unknown error the state can't be trusted (open transactions, held locks, half-sent answers), so stopping and starting clean is the safe answer. Little is lost: open transactions roll back, the caller can send the request again, and the next scheduled job catches up. This is what limits the next bug like the `body-parser` one: one gzip request, without a login, stopped the API (GHSA-27r3-jxmh-p828, fixed; test in `src/app.test.ts`).
 - **Backend `npm audit` shows 4 high findings, and that's expected (checked 2026-12-23):** all four come from the Prisma CLI (`prisma`, a devDependency), which only `npx prisma …` runs. Nothing in `src/` or `generated/` imports `prisma`, `prisma/config` or anything below them, so neither the API nor the worker loads them.
   - `effect` ≤ 3.22.0 (a ReDoS in `Schema.TemplateLiteral`), with `@prisma/config` and `prisma` listed because of it (since 2026-12-20). Not used in the way the bug needs.
@@ -677,6 +696,15 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
   - **No fix in range:** 7.10.1 is the newest Prisma 7 (no stable 7.11), and the only fix is **Prisma 8.0.1** (a major version, released 2026-12-22), which is what `npm audit fix --force` would install. **Plan Prisma 8 as its own piece before the first deployment** (decided 2026-12-23), once 8.x is at least 7 days old; it changes the CLI, the client and the generator, so it needs the full test suite. Never `--force`.
   - For updates, skip versions under 7 days old (`npm update <packages> --before=<date>`), because hijacked releases are usually found within days.
 - **Frontend `npm audit`: 0 (2026-12-23).** The 9 findings from the scaffold's lockfile were fixed in range: `vite` 8.4.4 (was 8.3.4; the critical one: remote code execution through a dev server reachable from the network), `react-router-dom` and `react-router` 7.18.7 (two server-side-rendering bugs, which this app doesn't use), `shadcn` 4.24.1 (its own `zod` 3, `ts-morph` and `minimatch`).
+- **Cloudinary: PDFs aren't delivered by default on a free account.** In Cloudinary's security settings, switch on **"Allow delivery of PDF and ZIP files"** before the first PDF is uploaded. Until then uploading and saving work, and opening a PDF fails; photos aren't affected. The API can't tell: the link it makes looks the same.
+- **Before the first deploy, Cloudinary needs an account,** then `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` and `CLOUDINARY_API_SECRET` for the API (all three or none; the worker doesn't need them). Without them everything but files works.
+- **To be checked on the first real run with Cloudinary** (nothing has talked to the real one yet; its rules were read in its documentation on 2026-12-27):
+  - an upload from the browser with our signature is accepted (SHA-256 signature, `authenticated`, `overwrite=false`);
+  - a text file renamed `.jpg` is refused, by Cloudinary (`allowed_formats`) or when it's registered;
+  - our name without a signature doesn't open, and a link stops after five minutes;
+  - a PDF opens (the setting above);
+  - the free plan allows 500 Admin API calls an hour, one per file saved. Above it Cloudinary answers HTTP 420, and we answer 503 `GATEWAY_BUSY`.
+- **The agreement's clauses are not legal advice.** The Owner reads them before the first real lease (`leases.agreement.content.ts`). Stamp duty and registration are the Owner's to arrange; the app does neither. A changed clause applies to leases activated after it.
 - **Before the first deploy, Resend needs a verified domain,** then `RESEND_API_KEY` and `EMAIL_FROM` in production. Without them neither process starts.
 - **Tenant search scans the table** (`ILIKE '%x%'`). Fine at this scale; a `pg_trgm` index if it ever matters.
 - **Test helpers:** older test files keep local copies of `track` / `pauseAfter`; move them to `src/test/raceHelpers.ts` in a later refactor (the lease tests already use it).

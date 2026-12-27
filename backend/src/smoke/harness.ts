@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { createServer, type AddressInfo } from 'node:net';
 import { promisify } from 'node:util';
 import pg from 'pg';
+import { CLOUDINARY } from './cloudinary.js';
 import { startOutside, type SentEmail } from './outside.js';
 
 // Runs the real API and the real worker, as two processes, and walks through them over HTTP.
@@ -86,6 +87,8 @@ export interface Smoke {
   // Fails the run at once: later steps would make no sense without this one.
   must: (what: string, answer: Answer, status: number) => Answer['body'];
   emails: SentEmail[];
+  // Where our fake of another company's address answers: for what a browser would ask it itself.
+  outside: (url: string) => string;
   // Waits for the worker to send an email like this, and returns it.
   waitForEmail: (to: string, subject: RegExp) => Promise<SentEmail>;
   sql: (text: string, values?: unknown[]) => Promise<Record<string, unknown>[]>;
@@ -203,6 +206,7 @@ export async function smoke(group: string, script: (s: Smoke) => Promise<void>):
       CORS_ORIGIN: APP_URL,
       JWT_ACCESS_SECRET: randomBytes(32).toString('hex'),
       RAZORPAY_WEBHOOK_SECRET: randomBytes(32).toString('hex'),
+      ...CLOUDINARY,
     };
     await run('npx', ['--no-install', 'prisma', 'migrate', 'deploy'], { env: core });
     await run(process.execPath, ['--import', 'tsx', 'prisma/seed.ts'], {
@@ -255,6 +259,7 @@ export async function smoke(group: string, script: (s: Smoke) => Promise<void>):
         return answer.body;
       },
       emails: outside.emails,
+      outside: (url) => url.replace('https://', `${outside.url}/`),
       waitForEmail: (to, subject) =>
         until(`an email to ${to} about ${subject}`, () =>
           outside.emails.findLast((email) => email.to === to && subject.test(email.subject)),
