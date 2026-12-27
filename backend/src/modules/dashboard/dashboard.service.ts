@@ -6,8 +6,10 @@ import { monthsDue, unbilledIn } from '../billing/billing.rules.js';
 import { depositWhere } from '../deposits/deposits.service.js';
 import { invoiceWhere } from '../invoices/invoices.service.js';
 import { leaseWhere, type LeaseFilters } from '../leases/leases.filters.js';
+import { requestWhere } from '../maintenance/maintenance.service.js';
 import { paymentWhere } from '../payments/payments.service.js';
 import { refundWhere } from '../refunds/razorpayRefund.list.js';
+import { webhookEventWhere } from '../webhooks/webhookEvents.service.js';
 import type { DashboardQuery } from './dashboard.schemas.js';
 
 // GET /dashboard (piece 50): how many things wait for the Owner. Every count is a list's own
@@ -23,6 +25,8 @@ export interface DashboardCounts {
   captureProblems: number; // /payments?captureProblem=true
   depositsInSettlement: number; // /deposits?status=IN_SETTLEMENT
   unfinishedRefunds: number; // /razorpay-refunds?unfinished=true
+  openMaintenance: number; // /maintenance?open=true
+  webhookProblems: number; // /webhook-events?open=true
 }
 
 export interface Dashboard {
@@ -58,6 +62,8 @@ export async function getDashboard({ expiringWithinDays }: DashboardQuery): Prom
         unfinishedRefunds: await tx.razorpayRefund.count({
           where: refundWhere({ unfinished: true }),
         }),
+        openMaintenance: await tx.maintenanceRequest.count({ where: requestWhere({ open: true }) }),
+        webhookProblems: await tx.webhookEvent.count({ where: webhookEventWhere({ open: true }) }),
       };
 
       const unbilledMonths: Dashboard['unbilledMonths'] = [];

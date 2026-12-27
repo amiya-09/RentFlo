@@ -21,6 +21,7 @@ import { floorsRouter } from './modules/property/floors.routes.js';
 import { razorpayRefundsRouter } from './modules/refunds/razorpayRefunds.routes.js';
 import { settingsRouter } from './modules/settings/settings.routes.js';
 import { tenantsRouter } from './modules/tenants/tenants.routes.js';
+import { webhookEventsRouter } from './modules/webhooks/webhookEvents.routes.js';
 import { webhooksRouter } from './modules/webhooks/webhooks.routes.js';
 
 export const app = express();
@@ -59,6 +60,7 @@ apiV1.use('/expenses', expensesRouter);
 apiV1.use('/announcements', announcementsRouter);
 apiV1.use('/documents', documentsRouter);
 apiV1.use('/analytics', analyticsRouter);
+apiV1.use('/webhook-events', webhookEventsRouter);
 apiV1.use('/me', meRouter); // the tenant portal
 app.use('/api/v1', apiV1);
 

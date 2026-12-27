@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LeaseStatus } from '../../../generated/prisma/enums.js';
 import { readBillingSettings } from '../../lib/billingSettings.js';
@@ -5,6 +6,7 @@ import { signAccessToken } from '../../lib/jwt.js';
 import { prisma } from '../../lib/prisma.js';
 import { addCredit, addInvoice } from '../../test/invoiceHelpers.js';
 import { addLeaseWithRoster, flatsOnOneFloor, newTenant } from '../../test/leaseHelpers.js';
+import { ownerDoes, raiseAsOwner } from '../../test/maintenanceHelpers.js';
 import { tokenOf } from '../../test/portalHelpers.js';
 import { api, ownerToken, type LeaseFixture } from '../../test/propertyHelpers.js';
 import { captureProblemRefund, finish } from '../../test/razorpayRefundHelpers.js';
@@ -41,6 +43,8 @@ const ZERO: DashboardCounts = {
   captureProblems: 0,
   depositsInSettlement: 0,
   unfinishedRefunds: 0,
+  openMaintenance: 0,
+  webhookProblems: 0,
 };
 
 // The list each count belongs to: the filter its card opens.
@@ -54,6 +58,8 @@ const LISTS: Record<keyof DashboardCounts, string> = {
   captureProblems: '/payments?captureProblem=true',
   depositsInSettlement: '/deposits?status=IN_SETTLEMENT',
   unfinishedRefunds: '/razorpay-refunds?unfinished=true',
+  openMaintenance: '/maintenance?open=true',
+  webhookProblems: '/webhook-events?open=true',
 };
 
 async function dashboard(token: string, query = ''): Promise<Dashboard> {
@@ -94,6 +100,7 @@ async function setup(flatCount: number) {
   return {
     owner,
     priya,
+    flats,
     lease: (flat: number, status: LeaseStatus, fixture: LeaseFixture = {}) =>
       addLeaseWithRoster(flats[flat]!, status, [{ tenantId: priya, role: 'PRIMARY' }], {
         endDate: '2027-11-30',
@@ -162,6 +169,34 @@ async function busyOwner() {
       await finish(refundId, { status: 'processed', razorpayRefundId: 'rfnd_madeUp1' });
     }
   }
+
+  // Maintenance: 2 open, one of them started, and one finished.
+  const request = await raiseAsOwner(world.owner, { flatId: world.flats[8]! });
+  await raiseAsOwner(world.owner, { flatId: world.flats[8]! });
+  await ownerDoes(world.owner, request.id, 'start', {});
+  const finished = await raiseAsOwner(world.owner, { flatId: world.flats[8]! });
+  await ownerDoes(world.owner, finished.id, 'start', {});
+  await ownerDoes(world.owner, finished.id, 'resolve', { note: 'New washer' });
+
+  // Webhook messages: 1 with a problem, one dealt with, one that was fine.
+  await prisma.webhookEvent.createMany({
+    data: [
+      { error: 'No payment of ours has order order_1.' },
+      {
+        error: 'No payment of ours has order order_2.',
+        resolvedAt: new Date(),
+        resolvedByUserId: randomUUID(),
+        resolutionNote: 'A test payment',
+      },
+      { processedAt: new Date() },
+    ].map((row, i) => ({
+      ...row,
+      provider: 'RAZORPAY' as const,
+      eventId: `evt_${i}`,
+      eventType: 'payment.captured',
+      payload: {},
+    })),
+  });
   return world;
 }
 
@@ -180,6 +215,8 @@ describe('GET /dashboard', () => {
       captureProblems: 3, // the one whose refund was sent is resolved
       depositsInSettlement: 1,
       unfinishedRefunds: 3,
+      openMaintenance: 2,
+      webhookProblems: 1,
     });
     // The months add up to the list's own rows, month by month.
     const rows = (await rowsOf(owner, LISTS.rentUnbilled)) as unknown as {
