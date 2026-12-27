@@ -63,13 +63,13 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 - Remote: **https://github.com/amiya-09/RentFlo.git**, branch `main`.
 - Local path `~/Developer/RentFlo`. Never put the repo in iCloud Drive or a synced folder (iCloud eviction once hung npm, tsc and node).
 - Docker Desktop must be running for `npm test` (Postgres on host port 5433, Redis).
-- **Two processes since piece 23:** `npm run dev` (the API) and **`npm run worker`** (the BullMQ worker for billing, online payments since 34b and emails since group E; `src/worker.ts`), each in its own terminal from `backend/`. The worker needs only `NODE_ENV`, `DATABASE_URL`, `REDIS_URL` (`src/config/coreEnv.ts`), the two `RAZORPAY_KEY_…` values (`razorpayEnv.ts`) and, since group E, `APP_URL`, `SEND_REAL_EMAILS`, `RESEND_API_KEY` and `EMAIL_FROM` (`mailEnv.ts`; in development only `APP_URL` matters, and it has a default); the rest of `.env` is API-only. In development it prints every email it would send. For billing it registers one hourly schedule (:30 IST) in Redis and bills the current month once the Owner's generation day has come (ARCHITECTURE §4.5).
+- **Two processes since piece 23:** `npm run dev` (the API) and **`npm run worker`** (the BullMQ worker for billing, online payments since 34b, emails since group E and closing resolved maintenance requests since group F; `src/worker.ts`), each in its own terminal from `backend/`. The worker needs only `NODE_ENV`, `DATABASE_URL`, `REDIS_URL` (`src/config/coreEnv.ts`), the two `RAZORPAY_KEY_…` values (`razorpayEnv.ts`) and, since group E, `APP_URL`, `SEND_REAL_EMAILS`, `RESEND_API_KEY` and `EMAIL_FROM` (`mailEnv.ts`; in development only `APP_URL` matters, and it has a default); the rest of `.env` is API-only. In development it prints every email it would send. For billing it registers one hourly schedule (:30 IST) in Redis and bills the current month once the Owner's generation day has come (ARCHITECTURE §4.5).
 
 ## 3. Status
 
 **Phases 1 to 5 are complete, backend only: Auth, Property and tenants, Leases without money, Billing (pieces 18–28) and Online payments (pieces 30–38). Tests: 1362 (120 files), with 39b's, `captureRefund`'s and the dashboard's.**
 
-**The rest of the backend (decided 2026-12-27) is built in five groups, E to I, before any more frontend.** The plan was approved once; each group ends with a report and one commit command per piece, and a **smoke script** takes the place of a click-through. **Group E is done** (emails, passwords, email change, login limits). Tests with it: 1495 (133 files), and `npm run smoke:e` (60 checks). **Next: group F** (maintenance, expenses, announcements), then G (documents, agreement PDF, Hindi names on receipts), H (analytics, reports, logs, failed webhooks, request ids for charges and credit notes), I (production build, deployment setup, README). Prisma stays on 7: version 8 is a rewrite with a different client.
+**The rest of the backend (decided 2026-12-27) is built in five groups, E to I, before any more frontend.** The plan was approved once; each group ends with a report and one commit command per piece, and a **smoke script** takes the place of a click-through. **Group E is done** (emails, passwords, email change, login limits). **Group F is done** too (maintenance, expenses, announcements), after a fix: confirming a new email also asks for the current password. Tests with it: 1563 (139 files), `npm run smoke:e` (61 checks) and `npm run smoke:f` (70). **Next: group G** (documents, agreement PDF, Hindi names on receipts), then H (analytics, reports, logs, failed webhooks, request ids for charges and credit notes), I (production build, deployment setup, README). Prisma stays on 7: version 8 is a rewrite with a different client.
 
 **The Owner UI track (frontend) is complete: 39a, 39b, 40, 41, group A (42 and 43), group B (44 to 46, leases), group C (47 to 49, money) and group D (50 and 51, the home page's counts). The whole Owner path can be shown, from login to refund (the demo script below).** Frontend tests: 750 (55 files).
 
@@ -217,13 +217,23 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 | Piece | What | Commit |
 |---|---|---|
-| 52 | The email queue: NotificationLog rows written with the change, sent by the worker through Resend or the console, with retries; the morning's reminders and the Owner's alerts. Migration `20261227120000_email_queue` | `feat(emails): queue emails in the database and send them from the worker` |
-| 53 | Login limits per email and address, IPv6 by /64 | `feat(auth): stop strangers locking a login` |
-| 54 | Reset links, reset, change password; breached passwords refused; a tenant's email change with a confirm link; `/me/profile`; `error.tenant` in `EMAIL_TAKEN` | `feat(auth): reset and change passwords, and a tenant's email` |
-| 55 | New-invoice emails, receipts, "an online payment needs you", and the manual reminder | `feat(emails): announce invoices, send receipts, remind by hand` |
-| 56 | The smoke script, docs | `test(smoke): walk group e over http, and update the docs` |
+| 52 | The email queue: NotificationLog rows written with the change, sent by the worker through Resend or the console, with retries; the morning's reminders and the Owner's alerts. Migration `20261227120000_email_queue` | `ed2d0cf` |
+| 53 | Login limits per email and address, IPv6 by /64 | `4452e1f` |
+| 54 | Reset links, reset, change password; breached passwords refused; a tenant's email change with a confirm link; `/me/profile`; `error.tenant` in `EMAIL_TAKEN` | `98b1b9a` |
+| 55 | New-invoice emails, receipts, "an online payment needs you", and the manual reminder | `2670589` |
+| 56 | The smoke script, docs | `d68afb9` |
 
-**Smoke scripts** (`backend/src/smoke/`): `npm run smoke:e` starts the real API and worker on a new database, its own Redis container and a fake Resend, Have I Been Pwned and Razorpay, walks the group's main flows over HTTP and prints pass or fail (about a minute). It needs Docker with `docker compose up`, reads no `.env`, and cleans up after itself. `harness.ts` is shared by the later groups.
+**The rest of the backend, group F (tests: 1563):**
+
+| Piece | What | Commit |
+|---|---|---|
+| Fix | Confirming a tenant's new email also needs their current password, counted against the login limits | `fix(auth): confirm a new email with the current password` |
+| 57 | Maintenance requests from both sides, their timeline, emails and the 7-day close. Migration `20261227150000_maintenance_and_expenses` | `feat(maintenance): raise, follow and close requests` |
+| 58 | Expenses: create once, edit and void with an audit trail, tied to a building, flat or request | `feat(expenses): record what the owner spends` |
+| 59 | Announcements to one building or all, emailed once | `feat(announcements): publish notices to tenants` |
+| 60 | The smoke script, docs | `test(smoke): walk group f over http, and update the docs` |
+
+**Smoke scripts** (`backend/src/smoke/`): `npm run smoke:e` and `npm run smoke:f` each start the real API and worker on a new database, its own Redis container and a fake Resend, Have I Been Pwned and Razorpay, walk the group's main flows over HTTP and print pass or fail (about a minute). They need Docker with `docker compose up`, read no `.env`, and clean up after themselves. `harness.ts` is shared by the later groups.
 
 **Demo script (the Owner's path):** log in → add a building, a floor and a flat → add a tenant with an invite → new lease for the flat → activate (deposit and first rent are billed) → open the rent invoice, record a payment, download the receipt → raise a charge → end the lease → settle the deposit: deduct the charge, refund the rest by hand, settle.
 
@@ -246,6 +256,7 @@ Details and reasons are in ARCHITECTURE §5 (Auth, Tenants) and §6.
   - password reset requests: 10 per IP and 3 per email per hour; links 10 per IP, password changes 10 per user, per 15 minutes; email changes 5 per tenant per hour (group E);
   - invite accept: 10 per IP per 15 minutes;
   - invite re-send: 5 per tenant per hour;
+  - maintenance requests raised: 10 per tenant per hour (group F);
   - checkout: 10 per tenant per 15 minutes, counted only when it reaches Razorpay (piece 35a);
   - `/refresh` is not limited (recorded in ARCHITECTURE).
 - **Refresh / logout / logout-all:** refresh rotates and returns `user`; logout is 204 whatever the cookie; logout-all revokes every family and writes an audit row. Logging in again on the same browser revokes that browser's previous session.
@@ -579,6 +590,7 @@ Details and reasons are in ARCHITECTURE §1 (locks, "today", money), §2.4–2.7
 - `'status' in view ? { status: view.status } : {}`: `in` narrows a union to the members that have the key (`DepositsPage`, 49)
 - `Parameters<typeof f>[0]['data']`: the type of a field in a function's first argument, when the library doesn't export it by name (`finish` in `notifications.send.ts`, group E)
 - A union of two shapes without a `kind` field, `{ send: … } | { skip: string }`: `'skip' in email` tells them apart (`WrittenEmail`, group E)
+- `Prisma.MaintenanceRequest$eventsArgs`: the type Prisma makes for reading a relation (`select`, `orderBy`), to check a piece of a query kept in its own constant (`timelineSelect` in `maintenance.views.ts`, group F)
 
 ## 9. Open items and known risks
 
@@ -586,6 +598,10 @@ Details and reasons are in ARCHITECTURE §1 (locks, "today", money), §2.4–2.7
 - *Group E, public:* `/reset-password` and `/confirm-email` (read the token from the fragment, remove it from the address, post it, as `/accept-invite` does; `/confirm-email` also asks for the current password, sent as `password`, and shows `WRONG_PASSWORD` beside it), and "Forgot password?" on the login page. Show the server's message as it is: it also tells invited tenants to ask for a new invite. **Emails already link to the first two pages, so until they exist those links lead nowhere.**
 - *Group E, Owner:* change my password; change a tenant's email (`pendingEmail` on the tenant page, "Send a new invite" when `cancelledInvites` > 0); "Send a reminder" on an unpaid invoice (409 `ALREADY_REMINDED`); "Unarchive" or a link beside `EMAIL_TAKEN`, from `error.tenant`.
 - *Group E, tenant portal:* my profile (phone and emergency contact), change my password.
+- *Group F, Owner:* maintenance (list with filters, detail with timeline, raise, start, resolve, reject, close, comment, vendor and visit), "Record what it cost" from a request; expenses (list, new, edit, void); announcements (list, draft, edit, publish, archive; show `emailed` and the `NO_RECIPIENTS` warning).
+- *Group F, tenant portal:* my requests (list, detail, raise, withdraw, confirm, reopen, comment) and the announcements.
+- **The new-request and new-expense forms must send a `requestId`** made when the form opens (`useRequestId`), as payments do. The API refuses them without one.
+- Buttons come from `allowedActions`; `closesAt` is the day a resolved request closes by itself.
 
 From ARCHITECTURE §6 (read it for the full list).
 

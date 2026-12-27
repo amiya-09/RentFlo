@@ -106,6 +106,10 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
    - `RESOLVED → OPEN`: the tenant reopens within 7 days.
    - RESOLVED closes when the tenant confirms, or automatically after 7 days.
    - Vendor name, phone and scheduled date are optional free text.
+   - **A request belongs to the household that had it.** Everybody on the lease sees it and can act on it, and a renewal carries it on. The flat's next tenants never see it, and tenants who moved out can only read theirs. Requests for an empty flat or a common area are the Owner's alone.
+   - Only the tenants (or the 7 days) close a request a tenant raised; the Owner closes their own.
+   - Each change of status emails the other side. Comments and edits don't, nor does the automatic close: the "resolved" email gives its date.
+   - An archived flat or building takes no new requests.
 5. **Deposit (ledger).** Each deposit has an append-only ledger: `COLLECTION`, `DEDUCTION` (pays an unpaid invoice: rent, or damages raised as a `CHARGE`), `REFUND`, `TRANSFER_IN/OUT` (renewal), `CREDIT_TRANSFER` (unused lease credit brought into the move-out settlement), `RELEASE` (held above a lowered amount, moved to the lease's credit), and the rows that undo them: `REVERSAL`, `DEDUCTION_REVERSAL`, `REFUND_REVERSAL`, `CREDIT_RETURN`.
    - States: `PENDING → HELD → IN_SETTLEMENT → SETTLED`. The outcome (fully or partially refunded, forfeited) is derived from the ledger.
    - **On renewal** the deposit moves to the new lease (`TRANSFER_OUT/IN`), topped up or partly turned into credit if the new amount differs. Each lease's unpaid invoices stay its own, but the final settlement of the last lease in the chain covers all of them: its deposit can pay any of them. Money that moved can't be reversed on the old lease; a charge on the renewal corrects it.
@@ -124,8 +128,9 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
    - Hard delete is allowed only when no history references the row, which foreign keys with `Restrict` enforce. Deleting a Building or Floor also deletes its floors and flats in one transaction, provided none of them has history; otherwise nothing is deleted.
 7. **Expense fields.**
    - **Fields:** category (fixed enum: REPAIRS, MAINTENANCE, UTILITIES, PROPERTY_TAX, INSURANCE, CLEANING, SECURITY, LEGAL, OTHER), amount (paise), incurredOn (date), description, payee, payment method.
-   - **Optional links:** building, flat, maintenance request, receipt documents.
-   - **Edits and deletion:** edits are audited. Deleting is a *void* with a reason, and voided expenses are left out of reports.
+   - **Optional links:** building, flat, maintenance request, receipt documents. They have to fit together: a flat's expense is also its building's. Archived buildings and flats still take expenses.
+   - The date can't be in the future.
+   - **Edits and deletion:** edits are audited. Deleting is a *void* with a reason, and voided expenses are left out of reports. A void can't be undone.
 8. **Audit log (curated, same transaction).** Each entry is written in the same database transaction as the change. Logged actions:
    - **Lease:** create, edit, activate, notice, withdraw notice, end, cancel
    - **Invoice:** issue, credit note, void
@@ -158,3 +163,4 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
     - A tenant who can log in confirms the new address by a link sent to it (valid 24 hours) **and their current password**, and keeps using the old one until then. If they forgot the password, the Owner turns the login off, changes the email, and turns it back on. One who can't (no password yet, login off, archived) gets the new address at once, which also frees an address stuck on an archived account.
     - The old address is told that it's no longer used, without the new one. Invites and reset links sent earlier stop working.
     - Only the Owner is told that an address belongs to somebody else, and to whom. A tenant never learns that another account exists.
+14. **Announcements** go to one building or to all, as a draft first. Publishing shows one in the portal and emails everybody living there, once. Later corrections send no email, and its building can't change any more. It disappears when it expires or is archived. Only tenants on a live lease see any.
