@@ -1,7 +1,13 @@
 import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { ZodError } from 'zod';
 import { env } from '../config/env.js';
-import { AppError, GatewayBusyError, RateLimitedError, type ErrorDetail } from '../lib/AppError.js';
+import {
+  AppError,
+  EmailTakenError,
+  GatewayBusyError,
+  RateLimitedError,
+  type ErrorDetail,
+} from '../lib/AppError.js';
 
 // express.json() (body-parser) rejects client mistakes, like malformed JSON or a body
 // over the size limit, with an error carrying a 4xx `status` and `expose: true`
@@ -44,9 +50,14 @@ export const errorHandler: ErrorRequestHandler = (err: unknown, _req, res, _next
       res.set({ 'Retry-After': String(err.retryAfterSeconds), 'Cache-Control': 'no-store' });
     }
     // When `code` or `details` is undefined, JSON.stringify leaves the key out.
-    res
-      .status(err.statusCode)
-      .json({ error: { message: err.message, code: err.code, details: err.details } });
+    res.status(err.statusCode).json({
+      error: {
+        message: err.message,
+        code: err.code,
+        details: err.details,
+        tenant: err instanceof EmailTakenError ? err.tenant : undefined,
+      },
+    });
     return;
   }
 

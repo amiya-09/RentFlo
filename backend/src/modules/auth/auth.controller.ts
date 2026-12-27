@@ -3,9 +3,19 @@ import { AppError } from '../../lib/AppError.js';
 import { clientIp } from '../../lib/clientIp.js';
 import { ACCESS_TOKEN_TTL_SECONDS } from '../../lib/jwt.js';
 import { getAuth } from '../../middleware/requireAuth.js';
-import { acceptInviteBodySchema, loginBodySchema } from './auth.schemas.js';
+import { confirmEmailChange } from '../tenants/tenantEmail.service.js';
+import {
+  acceptInviteBodySchema,
+  changePasswordBodySchema,
+  confirmEmailBodySchema,
+  forgotPasswordBodySchema,
+  loginBodySchema,
+  resetPasswordBodySchema,
+} from './auth.schemas.js';
 import { getCurrentUser, login, logout, logoutAll, refresh } from './auth.service.js';
 import { acceptInvite } from './invite.service.js';
+import { changePassword, requestPasswordReset, resetPassword } from './password.service.js';
+import { checkForgotEmailLimit } from './passwordRateLimit.js';
 import { clearRefreshCookie, readRefreshCookie, setRefreshCookie } from './refreshCookie.js';
 
 // Responses carrying tokens or account details must not be stored by browsers or proxies.
@@ -96,4 +106,54 @@ export async function meHandler(req: Request, res: Response): Promise<void> {
   const user = await getCurrentUser(userId);
   noStore(res);
   res.status(200).json({ user });
+}
+
+// ── Forgotten and changed passwords, and a new email address ──
+
+// The same words for every email, known or not.
+const FORGOT_ANSWER = {
+  message:
+    "If this email has an account, we've sent it a link to choose a new password. If you were invited and never chose one, ask your landlord for a new invite.",
+};
+
+// Answers first and looks the email up afterwards, so nothing about the answer, its timing
+// included, says whether there's an account. If the work then fails, that is only logged: no
+// email arrives, and the person asks again.
+export async function forgotPasswordHandler(req: Request, res: Response): Promise<void> {
+  const { email } = forgotPasswordBodySchema.parse(req.body);
+  await checkForgotEmailLimit(email);
+  noStore(res);
+  res.status(200).json(FORGOT_ANSWER);
+  try {
+    await requestPasswordReset(email);
+  } catch (err) {
+    console.error('Password reset request failed', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+// 204. They log in with the new password next: every session has ended, this browser's too.
+export async function resetPasswordHandler(req: Request, res: Response): Promise<void> {
+  const body = resetPasswordBodySchema.parse(req.body);
+  await resetPassword(body, clientIp(req));
+  clearRefreshCookie(res);
+  noStore(res);
+  res.status(204).end();
+}
+
+// 204. This browser stays logged in (known by its refresh cookie), every other one is out.
+export async function changePasswordHandler(req: Request, res: Response): Promise<void> {
+  const body = changePasswordBodySchema.parse(req.body);
+  await changePassword(body, getAuth(req), readRefreshCookie(req), clientIp(req));
+  noStore(res);
+  res.status(204).end();
+}
+
+// 204. From now on the tenant logs in with the new address.
+export async function confirmEmailHandler(req: Request, res: Response): Promise<void> {
+  const { token } = confirmEmailBodySchema.parse(req.body);
+  await confirmEmailChange(token, clientIp(req));
+  noStore(res);
+  res.status(204).end();
 }

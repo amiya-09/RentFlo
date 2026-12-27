@@ -468,6 +468,7 @@ describe('POST /tenants/:id/unarchive', () => {
     expect(archivedEmail.body.error).toEqual({
       code: 'EMAIL_TAKEN',
       message: 'This email belongs to an archived tenant. Unarchive them instead.',
+      tenant: { id, archived: true },
     });
     for (const email of ['rahul@example.com', 'owner@example.com']) {
       const res = await api(owner).post('/tenants', { ...body, email });

@@ -1,4 +1,5 @@
 import { AppError } from '../../lib/AppError.js';
+import { refuseBreachedPassword } from '../../lib/breachedPassword.js';
 import { claimInvite, expireLiveInvites, findLiveInvite } from '../../lib/inviteTokens.js';
 import { hashPassword } from '../../lib/password.js';
 import { prisma } from '../../lib/prisma.js';
@@ -35,7 +36,11 @@ export async function acceptInvite(
     throw invalidInvite();
   }
 
-  // 2. scrypt (~100 ms) before the transaction, so no locks or pooled connection are held
+  // 2. Not a password from a known breach. After the check above, so only somebody holding a
+  //    working link can make us ask, and the link still works for another try.
+  await refuseBreachedPassword(password, 'password');
+
+  //    scrypt (~100 ms) before the transaction, so no locks or pooled connection are held
   //    while it runs. If it fails, nothing has been claimed and the link still works.
   const passwordHash = await hashPassword(password);
 

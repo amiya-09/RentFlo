@@ -12,6 +12,7 @@ import {
   startCheckoutHandler,
   verifyCheckoutHandler,
 } from '../payments/payments.controller.js';
+import { getMyProfileHandler, updateMyProfileHandler } from '../tenants/tenants.controller.js';
 
 // The tenant portal, mounted at /api/v1/me (app.ts). Guarded on the whole router: a valid
 // token, the TENANT role (an Owner gets 403), then an active Tenant row found from the
@@ -22,6 +23,8 @@ export const meRouter = Router();
 
 meRouter.use(requireAuth, requireRole('TENANT'), requireActiveTenant);
 
+meRouter.get('/profile', getMyProfileHandler);
+meRouter.patch('/profile', updateMyProfileHandler);
 meRouter.get('/leases', listMyLeasesHandler);
 meRouter.get('/leases/:id', getMyLeaseHandler);
 meRouter.get('/leases/:id/deposit', getMyDepositHandler);

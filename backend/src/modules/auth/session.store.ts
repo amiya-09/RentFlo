@@ -74,6 +74,8 @@ export interface SessionStore {
   rotateSession(rawToken: string, now?: number): Promise<RotateResult>;
   revokeSession(rawToken: string): Promise<void>;
   revokeAllSessions(userId: string): Promise<void>;
+  // Every session but the one this token belongs to; all of them without a (known) token.
+  revokeOtherSessions(userId: string, rawToken: string | undefined): Promise<void>;
 }
 
 // MULTI is not a database transaction: if one queued command fails, the others still run
@@ -115,6 +117,20 @@ export function createSessionStore(client: Redis): SessionStore {
   // Registers the script as client.rotateRefreshToken(...). ioredis sends only its SHA1
   // (EVALSHA) and falls back to sending the full script once if Redis doesn't have it.
   client.defineCommand('rotateRefreshToken', { numberOfKeys: 2, lua: ROTATE_SCRIPT });
+
+  async function revokeFamilies(userId: string, keep: string | null): Promise<void> {
+    const userKey = userFamiliesKey(userId);
+    const familyIds = (await client.smembers(userKey)).filter((id) => id !== keep);
+    if (familyIds.length === 0) return;
+    // Remove exactly the ids we read, not the whole set: a login that lands between
+    // SMEMBERS and this MULTI adds a new id, and deleting the set would orphan it.
+    await execOrThrow(
+      client
+        .multi()
+        .del(...familyIds.map(familyKey))
+        .srem(userKey, ...familyIds),
+    );
+  }
 
   return {
     async createSession(userId) {
@@ -164,17 +180,16 @@ export function createSessionStore(client: Redis): SessionStore {
     },
 
     async revokeAllSessions(userId) {
-      const userKey = userFamiliesKey(userId);
-      const familyIds = await client.smembers(userKey);
-      if (familyIds.length === 0) return;
-      // Remove exactly the ids we read, not the whole set: a login that lands between
-      // SMEMBERS and this MULTI adds a new id, and deleting the set would orphan it.
-      await execOrThrow(
-        client
-          .multi()
-          .del(...familyIds.map(familyKey))
-          .srem(userKey, ...familyIds),
-      );
+      await revokeFamilies(userId, null);
+    },
+
+    // A token of somebody else's session keeps nothing: only this user's families are read.
+    async revokeOtherSessions(userId, rawToken) {
+      const keep =
+        rawToken === undefined
+          ? null
+          : await client.hget(tokenKey(sha256Hex(rawToken)), 'familyId');
+      await revokeFamilies(userId, keep);
     },
   };
 }

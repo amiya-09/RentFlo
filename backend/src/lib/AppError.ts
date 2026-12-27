@@ -19,6 +19,10 @@ export type ErrorCode =
   | 'GATEWAY_BUSY' // Razorpay is rate-limiting us (its HTTP 429); nothing changed → wait Retry-After seconds, then try again (piece 38d)
   | 'PAYMENT_REFUSED' // Razorpay won't create an order for this payment (e.g. above our account's maximum) → a smaller amount, or ask the Owner
   | 'EMAIL_SEND_FAILED' // the change was saved but the email provider failed → retry
+  | 'INVALID_RESET_LINK' // password-reset link unknown, expired or used → ask for a new one
+  | 'INVALID_EMAIL_LINK' // email-confirm link unknown, expired, used or replaced → ask the Owner to change the email again
+  | 'WRONG_PASSWORD' // change password: the current one is wrong (400, not 401: they are logged in)
+  | 'ALREADY_REMINDED' // a manual reminder for this invoice went out today → tomorrow
   | 'INVALID_INVITE' // invite token unknown, expired, used or replaced → ask for a new invite
   | 'ARCHIVED' // the record (or its parent) is archived, so it's read-only → unarchive first
   | 'FLOOR_NUMBER_TAKEN' // that floor number exists in this building (maybe archived)
@@ -141,6 +145,25 @@ export class PaymentRefusedError extends AppError {
       'PAYMENT_REFUSED',
     );
     this.name = 'PaymentRefusedError';
+  }
+}
+
+// The email belongs to somebody else. Tells the Owner which tenant, so the screen can link to
+// them, or offer to unarchive them or change that address. Only for Owner-only routes: a tenant
+// must never learn that another account exists.
+export class EmailTakenError extends AppError {
+  constructor(
+    // null when it's the Owner's own email
+    public readonly tenant: { id: string; archived: boolean } | null,
+  ) {
+    super(
+      409,
+      tenant?.archived
+        ? 'This email belongs to an archived tenant. Unarchive them instead.'
+        : 'A user with this email already exists',
+      'EMAIL_TAKEN',
+    );
+    this.name = 'EmailTakenError';
   }
 }
 

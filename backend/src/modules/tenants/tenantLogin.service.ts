@@ -2,6 +2,7 @@ import type { Prisma } from '../../../generated/prisma/client.js';
 import { AppError, notFound } from '../../lib/AppError.js';
 import { tenantArchivedError } from '../../lib/archivalErrors.js';
 import { recordAudit } from '../../lib/audit.js';
+import { expireAccountTokens } from '../../lib/accountTokens.js';
 import { expireLiveInvites } from '../../lib/inviteTokens.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { prisma } from '../../lib/prisma.js';
@@ -52,6 +53,9 @@ export async function turnOffAccess(
     data: { loginEnabled: false },
   });
   const expiredInvites = await expireLiveInvites(tx, userId, now);
+  // Reset and confirm links too. They are refused while login is off anyway, but one must not
+  // come back to life if the Owner enables it again within the hour.
+  await expireAccountTokens(tx, userId, ['PASSWORD_RESET', 'EMAIL_CHANGE'], now);
   return { loginDisabled: count === 1, expiredInvites };
 }
 

@@ -17,6 +17,9 @@ export const createTenantBodySchema = z.object({
 // value. The input type (z.input) would have `sendInvite?: boolean`.
 export type CreateTenantBody = z.infer<typeof createTenantBodySchema>;
 
+// POST /tenants/:id/email
+export const changeEmailBodySchema = z.object({ email: emailSchema });
+
 // GET /tenants. `search` is trimmed; an empty one (`?search=` or spaces) means no search.
 export const listTenantsQuerySchema = pageQuerySchema.extend({
   search: z.string().trim().max(100).optional(),
@@ -26,8 +29,8 @@ export const listTenantsQuerySchema = pageQuerySchema.extend({
 export type ListTenantsQuery = z.infer<typeof listTenantsQuerySchema>;
 
 // PATCH /tenants/:id. Same rules as property: absent = leave it, null = clear it, `{}` or
-// an unknown key is a 400 (strict). Not accepted: email (changing the login email is a
-// later piece), loginEnabled (only through disable-login / enable-login), archivedAt
+// an unknown key is a 400 (strict). Not accepted: email (POST /tenants/:id/email, which may
+// need confirming), loginEnabled (only through disable-login / enable-login), archivedAt
 // (piece 12), and anything secret. Phones are stored in one form (+91 and 10 digits).
 export const updateTenantBodySchema = z
   .strictObject({
@@ -46,3 +49,16 @@ export const updateTenantBodySchema = z
   .refine((body) => Object.keys(body).length > 0, 'Send at least one field to change');
 
 export type UpdateTenantBody = z.infer<typeof updateTenantBodySchema>;
+
+// PATCH /me/profile: what a tenant may change about themselves. Anything else (name, email, the
+// Owner's notes) is an unknown key, so a 400.
+export const updateMyProfileBodySchema = z
+  .strictObject({
+    phone: indianMobileSchema.nullable(),
+    emergencyContactName: z.string().trim().min(1).max(100).nullable(),
+    emergencyContactPhone: indianMobileSchema.nullable(),
+  })
+  .partial()
+  .refine((body) => Object.keys(body).length > 0, 'Send at least one field to change');
+
+export type UpdateMyProfileBody = z.infer<typeof updateMyProfileBodySchema>;

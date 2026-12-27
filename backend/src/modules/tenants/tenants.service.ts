@@ -19,6 +19,8 @@ import {
   type LeaseView,
 } from '../leases/leases.views.js';
 import { deliverInvite, inviteTenant, type InviteSkipReason } from './tenantInvites.js';
+import { emailTakenError } from './emailTaken.js';
+import { pendingEmailChange, type PendingEmailChange } from './pendingEmail.js';
 import type { CreateTenantBody, ListTenantsQuery, UpdateTenantBody } from './tenants.schemas.js';
 
 // Tenants and their invites (ARCHITECTURE.md §5 "Tenants and invites").
@@ -103,6 +105,9 @@ export interface TenantDetail extends TenantView {
   lastLoginAt: Date | null;
   updatedAt: Date;
   invite: { expiresAt: Date } | null; // the live invite, if any
+  // A new address the tenant hasn't confirmed yet (POST /tenants/:id/email). Left out of the
+  // answer when there is none.
+  pendingEmail?: PendingEmailChange | undefined;
 }
 
 export interface InviteView {
@@ -127,7 +132,7 @@ function toTenantView(row: TenantRow, now: Date): TenantView {
   };
 }
 
-function toTenantDetail(row: TenantRow, now: Date): TenantDetail {
+function toTenantDetail(row: TenantRow, now: Date): Omit<TenantDetail, 'pendingEmail'> {
   const latest = row.user.authTokens[0];
   return {
     ...toTenantView(row, now),
@@ -156,22 +161,6 @@ const SKIP_MESSAGES: Record<Exclude<InviteSkipReason, 'ALREADY_INVITED'>, string
   LOGIN_DISABLED: 'Login is disabled for this tenant. Enable it before sending an invite.',
   HAS_PASSWORD: 'This tenant has already accepted an invite and set a password.',
 };
-
-// The list hides archived tenants, so "already exists" alone would leave the Owner
-// wondering where. A read after the failed insert (outside the rolled-back transaction):
-// if the email belongs to an archived tenant, say so and point to unarchive, the way back.
-async function emailTakenError(email: string): Promise<AppError> {
-  const holder = await prisma.user.findUnique({
-    where: { email },
-    select: { tenant: { select: { archivedAt: true } } },
-  });
-  // archivedAt is a Date (archived), null (live), or undefined (the Owner: no tenant row).
-  const archived = Boolean(holder?.tenant?.archivedAt);
-  const message = archived
-    ? 'This email belongs to an archived tenant. Unarchive them instead.'
-    : 'A user with this email already exists';
-  return new AppError(409, message, 'EMAIL_TAKEN');
-}
 
 export async function createTenant(
   body: CreateTenantBody,
@@ -395,7 +384,8 @@ export async function getTenant(id: string): Promise<TenantDetail> {
   if (!row) {
     throw notFound('Tenant');
   }
-  return toTenantDetail(row, new Date());
+  const now = new Date();
+  return { ...toTenantDetail(row, now), pendingEmail: await pendingEmailChange(row.userId, now) };
 }
 
 // One lease on the tenant page: the list view plus this tenant's role on it.
@@ -424,8 +414,12 @@ export async function getTenantPage(
   if (!row) {
     throw notFound('Tenant');
   }
+  const now = new Date();
   return {
-    tenant: toTenantDetail(row, new Date()),
+    tenant: {
+      ...toTenantDetail(row, now),
+      pendingEmail: await pendingEmailChange(row.userId, now),
+    },
     leases: row.leaseMemberships.map(({ role, lease }) => ({ ...toLeaseView(lease), role })),
   };
 }

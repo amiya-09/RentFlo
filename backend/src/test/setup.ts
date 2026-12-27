@@ -1,8 +1,15 @@
-import { afterAll, beforeEach } from 'vitest';
+import { afterAll, beforeEach, vi } from 'vitest';
 import { prisma } from '../lib/prisma.js';
 import { redis } from '../lib/redis.js';
 
 // Runs inside each test file's worker, before that file's tests.
+
+// Setting a password asks Have I Been Pwned whether it's a known one (lib/breachedPassword.ts). No
+// test may call the internet, so here every password is fine, unless a test says otherwise.
+vi.mock('../lib/breachedPassword.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../lib/breachedPassword.js')>();
+  return { ...real, refuseBreachedPassword: vi.fn(async () => {}) };
+});
 
 // vitest.config.ts sets TZ=Asia/Kolkata. IST is UTC+5:30 all year (no daylight saving), so
 // getTimezoneOffset() is -330 minutes; anything else means the setting didn't reach us.

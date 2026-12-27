@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { requireAuth, requireRole } from '../../middleware/requireAuth.js';
 import {
   archiveTenantHandler,
+  changeEmailHandler,
   createTenantHandler,
   disableLoginHandler,
   enableLoginHandler,
@@ -24,6 +25,7 @@ tenantsRouter.post('/', createTenantHandler);
 tenantsRouter.get('/:id', getTenantHandler);
 tenantsRouter.patch('/:id', updateTenantHandler);
 tenantsRouter.post('/:id/invite', resendInviteHandler);
+tenantsRouter.post('/:id/email', changeEmailHandler);
 tenantsRouter.post('/:id/disable-login', disableLoginHandler);
 tenantsRouter.post('/:id/enable-login', enableLoginHandler);
 tenantsRouter.post('/:id/archive', archiveTenantHandler); // guarded (tenantArchival.service.ts)
