@@ -102,7 +102,7 @@ describe('a new invoice', () => {
 
   it('leaves no email behind when issuing it fails', async () => {
     const world = await portalWorld();
-    const res = await charge(world, world.old.replace(/.$/, '0'));
+    const res = await charge(world, randomUUID());
     expect(res.status).toBe(404);
     expect(await emailRows()).toEqual([]);
   });
