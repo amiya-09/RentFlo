@@ -1,6 +1,6 @@
-# RentFlo — Architecture (Phase 0)
+# RentFlo — Architecture
 
-Status: **schema migrated; Phase 1 (Auth) built; Phase 2 (Property) in progress**. Schema: [backend/prisma/schema.prisma](../backend/prisma/schema.prisma).
+Status (2026-12-27): **the backend is complete; the Owner's core screens are built; the tenant portal's and the newer screens are not** ([HANDOFF](HANDOFF.md) §3 and §11). Not deployed. Schema: [backend/prisma/schema.prisma](../backend/prisma/schema.prisma).
 Business rules referenced here as "Rule N" are recorded in [SPEC.md](SPEC.md#business-rules--decided-phase-0).
 
 Contents
@@ -11,6 +11,8 @@ Contents
 5. REST API
 6. Edge cases and open questions
 7. Interview questions this design invites
+8. Frontend
+9. Production, CI and demo data
 
 ---
 
@@ -867,7 +869,18 @@ totalPaise  = prorated
 | `refund.created`, `refund.processed`, `refund.failed` (piece 38b) | Find our `RazorpayRefund` by its `rfnd_…` id, else by `rentflo_refund_id` in the refund's notes (only a UUID is looked up). Check the payment and amount match, then `finishRazorpayRefund` with the refund's **status** (not the event's name), actor SYSTEM. A refund with `payment.captured: false` is Razorpay's own (a late authorisation, a second payment on a paid order): ignored. Any other refund we can't find was made in the dashboard (or is a lost dispute): stored with an error and logged, **never booked**, because only the Owner knows which deposit or credit it paid back |
 | Anything else (`refund.speed_changed` included) | Stored and ignored |
 
-**`payment.failed` is a hint, not a count.** Razorpay's [webhook page](https://razorpay.com/docs/webhooks/payments/) says it isn't sent when a payment "fails during authorisation (while making the first payment)", and doesn't promise one per failed try. The real run (2026-12-21) had two failed tries and one event. Nothing depends on it: the event only fills in `failureReason`, a capture clears that (the `PAYMENT_SUCCEEDED` audit row keeps the last one in `before`), and `syncOrder` gets a decline's reason from the order's own payments (§4.2).
+**`payment.failed` is a hint, not a count.** Razorpay's [webhook page](https://razorpay.com/docs/webhooks/payments/) says it isn't sent when a payment "fails during authorisation (while making the first payment)", and doesn't promise one per failed try. Nothing depends on it: the event only fills in `failureReason`, a capture clears that (the `PAYMENT_SUCCEEDED` audit row keeps the last one in `before`), and `syncOrder` gets a decline's reason from the order's own payments (§4.2).
+
+**Two failed tries, one message** (the real run of 2026-12-21, looked into on 2026-12-27). On one order the checkout page counted two failures, and `WebhookEvent` has one `payment.failed` row. **The cause isn't certain. What is:**
+- *What we have* (read from the dev database, without changing it): one failed payment, begun at 16:33:16 UTC, its message stored and processed at 16:33:21; then the payment that succeeded, begun at 16:33:52, its two messages stored at 16:33:57. The books are right.
+- *Ruled out, our side losing it after it arrived:*
+  - no code deletes a `WebhookEvent`, and a message is stored before anything acts on it;
+  - one we can't read, or for an order that isn't ours, is stored too, with an `error`;
+  - only the same event id twice is dropped, and Razorpay makes one id per event. Two failures on one order give two rows, and the later reason is kept (test: "two failed tries on one order are two messages, and the later reason is kept");
+  - a wrong signature, a body too large or an error of ours is answered 4xx or 5xx, and Razorpay sends the message again for 24 hours. *One gap:* the webhook was switched off by hand about 20 minutes later, for another scenario, so a repeat due then could have been lost. The two messages around it arrived within seconds, which makes that unlikely.
+- *What's left,* and can't be told apart from our data: Razorpay made a second failed payment and sent no message, as its page allows; or there was no second payment, and the checkout window reported a failure twice, or one from before a payment existed. The page counted the window's own `payment.failed` events and didn't note their payment ids.
+- *What settles it:* Razorpay's list of the order's payments (HANDOFF §11 has the command). Two failed ones: it sent no message. One: the window counted twice.
+- *Why the money can't be wrong either way:* a failure changes no amount. The order stays payable, and success comes from a capture, the browser's `verify` or the poll, each of which checks with Razorpay.
 
 **What the row says.** `processedAt`: we acted on it. `error`: somebody should look; it's logged too. **All of these are 200,** because Razorpay switches a webhook off after 24 hours of failures, and one odd message must not stop every later payment.
 
@@ -1611,10 +1624,10 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 | POST | /invoices/:id/credit-notes | O | `{amountPaise, reason, requestId?}` — reduce an issued invoice. **Built (piece 24)** |
 | POST | /invoices/:id/void | O | `{reason}`; only if nothing is paid, pending or credited. For RENT it waives the month: **a wrong amount needs a credit note, not a void**. **Built (piece 24)** |
 | POST | /invoices/:id/remind | O | Manual reminder to all members, once per invoice and day → `{ reminder: { day, recipients [{ name, email }] } }`. 409 `ALREADY_REMINDED`, or `INVALID_STATUS` when nothing is owed. No lock: the day is in the emails' unique key. **Built (group E)** |
-| GET | /invoices/:id/pdf | O | Invoice PDF. **Not built** (§6 open item 22) |
+| GET | /invoices/:id/pdf | O | Invoice PDF, to download. **Built (piece 72)** |
 | GET | /me/invoices | T | Invoices of my leases (`?status&unpaid&leaseId`). **Built (piece 33)** |
 | GET | /me/invoices/:id | T | Detail with lines, credit notes and payments (member only). **Built (piece 33)** |
-| GET | /me/invoices/:id/pdf | T | Invoice PDF. **Not built** (§6 open item 22) |
+| GET | /me/invoices/:id/pdf | T | The same PDF, members of the lease only: anyone else gets 404. **Built (piece 72)** |
 
 **Invoices (piece 20)** (`src/modules/invoices/`, `src/lib/counter.ts`, `src/modules/leases/leases.members.ts`):
 - **`issueInvoice(tx, input)`** (`invoices.issue.ts`) is the one way an invoice is created: CHARGE now; RENT, DEPOSIT, the job and renewal top-ups later.
@@ -1695,6 +1708,13 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - **R-ctr** (an issue never waits while holding the Counter): a void pauses holding its invoice's row. A charge on the same lease, which has credit to spend on that invoice, waits on the Lease, *before* the Counter, so a charge on **another lease** finishes meanwhile. With a void that skips the Lease lock, 10/10 fail: the first charge takes the Counter, waits on the invoice row, and the other lease's charge is stuck behind it.
 - **R-apply:** a credit note on November pauses before its commit while the monthly job bills December. The job waits, then pays December from the credit; none is left beside an unpaid invoice.
   - **Both lock mutants survive, 0/10** (the credit note or the job without its explicit Lease lock), as predicted. Other locks still make the two queue: the credit note has already updated the lease's balance, which locks the Lease row, and the job's new invoice has a foreign key to the Lease (KEY SHARE, which conflicts with `FOR UPDATE`). Each then applies credit after its own write, so whichever runs second sees the other's work. The explicit lock is proved by the races above; this one guards the outcome.
+
+**The invoice as a PDF (piece 72)** (`invoices.pdf.ts`, `invoices.pdf.data.ts`, `invoices.pdf.draw.ts`; shared with receipts: `lib/pdf.ts`, `lib/sendPdf.ts`, `lib/businessDetails.ts`):
+- **Drawn at each request, never stored,** like the receipt. An invoice is immutable, but what has been paid or credited isn't, so the footer says "As of" when.
+- **It says what it's worth.** VOID, CLOSED and CREDITED (credited in full) are printed across the page, with a sentence under the title. A part that was credited gets the sentence and the credit notes, no stamp. CREDITED never says "nothing is owed": the credit may have gone to another invoice, so the balance line has the last word.
+- **The Owner and the tenant get the same page,** so it leaves out what the tenant mustn't see: why an invoice was voided (the Owner's own note), payment references, Razorpay ids, failed and reversed payments. These aren't read from the database at all.
+- **"Paid" is added up from the payments listed,** so the rows always come to the total shown, even if a payment lands between two reads.
+- **Everybody on the lease is billed,** the primary tenant first (Rule 9).
 
 ### Payments
 | Method | Path | Who | Purpose |
@@ -2383,7 +2403,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
     - *Phase 5 (online payments), from piece 28:* an online payment in progress must be refused, or failed first, before (a) a renewal's activation closes the old lease's deposit invoice, (b) a back-out closes the lease's, and (c) a deposit change voids or closes the open one. The deposit change already refuses with 409 while one is pending (tested with a fake order row); activation and back-out don't look yet, as `end` doesn't. **Done in piece 30b:** all four refuse.
     - *Piece 28 (renewal):* activating a renewal ends the old lease itself (`endReason = RENEWED`) and transfers the deposit. It doesn't call `end`, but can reuse `planMoveOut` for the days after the new `moveOutDate`. If it takes two Counter rows, the order is the same: credit notes first.
 21. **A tenant who backs out before moving in.** *Resolved in piece 28d* (§5 "Backing out before the start"). An ACTIVE lease whose `startDate` is still in the future can't be undone: cancel is for a DRAFT only, and notice and `end` both refuse a last day before the start. Until the start date the lease stays live, so the flat can't be let to anyone else and the tenant can't be archived. *Today's way round:* wait for the start date, end the lease that day, and credit the one day's rent by hand. *Candidate fix (piece 27 or 28):* let `end` accept such a lease with no day lived, crediting all the rent billed, and settle the deposit as usual. It needs a `moveOutDate` before `startDate`, which the CHECK `Lease_dates` refuses today, so the fix includes a migration or a separate end reason. **Decided with piece 27's plan, built in piece 28:** a separate end reason, `BACKED_OUT`, with `moveOutDate` the day before the start (no day lived, so all the rent is credited), as the one exception in `Lease_dates`. It waits because piece 28 is what makes a *renewal* ACTIVE before its start; there the old lease has ended and its deposit has moved, so one rule has to cover both.
-22. **An invoice as a PDF** (`GET /invoices/:id/pdf` and `/me/invoices/:id/pdf`). In the API tables since Phase 0 and never built, nor on any list until group H compared the tables with the code. Receipts and the agreement are PDFs; an invoice is only a screen and an email. **Waiting for a decision:** build it (the drawing code is there), or drop it.
+22. **An invoice as a PDF.** *Resolved in piece 72* (§5 Invoices). It had been in the API tables since Phase 0 and on no list until group H compared the tables with the code.
 
 
 ---
@@ -2617,6 +2637,19 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 209. The same request id arrives for two leases at the same moment. The Lease lock doesn't help. What does?
 210. Nothing secret is written to the audit log, so why hide things when it's read?
 211. When is it right to pin a library's dependency with `overrides`, and what does it cost later?
+212. An invoice never changes, so why isn't its PDF stored? What would be wrong about yesterday's copy?
+213. A tenant asks for another household's invoice by its id. Why 404 and not 403?
+214. Two failures were counted and one message is stored. How do you find out who lost it, and when do you stop?
+215. How does the demo data get eight months of history without a single made-up total?
+216. Why run migrations as a separate step before the API starts, and not when the API starts?
+217. The worker has no port. How does anything know that it's alive? What does "healthy" not tell you?
+218. Docker restarts what crashed. Why not what's unhealthy, and why not catch every error and carry on?
+219. What stops a secret from ending up in a Docker image, and how do you prove that none did?
+220. A container runs as an ordinary user on a read-only disk. What does each of the two prevent?
+221. Why does the API have to know how many proxies are in front of it? What goes wrong with one too many?
+222. When is a backup a backup? What does the test compare, and what isn't in it?
+223. You restore yesterday's copy. Which payments are missing, and how do you get them back?
+224. Why pin a GitHub Action to a commit instead of a version, and what can a job with read-only permissions still do?
 
 ## 8. Frontend (the Owner UI track, from piece 39a)
 
@@ -2826,3 +2859,45 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
 - **Mutants (44–46, lease money and dates only):** 42 of 42 caught, in three lanes, each checking its unmutated control first (75 s). *Dates:* a term one day long; 31 Jan + 1 month not clamped; the last day not counted; the notice period from UTC's today, or off by one; the last day before the first accepted, or equal to it refused. *Amounts:* ₹0 rent accepted; ₹0 deposit refused; a flat with no usual deposit giving ₹0; rent and deposit swapped; a typed amount overwritten, or never refilled; a filled-in amount counted as typed; every term sent on an edit. *Previews:* confirming with none, with a refused one, or while it's read again; another day's shown; asked again after success; not read again after a refusal; an active lease's day filled in; a half-typed year asked about; the date's refusal shown nowhere. *Deposit:* new − old billed; "exactly held" called a release; the same amount accepted; VOID and CLOSED mixed up. *Refusals and checks:* no answer shown as an ordinary error; the older error shown; the check on the wrong lease, on rent payments too, not reading again, or leaving the refusal. *Afterwards:* credit notes not added up; the settlement not mentioned; the backdated months not mentioned; the answer not cached.
 - **Mutants (47–49, amounts, balances, limits, request ids, refund states and refresh rules only):** 134 of 135 caught, in three lanes, each checking its unmutated control first, plus 4 of 4 for the backend's `captureRefund`. *Invoices:* what comes off an invoice taken from the wrong amount; the credit note's cap off by one or absent; a charge's total not capped, or its rupees read as paise; a month past the move-out offered; a double click on each form; a charge sent again after no answer; `GATEWAY_BUSY` counted as "may have happened"; old lists kept; the warnings' links mixed up. *Payments:* a new id on reopening, on every render, or never; the id let go after any refusal; "recorded" said for a repeat; "All of it" taken from the balance; a future day; ₹0; today in UTC; writes retried; busy shown as a failure; a failed refund called processed. *Deposits and refunds:* the limits off by one, or following what's read again after a lost answer; the source payment's limit ignored; the wrong body per method; no payee, UTR or source asked for; sources with nothing left, of someone else, or of the wrong leases; credit counted twice or forgotten in `deductLimit`; one id for every invoice; a deduction undone as a refund; the check sent the wrong id; Settle always offered; the shortfall not said. Fourteen survived at first; thirteen got a test. The last can't change anything: without `once` on the deduct dialog, the result replaces the form anyway.
 - **Mutants (40):** 31 of 31 caught. *Settings:* every field sent, not only the changed ones; the name not trimmed; the form not reset after saving; Save enabled with nothing changed; the time zone or the day order not checked; a server detail on a day not placed; the days sent as text; no re-check of the due day; Try again doing nothing. *ConfirmDialog:* Escape closing it while pending; Cancel usable while pending; staying open after success; closing on failure; the old error kept on reopening; no countdown on 429. *Paging:* filters dropped on later pages; the filter not in the cache key; only the last page shown; never a next page; a button on the last page. *Kit:* zero allowed everywhere; two messages for a blank date; `errorText` ignoring details; a new `requestId` on every render; `renew` doing nothing; offsets accepted as time zones; warnings announced as an alert; deposit PENDING read as a payment's; `SubmitButton` ignoring its own reason; the money field not marked invalid.
+
+## 9. Production, CI and demo data
+
+Group I. How to do things is in [deploy/README.md](../deploy/README.md); this is why they are as they are. **Nothing has been deployed.**
+
+### The build and the images
+- **`npm run build`** compiles to `dist/` with `tsconfig.build.json`, without tests, smoke scripts and demo data. `rewriteRelativeImportExtensions` is on because Prisma's generated client imports `./enums.ts`, which Node wouldn't find next to the compiled files.
+- **One backend image, four uses:** the API, the worker, the migrations and the first Owner. They share their code, so they can't be of different versions. *Trade-off:* it holds the Prisma CLI, most of its 930 MB, which only the migrations need.
+- **`frontend/`'s image** is Caddy with the built app in it.
+- **What goes in is a list.** Each `.dockerignore` shuts everything out and names what may enter, so a forgotten `.env`, key or dump can't slip in. The other way round, a list of what to leave out, fails the day somebody makes a file it doesn't know. Smoke I puts a canary `.env` beside the code and looks for it in every layer.
+- **Code belongs to root, the app runs as `node`:** it can read its code and not change it.
+
+### `deploy/compose.yml`
+- **Order:** Postgres healthy → `migrate` finished without an error → API and worker → web. Migrations are a step of their own: two processes that both migrate at their start would race, and an app must not run on half a schema.
+- **Every container** has an ordinary user, no Linux privileges (`cap_drop: ALL`; Caddy may open ports 80 and 443), a read-only disk and `no-new-privileges`. Postgres and Redis are on an `internal` network, with no way in or out.
+- **Each gets the settings it needs and no more.** The worker never sees the secret that signs logins, nor the webhook's.
+- **One address for the app and the API,** through Caddy. The refresh cookie is `SameSite=Strict`, so it needs that. `TRUST_PROXY=1`: Caddy is the one proxy, so the address it reports is the visitor's, and a made-up `X-Forwarded-For` earns no new login tries (tested in smoke I).
+- **Live Razorpay keys are refused in production too:** `razorpayEnv.ts` accepts only `rzp_test_…`, whatever `NODE_ENV` is. Taking real money has to be a change to the code, not to a setting.
+
+### Restarts and health
+- **A crash:** `restart: unless-stopped` starts it again. No handler that catches everything and carries on: after an unknown error the state can't be trusted.
+- **The API is healthy** when `/health` answers, which asks Postgres and Redis.
+- **The worker answers no requests,** so it touches a file after every finished job, and the check looks at its age (at most five minutes; the email job finishes every ten seconds). A worker that is running but stuck counts as unhealthy.
+- **Unhealthy isn't restarted.** Compose only reports it. An alert is the host's job (deploy/README.md).
+
+### Backups
+- **Daily, 14 days,** written under another name until `pg_restore` can read it, so a half-written file never counts. Old ones go only after a new one worked.
+- **Restoring never touches the live database.** It fills a new, empty one, in one transaction; swapping the two is a separate step, and the old one stays.
+- **Tested as a restore, not as a file:** smoke I restores into an empty database and compares every table row by row, the constraints and the indexes; then copies a backup off the machine, puts it on "another", restores and swaps, and the app runs on it.
+- **The limits:** same disk until somebody copies them away; up to a day of changes lost; Redis (logins) and the files at Cloudinary aren't in it.
+
+### GitHub Actions
+`.github/workflows/ci.yml`, on every push to main, every pull request and once a week: the backend's checks and tests on a real Postgres and Redis, whether the migrations and the schema agree, the frontend's checks, tests and build, smoke I, and `npm audit` on its own.
+- **No secret at all.** The tests set made-up keys themselves. So nothing can leak, and a stranger's pull request can run everything.
+- **`permissions: contents: read`,** and the checkout doesn't keep its token. The actions are pinned to a commit: a tag can be moved to other code.
+
+### Demo data
+`npm run db:demo` (`src/demo/`). Eight months of a small landlord's life, up to the moment it's run.
+- **It isn't inserted, it's lived.** The script moves the clock day by day, sends the app's own HTTP requests, and runs the worker's own nightly and morning jobs in between. Every total, receipt number, audit row and email comes from the code that makes them in real life. Rows written by hand would break the constraints or, worse, not quite add up.
+- **Nothing leaves the machine:** Razorpay is the tests' fake, no mail is sent, and any other address is refused.
+- **It refuses** unless `NODE_ENV` says `development` or `test`, and unless every table is empty. The tables are read from Postgres, so a new one can't be forgotten.
+- **Its test** writes it at five awkward moments (a month's end, a leap day, near midnight…) and checks that cash and income agree in every month.

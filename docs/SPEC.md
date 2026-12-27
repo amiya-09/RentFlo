@@ -33,7 +33,7 @@ Tenant can:
 - View lease
 - Pay rent
 - View payment history
-- Download receipts
+- Download receipts and invoices
 - Raise maintenance requests (complaints)
 - View announcements
 
@@ -83,7 +83,7 @@ What the figures mean:
 
 ## Tenant portal
 - View lease
-- Download receipts
+- Download receipts and invoices
 - View payment history
 - Pay rent
 - Raise complaints (maintenance requests)
@@ -165,6 +165,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
     - **At move-out:** credit is settled **together with the deposit**. Remaining credit first pays any unpaid invoices, the deposit invoice included. The rest is moved into the deposit ledger (`CREDIT_TRANSFER`), where it can be offset against damages (`DEDUCTION`) or refunded (`REFUND`) as one balance. If the lease had no deposit, a settlement-only Deposit is created. Credit that appears later joins the deposit too while it's being settled; after that, or if there was no deposit, it stays on the lease to be refunded. Damages beyond deposit + credit are billed as a `CHARGE` invoice. On renewal, credit waiting at activation is transferred to the new lease instead; credit that appears on the old lease afterwards stays there (it pays that lease's invoices, and the rest is refunded). Credit never pays another lease's invoices.
     - **Late online captures:** a capture that arrives after its order expired can't be refused. If the balance was paid meanwhile, its excess also becomes credit and the Owner is alerted.
 11. **Invoices are immutable once issued.**
+    - The Owner and the lease's tenants can download one as a PDF. A void, closed or credited invoice says so across the page.
     - Each invoice is made of lines: `RENT`, `PRORATION_ADJUSTMENT`, `DEPOSIT`, `UTILITY` (future) and `OTHER`.
     - A reduction is a **credit note** (lease credit linked to the invoice). An increase is a supplementary `CHARGE` invoice.
     - A form for either that's sent twice makes one, as for payments.
