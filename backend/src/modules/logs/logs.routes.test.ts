@@ -5,8 +5,10 @@ import { AuditEntity } from '../../../generated/prisma/enums.js';
 import { prisma } from '../../lib/prisma.js';
 import { freshOwner, moneyWorld, ownerPosts } from '../../test/analyticsHelpers.js';
 import { addPendingPayment } from '../../test/invoiceHelpers.js';
+import { tokenInLastEmail } from '../../test/emailHelpers.js';
 import { fakeMailer } from '../../test/fakeMailer.js';
 import { countStatements, tokenOf } from '../../test/portalHelpers.js';
+import { invitedTenant, postAccept } from '../../test/tenantHelpers.js';
 import { sendWaitingEmails } from '../notifications/notifications.send.js';
 import { api, newBuilding } from '../../test/propertyHelpers.js';
 
@@ -212,7 +214,7 @@ describe('GET /audit-logs', () => {
 
 describe('what the app itself writes', () => {
   // The real flows that handle passwords, invites and links, then every byte of both logs.
-  it('no invite, reset or email-change secret is in either log', async () => {
+  it('no invite or reset secret is in either log', async () => {
     const { priya } = await moneyWorld();
     await ownerPosts(`/tenants/${priya}/invite`, {}, 200);
     const owner = await prisma.user.findFirstOrThrow({ where: { role: 'OWNER' } });
@@ -244,6 +246,53 @@ describe('what the app itself writes', () => {
     expect(logs).not.toMatch(/https?:/);
   });
 });
+
+describe('what the app itself writes about passwords and a new address', () => {
+  it('no password, no hash and no confirm link is in either log', async () => {
+    await moneyWorld();
+    const FIRST = 'the first password of Rahul';
+    const SECOND = 'the second password of Rahul';
+    const { tenantId, userId, token } = await invitedTenant(
+      await freshOwner(),
+      'rahul@example.com',
+    );
+    const accepted = await postAccept({ token, password: FIRST });
+    expect(accepted.status).toBe(200);
+    const hashes = [await passwordHashOf(userId)];
+    const changed = await api(accepted.body.accessToken).patch('/auth/me/password', {
+      currentPassword: FIRST,
+      newPassword: SECOND,
+    });
+    expect(changed.status, JSON.stringify(changed.body)).toBeLessThan(300);
+    hashes.push(await passwordHashOf(userId));
+    await ownerPosts(`/tenants/${tenantId}/email`, { email: 'rahul.new@example.com' }, 200);
+    await sendWaitingEmails(new Date());
+    const link = tokenInLastEmail('confirm-email');
+    const confirmed = await api('').post('/auth/email/confirm', { token: link, password: SECOND });
+    expect(confirmed.status, JSON.stringify(confirmed.body)).toBeLessThan(300);
+    await sendWaitingEmails(new Date());
+
+    const logs = JSON.stringify([
+      await list('/audit-logs?limit=100'),
+      await list('/notification-logs?limit=100'),
+    ]);
+    // It did happen, and both logs say so.
+    expect(logs).toContain('PASSWORD_CHANGED');
+    expect(logs).toContain('TENANT_EMAIL_CHANGED');
+    expect(logs).toContain('EMAIL_CHANGE_CONFIRM');
+    const stored = (await prisma.authToken.findMany()).map((row) => row.tokenHash);
+    expect(new Set(hashes).size).toBe(2);
+    expect(stored.length).toBeGreaterThanOrEqual(2);
+    for (const secret of [FIRST, SECOND, token, link, ...hashes, ...stored]) {
+      expect(logs).not.toContain(secret);
+    }
+    expect(logs).not.toMatch(/https?:|scrypt/);
+  });
+});
+
+async function passwordHashOf(userId: string): Promise<string> {
+  return (await prisma.user.findUniqueOrThrow({ where: { id: userId } })).passwordHash!;
+}
 
 describe('GET /notification-logs', () => {
   it('says what was sent to whom about which invoice, and why not', async () => {

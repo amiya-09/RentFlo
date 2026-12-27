@@ -23,6 +23,14 @@ describe('razorpayEnvSchema', () => {
     expect(message).not.toContain('AbC123');
   });
 
+  // Nothing about the rule looks at NODE_ENV. The smoke test of group I starts the production
+  // image with a live key and sees both processes refuse.
+  it('refuses a live key in production as well', () => {
+    const vars = { NODE_ENV: 'production', RAZORPAY_KEY_ID: 'rzp_live_AbC123', ...secret };
+    expect(problem(vars)).toContain('RentFlo never uses live keys');
+    expect(problem({ ...vars, RAZORPAY_KEY_ID: 'rzp_test_AbC123' })).toBeNull();
+  });
+
   it.each(['', 'rzp_test_', 'rzp_other_AbC123', ' rzp_test_AbC123', 'rzp_live_rzp_test_AbC123'])(
     'refuses %j as a key id',
     (id) => {

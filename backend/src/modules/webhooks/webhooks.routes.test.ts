@@ -201,6 +201,23 @@ describe('payment.failed', () => {
     expect(await payment()).toMatchObject({ status: 'SUCCEEDED', failureReason: null });
   });
 
+  // A checkout page once showed two failed tries where only one message was stored
+  // (ARCHITECTURE §4.4, "Two failed tries, one message"). This is what would have been here.
+  it('two failed tries on one order are two messages, and the later reason is kept', async () => {
+    await deliver(await failed('Card declined', 'pay_try1'), 'evt_1');
+    await deliver(await failed('UPI timed out', 'pay_try2'), 'evt_2');
+    const stored = await prisma.webhookEvent.findMany({ orderBy: { id: 'asc' } });
+    expect(stored.map(({ eventId, error }) => [eventId, error])).toEqual([
+      ['evt_1', null],
+      ['evt_2', null],
+    ]);
+    expect(stored.map(({ payload }) => payload)).toMatchObject([
+      { payment: { id: 'pay_try1' } },
+      { payment: { id: 'pay_try2' } },
+    ]);
+    expect(await payment()).toMatchObject({ status: 'PENDING', failureReason: 'UPI timed out' });
+  });
+
   it('without a reason keeps the one we have', async () => {
     await deliver(await failed('Card declined'));
     expect(await deliver(await failed(null))).toMatchObject({ acted: true, error: null });
