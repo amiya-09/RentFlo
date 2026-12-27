@@ -19,6 +19,7 @@ import { leasesRouter } from './modules/leases/leases.routes.js';
 import { meRouter } from './modules/me/me.routes.js';
 import { floorsRouter } from './modules/property/floors.routes.js';
 import { razorpayRefundsRouter } from './modules/refunds/razorpayRefunds.routes.js';
+import { reportsRouter } from './modules/reports/reports.routes.js';
 import { settingsRouter } from './modules/settings/settings.routes.js';
 import { tenantsRouter } from './modules/tenants/tenants.routes.js';
 import { webhookEventsRouter } from './modules/webhooks/webhookEvents.routes.js';
@@ -60,6 +61,7 @@ apiV1.use('/expenses', expensesRouter);
 apiV1.use('/announcements', announcementsRouter);
 apiV1.use('/documents', documentsRouter);
 apiV1.use('/analytics', analyticsRouter);
+apiV1.use('/reports', reportsRouter);
 apiV1.use('/webhook-events', webhookEventsRouter);
 apiV1.use('/me', meRouter); // the tenant portal
 app.use('/api/v1', apiV1);

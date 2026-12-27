@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import PDFDocument from 'pdfkit';
 
-// Making a PDF (piece 36), for receipts and lease agreements. Knows nothing about either: the
+// Making a PDF (piece 36), for receipts, lease agreements and reports. Knows nothing about either: the
 // caller draws. Text that somebody typed goes through writeText (pdfText.ts), which also knows
 // Hindi.
 
@@ -41,11 +41,16 @@ export type PdfFont = 'regular' | 'bold';
 //
 // pdfkit hands the file over in pieces, through events. A Promise turns "wait for the 'end'
 // event" into something we can await; an error thrown by `draw` in here rejects it too.
-export function renderPdf(title: string, draw: (doc: PDFKit.PDFDocument) => void): Promise<Buffer> {
+export function renderPdf(
+  title: string,
+  draw: (doc: PDFKit.PDFDocument) => void,
+  { layout = 'portrait', margin = 50 }: { layout?: 'portrait' | 'landscape'; margin?: number } = {},
+): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({
       size: 'A4',
-      margin: 50,
+      layout,
+      margin,
       font: '', // no built-in font: every text uses one of ours
       info: { Title: title },
       displayTitle: true, // the window shows the title, not the file name
