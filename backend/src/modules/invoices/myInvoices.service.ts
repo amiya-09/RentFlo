@@ -138,8 +138,8 @@ function toMyInvoiceListItem(row: MyInvoiceRow, tenantId: string, today: Date): 
   };
 }
 
-// The one filter both reads go through: invoices of a lease I'm on and may see.
-function myInvoiceWhere(tenantId: string): Prisma.InvoiceWhereInput {
+// The one filter every read goes through, the PDF too: invoices of a lease I'm on and may see.
+export function myInvoiceWhere(tenantId: string): Prisma.InvoiceWhereInput {
   return { lease: myLeaseWhere(tenantId) };
 }
 

@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { clientIp } from '../../lib/clientIp.js';
+import { sendPdf } from '../../lib/sendPdf.js';
 import { parseIdParam } from '../../lib/validation.js';
 import { getTenantId } from '../../middleware/requireActiveTenant.js';
 import { getAuth } from '../../middleware/requireAuth.js';
@@ -12,6 +13,7 @@ import {
   listMyInvoicesQuerySchema,
   voidInvoiceBodySchema,
 } from './invoices.schemas.js';
+import { getInvoicePdf, getMyInvoicePdf } from './invoices.pdf.js';
 import { remindInvoice } from './invoices.remind.js';
 import {
   createChargeInvoice,
@@ -80,6 +82,12 @@ export async function getInvoiceHandler(req: Request, res: Response): Promise<vo
   res.status(200).json({ invoice: await getInvoice(invoiceId) });
 }
 
+// 200 with the PDF. Drawn from what is true now, so a void or a credit note is on the next one.
+export async function getInvoicePdfHandler(req: Request, res: Response): Promise<void> {
+  const { number, pdf } = await getInvoicePdf(parseIdParam(req.params, 'Invoice'));
+  sendPdf(res, `${number}.pdf`, pdf);
+}
+
 // ── The tenant portal (/me/invoices) ──
 
 // 200 { items, nextCursor }, newest first: the invoices of the tenant's own leases.
@@ -92,4 +100,11 @@ export async function listMyInvoicesHandler(req: Request, res: Response): Promis
 export async function getMyInvoiceHandler(req: Request, res: Response): Promise<void> {
   const invoiceId = parseIdParam(req.params, 'Invoice');
   res.status(200).json({ invoice: await getMyInvoice(getTenantId(req), invoiceId) });
+}
+
+// GET /me/invoices/:id/pdf. The same PDF as the Owner's, for anybody on the lease.
+export async function getMyInvoicePdfHandler(req: Request, res: Response): Promise<void> {
+  const invoiceId = parseIdParam(req.params, 'Invoice');
+  const { number, pdf } = await getMyInvoicePdf(getTenantId(req), invoiceId);
+  sendPdf(res, `${number}.pdf`, pdf);
 }

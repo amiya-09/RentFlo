@@ -1,5 +1,6 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import type { InvoiceType, PaymentMethod } from '../../../generated/prisma/enums.js';
+import type { BusinessDetails } from '../../lib/businessDetails.js';
 import { dayLabel, monthLabel, todayIn } from '../../lib/dates.js';
 import { formatRupees } from '../../lib/money.js';
 import { tenantReference } from './payments.rules.js';
@@ -9,6 +10,27 @@ import { tenantReference } from './payments.rules.js';
 //
 // The Owner and the tenant get the same one. The Owner will forward theirs, so anything on it
 // that a tenant shouldn't see would reach them anyway.
+
+// The flat and its building's address, for placeOf.
+export const placeSelect = {
+  select: {
+    number: true,
+    floor: {
+      select: {
+        building: {
+          select: {
+            name: true,
+            addressLine1: true,
+            addressLine2: true,
+            city: true,
+            state: true,
+            pincode: true,
+          },
+        },
+      },
+    },
+  },
+} satisfies Prisma.LeaseSelect['flat'];
 
 // Not read at all, so it can't leak: Razorpay ids, reversalReason and the other notes of the
 // Owner's, failureReason, the capture problem, emails and phones.
@@ -42,25 +64,7 @@ export const receiptSelect = {
       periodStart: true,
       lease: {
         select: {
-          flat: {
-            select: {
-              number: true,
-              floor: {
-                select: {
-                  building: {
-                    select: {
-                      name: true,
-                      addressLine1: true,
-                      addressLine2: true,
-                      city: true,
-                      state: true,
-                      pincode: true,
-                    },
-                  },
-                },
-              },
-            },
-          },
+          flat: placeSelect,
         },
       },
     },
@@ -69,11 +73,7 @@ export const receiptSelect = {
 
 export type ReceiptRow = Prisma.PaymentGetPayload<{ select: typeof receiptSelect }>;
 
-export interface ReceiptSettings {
-  businessName: string;
-  businessAddress: string;
-  timezone: string;
-}
+export type ReceiptSettings = BusinessDetails;
 
 export interface ReceiptData {
   number: string;
@@ -107,7 +107,14 @@ function methodWords(method: PaymentMethod): string {
   return METHOD_WORDS[method];
 }
 
-function purposeOf({ type, periodStart }: { type: InvoiceType; periodStart: Date | null }): string {
+// "rent for December 2026". Also on the invoice itself (invoices.pdf.data.ts).
+export function purposeOf({
+  type,
+  periodStart,
+}: {
+  type: InvoiceType;
+  periodStart: Date | null;
+}): string {
   switch (type) {
     case 'RENT':
       return periodStart === null ? 'rent' : `rent for ${monthLabel(periodStart)}`;
@@ -153,8 +160,16 @@ function refundSentence(
 
 // One paragraph, however it was typed: every line break in a name or an address would otherwise
 // push the rest down, and at worst off the page.
-function oneLine(text: string): string {
+export function oneLine(text: string): string {
   return text.replace(/,?\s*\n\s*/g, ', ');
+}
+
+// "101, Sunrise Apartments", and the building's address on the next line.
+export function placeOf(flat: ReceiptRow['invoice']['lease']['flat']): string {
+  const { building } = flat.floor;
+  const street = [building.addressLine1, building.addressLine2].filter((part) => part !== null);
+  const address = `${street.join(', ')}, ${building.city}, ${building.state} ${building.pincode}`;
+  return `${oneLine(`${flat.number}, ${building.name}`)}\n${oneLine(address)}`;
 }
 
 // `payment` must have its receipt number; without one there is no receipt (getReceipt).
@@ -167,10 +182,6 @@ export function receiptData(
   if (paidBy === null || paidOn === null) {
     throw new Error(`${payment.receiptNumber} has no payer or no date`);
   }
-  const { flat } = invoice.lease;
-  const { building } = flat.floor;
-  const street = [building.addressLine1, building.addressLine2].filter((part) => part !== null);
-  const address = `${street.join(', ')}, ${building.city}, ${building.state} ${building.pincode}`;
   const reference = tenantReference(payment.reference);
   const creditedPaise = amountPaise - appliedPaise;
 
@@ -184,10 +195,7 @@ export function receiptData(
     rows: [
       { label: 'Received on', value: dayLabel(paidOn) },
       { label: 'Received from', value: oneLine(paidBy.user.name) },
-      {
-        label: 'Flat',
-        value: `${oneLine(`${flat.number}, ${building.name}`)}\n${oneLine(address)}`,
-      },
+      { label: 'Flat', value: placeOf(invoice.lease.flat) },
       { label: 'Invoice', value: `${invoice.number}, ${purposeOf(invoice)}` },
       { label: 'Paid by', value: methodWords(payment.method) },
       ...(reference === null ? [] : [{ label: 'Reference', value: oneLine(reference) }]),

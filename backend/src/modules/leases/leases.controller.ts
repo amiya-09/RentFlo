@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { clientIp } from '../../lib/clientIp.js';
+import { sendPdf } from '../../lib/sendPdf.js';
 import { parseIdParam } from '../../lib/validation.js';
 import { getTenantId } from '../../middleware/requireActiveTenant.js';
 import { getAuth } from '../../middleware/requireAuth.js';
@@ -56,14 +57,7 @@ export async function getLeaseHandler(req: Request, res: Response): Promise<void
 
 // The whole PDF, as for receipts: no link to pass on, and nothing kept by the browser.
 function sendAgreement(res: Response, { filename, pdf }: Agreement): void {
-  res
-    .status(200)
-    .set({
-      'Content-Type': 'application/pdf',
-      'Content-Disposition': `attachment; filename="${filename}"`,
-      'Cache-Control': 'no-store',
-    })
-    .send(pdf);
+  sendPdf(res, filename, pdf);
 }
 
 // GET /leases/:id/agreement. A draft's is stamped DRAFT; a cancelled lease has none (409).

@@ -10,7 +10,11 @@ import {
   listMyDocumentsHandler,
   signMyUploadHandler,
 } from '../documents/documents.controller.js';
-import { getMyInvoiceHandler, listMyInvoicesHandler } from '../invoices/invoices.controller.js';
+import {
+  getMyInvoiceHandler,
+  getMyInvoicePdfHandler,
+  listMyInvoicesHandler,
+} from '../invoices/invoices.controller.js';
 import {
   getMyAgreementHandler,
   getMyLeaseHandler,
@@ -52,6 +56,7 @@ meRouter.get('/leases/:id/deposit', getMyDepositHandler);
 meRouter.get('/leases/:id/credit', getMyCreditHandler);
 meRouter.get('/invoices', listMyInvoicesHandler);
 meRouter.get('/invoices/:id', getMyInvoiceHandler);
+meRouter.get('/invoices/:id/pdf', getMyInvoicePdfHandler);
 meRouter.post('/invoices/:id/pay', startCheckoutHandler);
 meRouter.get('/payments', listMyPaymentsHandler);
 meRouter.get('/payments/:id', getMyPaymentHandler);

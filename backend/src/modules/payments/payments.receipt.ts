@@ -1,5 +1,6 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { notFound } from '../../lib/AppError.js';
+import { readBusinessDetails } from '../../lib/businessDetails.js';
 import { prisma } from '../../lib/prisma.js';
 import { myPaymentWhere } from './myPayments.service.js';
 import { receiptData, receiptSelect } from './payments.receipt.data.js';
@@ -25,15 +26,7 @@ async function receiptOf(where: Prisma.PaymentWhereInput): Promise<Receipt> {
   if (receiptNumber === null) {
     throw notFound('Receipt');
   }
-  const settings = await prisma.appSettings.findUnique({
-    where: { id: 1 },
-    select: { businessName: true, businessAddress: true, timezone: true },
-  });
-  if (!settings) {
-    // Only before the seed has run. A receipt that doesn't say who received the money is
-    // worthless, so this is a 500, not a default.
-    throw new Error('No settings row, so a receipt has no business name. Run npm run db:seed.');
-  }
+  const settings = await readBusinessDetails('receipt');
   const data = receiptData({ ...payment, receiptNumber }, settings);
   return { number: receiptNumber, pdf: await renderReceipt(data) };
 }

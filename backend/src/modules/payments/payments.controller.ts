@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { clientIp } from '../../lib/clientIp.js';
+import { sendPdf } from '../../lib/sendPdf.js';
 import { parseIdParam } from '../../lib/validation.js';
 import { getTenantId } from '../../middleware/requireActiveTenant.js';
 import { getAuth } from '../../middleware/requireAuth.js';
@@ -59,17 +60,8 @@ export async function listPaymentsHandler(req: Request, res: Response): Promise<
   res.status(200).json(await listPayments(query));
 }
 
-// A download, not JSON. `number` is ours (RCPT-2026-000045), so it's safe in a header as it is.
-// no-store: it's personal, and the payment may be reversed before the next download.
 function sendReceipt(res: Response, { number, pdf }: Receipt): void {
-  res
-    .status(200)
-    .set({
-      'Content-Type': 'application/pdf',
-      'Content-Disposition': `attachment; filename="${number}.pdf"`,
-      'Cache-Control': 'no-store',
-    })
-    .send(pdf);
+  sendPdf(res, `${number}.pdf`, pdf);
 }
 
 // GET /payments/:id/receipt. 200 with the PDF; 404 when this payment has no receipt.
