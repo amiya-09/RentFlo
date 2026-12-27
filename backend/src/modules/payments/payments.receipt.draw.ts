@@ -1,4 +1,5 @@
 import { renderPdf, type PdfFont } from '../../lib/pdf.js';
+import { writeText, type TextBox } from '../../lib/pdfText.js';
 import type { ReceiptData } from './payments.receipt.data.js';
 
 // Puts a receipt's text on one A4 page (piece 36). It decides where, never what: that's
@@ -35,11 +36,8 @@ export function renderReceipt(data: ReceiptData): Promise<Buffer> {
       color: string,
       x: number,
       y: number,
-      options: PDFKit.Mixins.TextOptions,
-    ): number => {
-      doc.font(font).fontSize(size).fillColor(color).text(text, x, y, options);
-      return doc.y; // just below it, however many lines it took
-    };
+      box: Omit<TextBox, 'x' | 'y'>,
+    ): number => writeText(doc, text, { font, size, color }, { x, y, ...box });
     const line = (y: number): void => {
       doc.moveTo(LEFT, y).lineTo(RIGHT, y).lineWidth(0.5).strokeColor('#bbbbbb').stroke();
     };
@@ -49,7 +47,7 @@ export function renderReceipt(data: ReceiptData): Promise<Buffer> {
     const { business, stamp } = data;
     // The most room a text may take, so that even the longest the API accepts stays on one page.
     // Real names and addresses never reach it; past it, the text ends in "…".
-    const upTo = (width: number, height: number) => ({ width, height, ellipsis: true });
+    const upTo = (width: number, height: number) => ({ width, height });
     const nameSize = business.name.length > 90 ? 10 : 15;
     let leftY = write(business.name, 'bold', nameSize, 'black', LEFT, 50, upTo(290, 62));
     leftY = write(business.address, 'regular', 9, GREY, LEFT, leftY + 2, upTo(290, 161));

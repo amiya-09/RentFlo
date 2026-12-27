@@ -2,8 +2,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import PDFDocument from 'pdfkit';
 
-// Making a PDF (piece 36). Receipts use it now; agreements, invoices and reports can later.
-// Knows nothing about payments: the caller draws.
+// Making a PDF (piece 36), for receipts and lease agreements. Knows nothing about either: the
+// caller draws. Text that somebody typed goes through writeText (pdfText.ts), which also knows
+// Hindi.
 
 // The nearest assets/fonts folder at or above this file. Not a fixed '../../assets', because
 // the distance differs: src/lib/pdf.ts under tsx, dist/src/lib/pdf.js after a build. tsc doesn't
@@ -28,6 +29,9 @@ function findFonts(): string {
 const fontsFolder = findFonts();
 const REGULAR = readFileSync(join(fontsFolder, 'NotoSans-Regular.ttf'));
 const BOLD = readFileSync(join(fontsFolder, 'NotoSans-Bold.ttf'));
+// For names and addresses in Hindi (group G). A PDF only carries the fonts it uses.
+const HINDI_REGULAR = readFileSync(join(fontsFolder, 'NotoSansDevanagari-Regular.ttf'));
+const HINDI_BOLD = readFileSync(join(fontsFolder, 'NotoSansDevanagari-Bold.ttf'));
 
 // The two names a drawing may use: doc.font('bold').
 export type PdfFont = 'regular' | 'bold';
@@ -46,6 +50,8 @@ export function renderPdf(title: string, draw: (doc: PDFKit.PDFDocument) => void
       info: { Title: title },
       displayTitle: true, // the window shows the title, not the file name
       lang: 'en-IN',
+      // Pages are kept until the end, so "page 2 of 4" can be added once their number is known.
+      bufferPages: true,
     });
     const pieces: Buffer[] = [];
     doc.on('data', (piece: Buffer) => pieces.push(piece));
@@ -53,6 +59,8 @@ export function renderPdf(title: string, draw: (doc: PDFKit.PDFDocument) => void
     doc.on('error', reject);
     doc.registerFont('regular' satisfies PdfFont, REGULAR);
     doc.registerFont('bold' satisfies PdfFont, BOLD);
+    doc.registerFont('hindi-regular', HINDI_REGULAR);
+    doc.registerFont('hindi-bold', HINDI_BOLD);
     doc.font('regular');
     draw(doc);
     doc.end();
