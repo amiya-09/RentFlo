@@ -1,0 +1,200 @@
+# RentFlo in production, on one machine. See README.md in this folder.
+#
+#   docker compose up -d --build        (from this folder, which must hold a .env)
+#
+# Order at a start: Postgres is healthy → the migrations run and finish → the API and the worker
+# start → Caddy opens the door. If a migration fails, neither of the two starts.
+#
+# Every container runs as an ordinary user with no Linux privileges, on a read-only disk except
+# for its volumes. Each is given only the settings it needs: the worker never sees the secret that
+# signs logins.
+
+name: rentflo
+
+x-every-container: &every
+  # After a crash and after the machine restarts, but not after `docker compose stop`.
+  restart: unless-stopped
+  init: true
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  # Docker keeps every line for ever otherwise.
+  logging: { driver: json-file, options: { max-size: 10m, max-file: '5' } }
+
+x-app-settings: &app
+  NODE_ENV: production
+  # Letters and digits only in POSTGRES_PASSWORD: it goes into this address as it is.
+  DATABASE_URL: postgresql://rentflo:${POSTGRES_PASSWORD:?Set it in deploy/.env}@postgres:5432/rentflo
+  REDIS_URL: redis://redis:6379
+  APP_URL: https://${DOMAIN:?Set it in deploy/.env}
+  RESEND_API_KEY: ${RESEND_API_KEY:?Set it in deploy/.env}
+  EMAIL_FROM: ${EMAIL_FROM:?Set it in deploy/.env}
+  # The API and the worker refuse to start with anything but a test key.
+  RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:?Set it in deploy/.env}
+  RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:?Set it in deploy/.env}
+
+services:
+  postgres:
+    <<: *every
+    image: postgres:17
+    user: postgres
+    environment:
+      POSTGRES_USER: rentflo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set it in deploy/.env}
+      POSTGRES_DB: rentflo
+    volumes: ['postgres_data:/var/lib/postgresql/data']
+    tmpfs: [/tmp, '/var/run/postgresql:uid=999,gid=999']
+    networks: [data]
+    # Time to finish what it's writing.
+    stop_grace_period: 60s
+    healthcheck:
+      # Over TCP: while it sets up a new database, Postgres only listens on its socket.
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'rentflo']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    <<: *every
+    image: redis:7
+    user: redis
+    # Written to disk every second: logins live here, and a restart would end them all.
+    command: ['redis-server', '--appendonly', 'yes']
+    volumes: ['redis_data:/data']
+    networks: [data]
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Runs once at every start, and does nothing when there's nothing new.
+  migrate:
+    <<: *every
+    image: rentflo-backend
+    build: ../backend
+    restart: 'no'
+    command: ['node', 'node_modules/prisma/build/index.js', 'migrate', 'deploy']
+    environment:
+      DATABASE_URL: postgresql://rentflo:${POSTGRES_PASSWORD:?Set it in deploy/.env}@postgres:5432/rentflo
+    networks: [data]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    <<: *every
+    image: rentflo-backend
+    environment:
+      <<: *app
+      PORT: 4000
+      CORS_ORIGIN: https://${DOMAIN}
+      # One proxy in front, Caddy: so the address it reports is the visitor's (rate limits).
+      TRUST_PROXY: 1
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set it in deploy/.env}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:?Set it in deploy/.env}
+      # All three or none: without them, only uploading and opening files is switched off.
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+    networks: [data, web]
+    stop_grace_period: 15s
+    depends_on: &ready
+      migrate: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      # Postgres and Redis answer as well.
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:4000/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 30s
+      start_interval: 1s
+
+  worker:
+    <<: *every
+    image: rentflo-backend
+    command: ['node', '--enable-source-maps', 'dist/src/worker.js']
+    environment: *app
+    networks: [data, web]
+    # A billing run may be part-way through (worker.ts allows it 60 seconds).
+    stop_grace_period: 65s
+    depends_on: *ready
+    healthcheck:
+      # It touches this file after every job, and one runs every 10 seconds.
+      test:
+        - CMD
+        - node
+        - -e
+        - "process.exit(Date.now() - fs.statSync('/tmp/rentflo-worker-alive').mtimeMs < 300000 ? 0 : 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 2
+      start_period: 60s
+      start_interval: 1s
+
+  # HTTPS, the built app, and /api passed on to the API: one address for both, which the login
+  # cookie needs.
+  web:
+    <<: *every
+    image: rentflo-web
+    build: ../frontend
+    # Lets an ordinary user open ports 80 and 443; nothing else.
+    cap_add: [NET_BIND_SERVICE]
+    environment:
+      DOMAIN: ${DOMAIN}
+    # UDP as well: HTTP/3.
+    ports:
+      - '${HTTP_PORT:-80}:80'
+      - '${HTTPS_PORT:-443}:443'
+      - '${HTTPS_PORT:-443}:443/udp'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [web]
+    depends_on:
+      api: { condition: service_healthy }
+
+  # A copy of the database every day, kept for 14 days (backup.sh).
+  backup:
+    <<: *every
+    image: postgres:17
+    user: postgres
+    entrypoint: ['bash', '/scripts/backup.sh', 'every-day']
+    environment:
+      PGHOST: postgres
+      PGUSER: rentflo
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set it in deploy/.env}
+      PGDATABASE: rentflo
+    volumes:
+      - ./backup.sh:/scripts/backup.sh:ro
+      - ./restore.sh:/scripts/restore.sh:ro
+      # Mounted where the image has a folder of the postgres user's, so the volume is theirs too.
+      - backups:/var/lib/postgresql/data
+    networks: [data]
+    depends_on: *ready
+    healthcheck:
+      test: ['CMD', 'bash', '/scripts/backup.sh', 'is-recent']
+      interval: 60s
+      timeout: 5s
+      retries: 2
+      start_period: 60s
+      start_interval: 1s
+
+networks:
+  # No way out and no way in: Postgres and Redis are reachable from the other containers only.
+  data: { internal: true }
+  web:
+
+volumes:
+  postgres_data:
+  redis_data:
+  caddy_data:
+  caddy_config:
+  backups:

@@ -1,3 +1,6 @@
+import { writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Queue, Worker } from 'bullmq';
 import { mailEnv } from './config/mailEnv.js';
 import { createJobRedis } from './lib/jobRedis.js';
@@ -190,6 +193,20 @@ const maintenanceWorker = new Worker<undefined, AutoCloseRun>(
   { connection: connections.maintenanceWorker, concurrency: 1 },
 );
 
+// The worker answers no requests, so nothing could ask it how it is. Instead it touches a file
+// after every finished job, and the container's health check (deploy/compose.yml) looks at how
+// old that is. The email job finishes every 10 seconds, and needs Redis and Postgres to do so.
+const ALIVE_FILE = join(tmpdir(), 'rentflo-worker-alive');
+
+function noteAlive(): void {
+  try {
+    writeFileSync(ALIVE_FILE, '');
+  } catch (err) {
+    // A full disk mustn't stop the worker; the health check reports it.
+    console.error("Couldn't note that the worker is alive:", err);
+  }
+}
+
 for (const [name, worker] of [
   ['Billing', billingWorker],
   ['Payments', paymentsWorker],
@@ -203,6 +220,7 @@ for (const [name, worker] of [
   worker.on('error', (err) => {
     console.error(`${name} worker error:`, err.message);
   });
+  worker.on('completed', noteAlive);
 }
 
 console.log(
