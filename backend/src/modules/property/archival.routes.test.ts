@@ -14,6 +14,7 @@ import {
   ownerToken,
   wait,
 } from '../../test/propertyHelpers.js';
+import { pauseAfter, track } from '../../test/raceHelpers.js';
 import { lockFlatsOfBuildingForUpdate } from './property.locks.js';
 
 // Piece 10a: archive and unarchive (SPEC rule 6) against the real app and test Postgres.
@@ -25,6 +26,9 @@ vi.mock('./property.locks.js', async (importOriginal) => {
   return { ...actual, lockFlatsOfBuildingForUpdate: vi.fn(actual.lockFlatsOfBuildingForUpdate) };
 });
 const flatsLockSpy = vi.mocked(lockFlatsOfBuildingForUpdate);
+// The real locks, for the race helpers to call.
+const realLocks =
+  await vi.importActual<typeof import('./property.locks.js')>('./property.locks.js');
 
 beforeEach(() => {
   flatsLockSpy.mockClear();
@@ -420,28 +424,8 @@ describe('audit', () => {
 describe('races', () => {
   // Pauses the next building archive or unarchive for 300 ms just after it has locked the
   // building, its floors and its flats. Resolves once those locks are held.
-  function pauseAfterBuildingLocks(): Promise<void> {
-    let reached!: () => void;
-    const locked = new Promise<void>((resolve) => (reached = resolve));
-    flatsLockSpy.mockImplementationOnce(async (...args) => {
-      const real =
-        await vi.importActual<typeof import('./property.locks.js')>('./property.locks.js');
-      await real.lockFlatsOfBuildingForUpdate(...args);
-      reached();
-      await wait(300);
-    });
-    return locked;
-  }
-
-  // Sends `req` and reports whether it has finished yet.
-  function track<T>(req: PromiseLike<T>) {
-    let done = false;
-    const promise = Promise.resolve(req).then((value) => {
-      done = true;
-      return value;
-    });
-    return { promise, isDone: () => done };
-  }
+  const pauseAfterBuildingLocks = () =>
+    pauseAfter(flatsLockSpy, realLocks.lockFlatsOfBuildingForUpdate, 300);
 
   it('R1: a flat creation waits for a building archive, then is refused', async () => {
     const { token, buildingId, floor2 } = await setup();

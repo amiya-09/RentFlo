@@ -11,6 +11,7 @@ import { ALLOWED_ORIGIN, createUser, getRefreshCookie, postLogin } from '../../t
 import { fakeMailer } from '../../test/fakeMailer.js';
 import { addLeaseWithRoster, flatsOnOneFloor } from '../../test/leaseHelpers.js';
 import { api, ownerToken, wait } from '../../test/propertyHelpers.js';
+import { pauseAfter, track } from '../../test/raceHelpers.js';
 import { invitedTenant, postAccept } from '../../test/tenantHelpers.js';
 import { sessionStore } from '../auth/session.store.js';
 
@@ -28,6 +29,10 @@ vi.mock('../../lib/tenantLocks.js', async (importOriginal) => {
   return { ...actual, lockLeasesOfTenantForShare: vi.fn(actual.lockLeasesOfTenantForShare) };
 });
 const leaseLockSpy = vi.mocked(lockLeasesOfTenantForShare);
+// The real locks, for the race helpers to call.
+const realLocks = await vi.importActual<typeof import('../../lib/tenantLocks.js')>(
+  '../../lib/tenantLocks.js',
+);
 
 const PASSWORD = 'a brand new passphrase';
 
@@ -106,30 +111,9 @@ function audits(action: 'ENTITY_ARCHIVED' | 'ENTITY_UNARCHIVED' | 'TENANT_LOGIN_
   return prisma.auditLog.findMany({ where: { action }, orderBy: { id: 'asc' } });
 }
 
-// Sends `req` and reports whether it has finished yet.
-function track<T>(req: PromiseLike<T>) {
-  let done = false;
-  const promise = Promise.resolve(req).then((value) => {
-    done = true;
-    return value;
-  });
-  return { promise, isDone: () => done };
-}
-
-// Pauses the next archive for `ms` right after it has locked the tenant and their leases.
-function pauseArchiveAfterLocks(ms = 500): Promise<void> {
-  let reached!: () => void;
-  const locked = new Promise<void>((resolve) => (reached = resolve));
-  leaseLockSpy.mockImplementationOnce(async (tx, tenantId) => {
-    const real = await vi.importActual<typeof import('../../lib/tenantLocks.js')>(
-      '../../lib/tenantLocks.js',
-    );
-    await real.lockLeasesOfTenantForShare(tx, tenantId);
-    reached();
-    await wait(ms);
-  });
-  return locked;
-}
+// Pauses the next archive for 500 ms right after it has locked the tenant and their leases.
+const pauseArchiveAfterLocks = () =>
+  pauseAfter(leaseLockSpy, realLocks.lockLeasesOfTenantForShare, 500);
 
 // ── Archive ──
 

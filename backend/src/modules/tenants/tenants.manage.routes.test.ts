@@ -9,6 +9,7 @@ import { lockTenantById, lockTenantByUserId } from '../../lib/tenantLocks.js';
 import { ALLOWED_ORIGIN, createUser, getRefreshCookie, postLogin } from '../../test/authHelpers.js';
 import { fakeMailer } from '../../test/fakeMailer.js';
 import { api, ownerToken, wait } from '../../test/propertyHelpers.js';
+import { pauseAfter, track } from '../../test/raceHelpers.js';
 import { invitedTenant, postAccept } from '../../test/tenantHelpers.js';
 import { sessionStore } from '../auth/session.store.js';
 
@@ -31,6 +32,10 @@ vi.mock('../../lib/tenantLocks.js', async (importOriginal) => {
 });
 const byIdSpy = vi.mocked(lockTenantById);
 const byUserIdSpy = vi.mocked(lockTenantByUserId);
+// The real locks, for the race helpers to call.
+const realLocks = await vi.importActual<typeof import('../../lib/tenantLocks.js')>(
+  '../../lib/tenantLocks.js',
+);
 
 const PASSWORD = 'a brand new passphrase';
 
@@ -73,16 +78,6 @@ async function newTenant(owner: string, body: object): Promise<{ id: string; use
 
 function names(body: { items: { name: string }[] }): string[] {
   return body.items.map((item) => item.name);
-}
-
-// Sends `req` and reports whether it has finished yet.
-function track<T>(req: PromiseLike<T>) {
-  let done = false;
-  const promise = Promise.resolve(req).then((value) => {
-    done = true;
-    return value;
-  });
-  return { promise, isDone: () => done };
 }
 
 describe('the register', () => {
@@ -469,21 +464,10 @@ describe('disable and enable login', () => {
 
 describe('races', () => {
   // Pauses the next call of a Tenant-row lock for 300 ms after it has the lock.
-  function pauseAfterLock(spy: typeof byIdSpy | typeof byUserIdSpy): Promise<void> {
-    let reached!: () => void;
-    const locked = new Promise<void>((resolve) => (reached = resolve));
-    spy.mockImplementationOnce(async (tx, id) => {
-      const real = await vi.importActual<typeof import('../../lib/tenantLocks.js')>(
-        '../../lib/tenantLocks.js',
-      );
-      const result =
-        spy === byIdSpy ? await real.lockTenantById(tx, id) : await real.lockTenantByUserId(tx, id);
-      reached();
-      await wait(300);
-      return result;
-    });
-    return locked;
-  }
+  const pauseAfterLock = (spy: typeof byIdSpy | typeof byUserIdSpy) =>
+    spy === byIdSpy
+      ? pauseAfter(byIdSpy, realLocks.lockTenantById, 300)
+      : pauseAfter(byUserIdSpy, realLocks.lockTenantByUserId, 300);
 
   it('R1: a disable waits for an invite accept holding the tenant lock', async () => {
     const owner = await ownerToken();

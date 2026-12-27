@@ -14,6 +14,7 @@ import {
   ownerToken,
   wait,
 } from '../../test/propertyHelpers.js';
+import { pauseAfter, track } from '../../test/raceHelpers.js';
 import { lockFlatsOfBuildingForUpdate, lockFlatsOfFloorForUpdate } from './property.locks.js';
 
 // Piece 10b: hard delete against the real app and test Postgres.
@@ -30,6 +31,9 @@ vi.mock('./property.locks.js', async (importOriginal) => {
 });
 const buildingFlatsLockSpy = vi.mocked(lockFlatsOfBuildingForUpdate);
 const floorFlatsLockSpy = vi.mocked(lockFlatsOfFloorForUpdate);
+// The real locks, for the race helpers to call.
+const realLocks =
+  await vi.importActual<typeof import('./property.locks.js')>('./property.locks.js');
 
 beforeEach(() => {
   buildingFlatsLockSpy.mockClear();
@@ -202,35 +206,14 @@ describe('delete a floor or building (cascade through empty children)', () => {
 describe('races', () => {
   // Pauses the next call of `spy` (a flats lock, the last lock a delete takes) for 300 ms
   // after the real lock. Resolves once all the delete's locks are held.
-  function pauseAfter(
+  const pauseAfterLock = (
     spy: typeof buildingFlatsLockSpy | typeof floorFlatsLockSpy,
     name: 'lockFlatsOfBuildingForUpdate' | 'lockFlatsOfFloorForUpdate',
-  ): Promise<void> {
-    let reached!: () => void;
-    const locked = new Promise<void>((resolve) => (reached = resolve));
-    spy.mockImplementationOnce(async (...args) => {
-      const real =
-        await vi.importActual<typeof import('./property.locks.js')>('./property.locks.js');
-      await real[name](...args);
-      reached();
-      await wait(300);
-    });
-    return locked;
-  }
-
-  // Sends `req` and reports whether it has finished yet.
-  function track<T>(req: PromiseLike<T>) {
-    let done = false;
-    const promise = Promise.resolve(req).then((value) => {
-      done = true;
-      return value;
-    });
-    return { promise, isDone: () => done };
-  }
+  ) => pauseAfter(spy, realLocks[name], 300);
 
   it('R4: a flat creation on a floor being deleted waits, then gets 404', async () => {
     const { token, floor1 } = await setup();
-    const locked = pauseAfter(floorFlatsLockSpy, 'lockFlatsOfFloorForUpdate');
+    const locked = pauseAfterLock(floorFlatsLockSpy, 'lockFlatsOfFloorForUpdate');
     const remove = track(api(token).delete(`/floors/${floor1}`));
     await locked;
 
@@ -248,7 +231,7 @@ describe('races', () => {
 
   it('R5: a flat creation in a building being deleted waits, then gets 404', async () => {
     const { token, buildingId, floor2 } = await setup();
-    const locked = pauseAfter(buildingFlatsLockSpy, 'lockFlatsOfBuildingForUpdate');
+    const locked = pauseAfterLock(buildingFlatsLockSpy, 'lockFlatsOfBuildingForUpdate');
     const remove = track(api(token).delete(`/buildings/${buildingId}`));
     await locked;
 

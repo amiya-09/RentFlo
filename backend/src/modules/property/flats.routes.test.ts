@@ -18,6 +18,7 @@ import {
   ownerToken,
   wait,
 } from '../../test/propertyHelpers.js';
+import { pauseAfter } from '../../test/raceHelpers.js';
 import { lockFloorForShare } from './property.locks.js';
 
 // Piece 9: flats against the real app and test Postgres.
@@ -33,6 +34,9 @@ vi.mock('./property.locks.js', async (importOriginal) => {
   };
 });
 const floorLockSpy = vi.mocked(lockFloorForShare);
+// The real locks, for the race helpers to call.
+const realLocks =
+  await vi.importActual<typeof import('./property.locks.js')>('./property.locks.js');
 
 beforeEach(() => {
   floorLockSpy.mockClear();
@@ -478,19 +482,7 @@ describe('detail', () => {
 describe('races', () => {
   // Pauses the next flat creation for 300 ms just after it has share-locked the building
   // and then the floor. Resolves `locked` once both locks are held.
-  function pauseAfterFloorLock(): Promise<void> {
-    let reached!: () => void;
-    const locked = new Promise<void>((resolve) => (reached = resolve));
-    floorLockSpy.mockImplementationOnce(async (...args) => {
-      const real =
-        await vi.importActual<typeof import('./property.locks.js')>('./property.locks.js');
-      const result = await real.lockFloorForShare(...args);
-      reached();
-      await wait(300);
-      return result;
-    });
-    return locked;
-  }
+  const pauseAfterFloorLock = () => pauseAfter(floorLockSpy, realLocks.lockFloorForShare, 300);
 
   // Starts `archive` while a flat creation is paused holding its locks. Unblocked, the
   // UPDATE takes a few milliseconds; with the lock it must still be waiting at 200 ms.

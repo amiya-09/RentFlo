@@ -1,7 +1,6 @@
 import { wait } from './propertyHelpers.js';
 
-// Helpers for the race tests in the lease test files. (Older test files still have their
-// own copies; moving them here is a later refactor.)
+// Helpers for the race tests.
 
 // Wraps a request so a test can ask "has it answered yet?" without awaiting it.
 export function track<T>(req: PromiseLike<T>) {

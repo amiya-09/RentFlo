@@ -9,6 +9,7 @@ import { redis } from '../../lib/redis.js';
 import { sha256Hex } from '../../lib/tokens.js';
 import { ALLOWED_ORIGIN, createUser, getRefreshCookie } from '../../test/authHelpers.js';
 import { fakeMailer } from '../../test/fakeMailer.js';
+import { pauseAfter } from '../../test/raceHelpers.js';
 import { invitedTenant, latestToken, postAccept } from '../../test/tenantHelpers.js';
 import { ACCEPT_INVITE_IP_LIMIT } from './inviteRateLimit.js';
 import { sessionStore } from './session.store.js';
@@ -32,6 +33,10 @@ vi.mock('../../lib/inviteTokens.js', async (importOriginal) => {
 });
 const hashSpy = vi.mocked(hashPassword);
 const claimSpy = vi.mocked(claimInvite);
+// The real module, for the race helper to call.
+const realInviteTokens = await vi.importActual<typeof import('../../lib/inviteTokens.js')>(
+  '../../lib/inviteTokens.js',
+);
 
 const NEW_PASSWORD = 'a brand new passphrase';
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -72,20 +77,7 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Holds the next claimInvite call open for 300 ms right after it claims, i.e. inside the
 // transaction with the Tenant row locked. Resolves `inside` once it gets there.
-function pauseAfterNextClaim(): Promise<void> {
-  let reached!: () => void;
-  const inside = new Promise<void>((resolve) => (reached = resolve));
-  claimSpy.mockImplementationOnce(async (...args) => {
-    const real = await vi.importActual<typeof import('../../lib/inviteTokens.js')>(
-      '../../lib/inviteTokens.js',
-    );
-    const claimed = await real.claimInvite(...args);
-    reached();
-    await wait(300);
-    return claimed;
-  });
-  return inside;
-}
+const pauseAfterNextClaim = () => pauseAfter(claimSpy, realInviteTokens.claimInvite, 300);
 
 describe('POST /api/v1/auth/invite/accept', () => {
   it('sets the password and logs the tenant in, exactly like login', async () => {
