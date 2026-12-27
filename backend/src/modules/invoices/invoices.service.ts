@@ -17,6 +17,7 @@ import type { Warning } from '../../lib/warnings.js';
 import { lockLeaseForUpdate } from '../leases/leases.locks.js';
 import { assertNoArchivedMember } from '../leases/leases.members.js';
 import { issueInvoice } from './invoices.issue.js';
+import { findChargeReplay, invoiceRequestIdError } from './invoices.requestId.js';
 import { ensureRentInvoice, type NotBillableReason, type RentLease } from './invoices.rent.js';
 import { UNPAID_INVOICE_STATUSES } from './invoices.rules.js';
 import type { CreateChargeBody, GenerateRentBody, ListInvoicesQuery } from './invoices.schemas.js';
@@ -69,12 +70,24 @@ async function lockLeaseForMoney(
 
 // ── CHARGE ──
 
+export interface ChargeResult {
+  invoice: InvoiceDetail;
+  created: boolean; // false: this requestId raised it before, and that invoice is returned
+}
+
 export async function createChargeInvoice(
   body: CreateChargeBody,
   claims: AccessTokenClaims,
   ip: string,
-): Promise<{ invoice: InvoiceDetail }> {
-  const invoiceId = await prisma.$transaction(async (tx) => {
+): Promise<ChargeResult> {
+  const raise = async (tx: Prisma.TransactionClient) => {
+    // Under the Lease lock, and before every other check: a retry must get its invoice back even
+    // if a new charge would be refused by now. (Taking the same lock twice costs nothing.)
+    await lockLeaseForUpdate(tx, body.leaseId);
+    const replayId = await findChargeReplay(tx, body);
+    if (replayId !== null) {
+      return { invoiceId: replayId, created: false };
+    }
     await lockLeaseForMoney(tx, body.leaseId, 'A charge can be raised on');
 
     // After the locks (§1 "Today"). A refusal above rolls the transaction back, and a
@@ -86,15 +99,19 @@ export async function createChargeInvoice(
     const issueDate = todayIn(settings.timezone, new Date());
     const invoice = await issueInvoice(tx, {
       type: 'CHARGE',
+      requestId: body.requestId,
       leaseId: body.leaseId,
       lines: body.lines,
       issueDate,
       settings,
       actor: { actorType: claims.role, actorUserId: claims.userId, ip },
     });
-    return invoice.id;
+    return { invoiceId: invoice.id, created: true };
+  };
+  const { invoiceId, created } = await prisma.$transaction(raise).catch((err: unknown) => {
+    throw invoiceRequestIdError(err);
   });
-  return { invoice: await getInvoice(invoiceId) };
+  return { invoice: await getInvoice(invoiceId), created };
 }
 
 // ── RENT for one month ──

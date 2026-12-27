@@ -47,8 +47,10 @@ interface IssueCommon {
 // type can have one (`period?: never` means the key may only be absent). So "a deposit with
 // a billing period" or "rent without one" fails to compile instead of reaching the database.
 export type IssueInvoiceInput =
-  | (IssueCommon & { type: 'RENT'; period: RentPeriod })
-  | (IssueCommon & { type: 'DEPOSIT' | 'CHARGE'; period?: never });
+  | (IssueCommon & { type: 'RENT'; period: RentPeriod; requestId?: never })
+  | (IssueCommon & { type: 'DEPOSIT'; period?: never; requestId?: never })
+  // The form's id, when it sent one (CHECK Invoice_request_id: CHARGE only).
+  | (IssueCommon & { type: 'CHARGE'; period?: never; requestId?: string | undefined });
 
 export async function issueInvoice(
   tx: Prisma.TransactionClient,
@@ -72,6 +74,7 @@ export async function issueInvoice(
       leaseId: input.leaseId,
       type: input.type,
       status,
+      requestId: input.requestId ?? null,
       totalPaise,
       issueDate: input.issueDate,
       dueDate,

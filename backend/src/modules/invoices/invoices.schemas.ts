@@ -14,6 +14,10 @@ import { CHARGE_LINE_KINDS } from './invoices.rules.js';
 // Lowercased, as in leases.schemas.ts: Postgres returns uuids lowercase.
 const idSchema = z.uuid().transform((id) => id.toLowerCase());
 
+// Made once by the form when it opens and sent with every try (invoices.requestId.ts). Optional,
+// so a client that doesn't send one still works, only without the protection.
+const requestIdSchema = idSchema.optional();
+
 export const MAX_CHARGE_LINES = 20;
 
 const chargeLineSchema = z.strictObject({
@@ -28,6 +32,7 @@ const chargeLineSchema = z.strictObject({
 // hear about it, not have it silently ignored.
 export const createChargeBodySchema = z
   .strictObject({
+    requestId: requestIdSchema,
     leaseId: idSchema,
     lines: z.array(chargeLineSchema).min(1).max(MAX_CHARGE_LINES),
   })
@@ -58,6 +63,7 @@ export type GenerateRentBody = z.infer<typeof generateRentBodySchema>;
 // POST /invoices/:id/credit-notes. The limit (the total minus earlier credit notes) needs
 // the stored invoice, so the service checks it.
 export const createCreditNoteBodySchema = z.strictObject({
+  requestId: requestIdSchema,
   amountPaise: positivePaiseSchema,
   reason: reasonSchema,
 });

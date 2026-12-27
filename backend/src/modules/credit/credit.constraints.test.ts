@@ -130,17 +130,26 @@ describe('CreditTransaction_links: refunds and returned credit', () => {
     await refund();
   });
 
-  it('no other row has a request id, a recipient or a method', async () => {
-    const refundOnly: Partial<CreditRow>[] = [
-      { requestId: randomUUID() },
-      { payeeTenantId },
-      { refundMethod: 'CASH' },
-    ];
+  it('no other row has a recipient or a method', async () => {
+    const refundOnly: Partial<CreditRow>[] = [{ payeeTenantId }, { refundMethod: 'CASH' }];
     for (const extra of refundOnly) {
       await expect(creditNote(extra), JSON.stringify(extra)).rejects.toThrow(
         'CreditTransaction_links',
       );
     }
+  });
+
+  // Group H: a credit note may have one (the Owner's form sends it) and may not (move-out).
+  it('besides a refund, only a credit note may have a request id, and never the same one', async () => {
+    const requestId = randomUUID();
+    await creditNote({ requestId });
+    const again: unknown = await creditNote({ requestId, number: 'CN-2026-000002' }).catch(
+      (e: unknown) => e,
+    );
+    expect(uniqueViolationIndex(again)).toBe('CreditTransaction_requestId_key');
+    await expect(
+      insert({ type: 'TRANSFER_IN', amountPaise: 500, requestId: randomUUID() }),
+    ).rejects.toThrow('CreditTransaction_links');
   });
 
   it('a reversed refund names the refund, once, and says why; nothing else names one', async () => {

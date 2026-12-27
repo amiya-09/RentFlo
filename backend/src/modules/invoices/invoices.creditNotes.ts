@@ -1,3 +1,4 @@
+import type { Prisma } from '../../../generated/prisma/client.js';
 import { AppError, notFound, validationFailed } from '../../lib/AppError.js';
 import { readBillingSettings } from '../../lib/billingSettings.js';
 import { toDateOnly, todayIn } from '../../lib/dates.js';
@@ -9,6 +10,7 @@ import { lockLeaseForUpdate } from '../leases/leases.locks.js';
 import { assertNoArchivedMember } from '../leases/leases.members.js';
 import { creditedSoFar } from './invoices.corrections.js';
 import { writeCreditNote } from './invoices.creditNotes.write.js';
+import { findCreditNoteReplay, invoiceRequestIdError } from './invoices.requestId.js';
 import type { CreateCreditNoteBody } from './invoices.schemas.js';
 import { getInvoice } from './invoices.service.js';
 import type { InvoiceDetail } from './invoices.views.js';
@@ -27,7 +29,9 @@ export interface CreditNoteResult {
     occurredOn: string; // YYYY-MM-DD
   };
   invoice: InvoiceDetail;
-  credit: AppliedCredit; // where the credit went, and what's left on the lease
+  created: boolean; // false: this requestId made it before, and that credit note is returned
+  // Where the credit went, and what's left on the lease. null on a replay: nothing moved now.
+  credit: AppliedCredit | null;
 }
 
 // An archived member is refused (piece 27c), like a charge. A lease with an archived member
@@ -39,7 +43,7 @@ export async function issueCreditNote(
   claims: AccessTokenClaims,
   ip: string,
 ): Promise<CreditNoteResult> {
-  const { creditNote, credit } = await prisma.$transaction(async (tx) => {
+  const issue = async (tx: Prisma.TransactionClient) => {
     // Unlocked: only to learn which lease to lock. An invoice never moves to another lease.
     const target = await tx.invoice.findUnique({
       where: { id: invoiceId },
@@ -50,6 +54,12 @@ export async function issueCreditNote(
     }
     const { leaseId } = target;
     await lockLeaseForUpdate(tx, leaseId);
+    // Before every other check, as for a payment: a retry must get its credit note back even if
+    // a new one would be refused by now.
+    const replay = await findCreditNoteReplay(tx, invoiceId, body);
+    if (replay !== null) {
+      return { written: replay, occurredOn: replay.occurredOn, credit: null };
+    }
     await assertNoArchivedMember(tx, leaseId, { action: 'issuing this credit note' });
 
     // Read again under the lock: another credit note or a void may have just committed.
@@ -90,18 +100,24 @@ export async function issueCreditNote(
       reason: body.reason,
       today,
       actor: { actorType: claims.role, actorUserId: claims.userId, ip },
+      requestId: body.requestId,
     });
-    return {
-      creditNote: {
-        id: written.id,
-        number: written.number,
-        invoiceId,
-        amountPaise: body.amountPaise,
-        reason: body.reason,
-        occurredOn: toDateOnly(today),
-      },
-      credit: written.credit,
-    };
+    return { written, occurredOn: today, credit: written.credit };
+  };
+  const { written, occurredOn, credit } = await prisma.$transaction(issue).catch((err: unknown) => {
+    throw invoiceRequestIdError(err);
   });
-  return { creditNote, invoice: await getInvoice(invoiceId), credit };
+  return {
+    creditNote: {
+      id: written.id,
+      number: written.number,
+      invoiceId,
+      amountPaise: body.amountPaise,
+      reason: body.reason,
+      occurredOn: toDateOnly(occurredOn),
+    },
+    invoice: await getInvoice(invoiceId),
+    created: credit !== null,
+    credit,
+  };
 }

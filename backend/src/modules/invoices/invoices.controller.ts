@@ -24,10 +24,12 @@ import { getMyInvoice, listMyInvoices } from './myInvoices.service.js';
 
 // ZodErrors from .parse() become 400 "Validation failed" with details (errorHandler).
 
-// 201 { invoice }: the full detail, so the form can go straight to the invoice page.
+// 201 { invoice }: the full detail, so the form can go straight to the invoice page. 200 with the
+// same body when this requestId already raised it.
 export async function createChargeInvoiceHandler(req: Request, res: Response): Promise<void> {
   const body = createChargeBodySchema.parse(req.body);
-  res.status(201).json(await createChargeInvoice(body, getAuth(req), clientIp(req)));
+  const { invoice, created } = await createChargeInvoice(body, getAuth(req), clientIp(req));
+  res.status(created ? 201 : 200).json({ invoice });
 }
 
 // 201 { invoice, created: true, warnings } when the month's rent invoice is issued now;
@@ -38,12 +40,18 @@ export async function generateRentInvoiceHandler(req: Request, res: Response): P
   res.status(result.created ? 201 : 200).json(result);
 }
 
-// 201 { creditNote, invoice, credit }: the new credit note, the invoice as it is now, and
-// where the credit went.
+// 201 { creditNote, invoice, credit }: the new credit note, the invoice as it is now, and where
+// the credit went. 200 with credit: null when this requestId already made it.
 export async function createCreditNoteHandler(req: Request, res: Response): Promise<void> {
   const invoiceId = parseIdParam(req.params, 'Invoice');
   const body = createCreditNoteBodySchema.parse(req.body);
-  res.status(201).json(await issueCreditNote(invoiceId, body, getAuth(req), clientIp(req)));
+  const { created, ...result } = await issueCreditNote(
+    invoiceId,
+    body,
+    getAuth(req),
+    clientIp(req),
+  );
+  res.status(created ? 201 : 200).json(result);
 }
 
 // 200 { invoice, warnings }. Voiding a RENT invoice waives its month (RENT_MONTH_WAIVED):

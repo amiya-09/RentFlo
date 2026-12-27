@@ -17,11 +17,12 @@ export interface NewCreditNote {
   reason: string;
   today: Date; // the Owner's today
   actor: Actor;
+  requestId?: string | undefined; // the form's, when it sent one; none on the app's own notes
 }
 
 export async function writeCreditNote(
   tx: Prisma.TransactionClient,
-  { leaseId, invoiceId, amountPaise, reason, today, actor }: NewCreditNote,
+  { leaseId, invoiceId, amountPaise, reason, today, actor, requestId }: NewCreditNote,
 ): Promise<{ id: string; number: string; credit: AppliedCredit }> {
   // Taken after every other lock (counter.ts). Below it, only rows of the lease we hold.
   const number = await allocateNumber(tx, 'CREDIT_NOTE', today.getUTCFullYear());
@@ -30,6 +31,7 @@ export async function writeCreditNote(
       leaseId,
       type: 'CREDIT_NOTE',
       number,
+      requestId: requestId ?? null,
       invoiceId,
       amountPaise,
       reason,

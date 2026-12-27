@@ -459,6 +459,7 @@ model Lease {
   activatedAt        DateTime?
   endedAt            DateTime? // the moment the end was recorded, not the last day; set exactly on ENDED (CHECK)
   cancelledAt        DateTime?
+  cancelReason       String? // optional, CANCELLED only (CHECK)
   createdAt          DateTime        @default(now())
   updatedAt          DateTime        @updatedAt
   // Tenants live in LeaseTenant. The roster, like rent and dates, is frozen once ACTIVE.
@@ -527,6 +528,7 @@ model Invoice {
   voidedAt    DateTime? // set exactly when status is VOID, and then paidPaise is 0 (CHECK)
   voidReason  String?
   closedAt    DateTime? // set exactly when status is CLOSED, which only a DEPOSIT invoice can be (CHECK)
+  requestId   String?       @unique @db.Uuid // CHARGE only (CHECK): made by the form, so the same charge sent twice is raised once
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
 
@@ -654,7 +656,7 @@ model CreditTransaction {
   reason        String? // required on CREDIT_NOTE, the three reversals, SETTLEMENT_RETURN and DEPOSIT_RELEASE (CHECK)
   paymentId     String?                @db.Uuid // OVERPAYMENT/REVERSAL: the source payment; APPLIED/APPLIED_REVERSAL: the CREDIT payment; SETTLEMENT_RETURN: the payment being reversed (required on all five, CHECK)
   invoiceId     String?                @db.Uuid // CREDIT_NOTE: the invoice being reduced (required, CHECK)
-  requestId     String?                @unique @db.Uuid // REFUND only (CHECK): as on DepositTransaction
+  requestId     String?                @unique @db.Uuid // REFUND (always) and CREDIT_NOTE (when a form sent it) only (CHECK): as on DepositTransaction
   reversesId    String?                @unique @db.Uuid // REFUND_REVERSAL only (CHECK): the refund it undoes; unique, so once at most
   payeeTenantId String?                @db.Uuid // REFUND only (CHECK)
   refundMethod  OutgoingPaymentMethod? // REFUND only (CHECK)
@@ -880,14 +882,18 @@ model NotificationLog {
 
 // Raw inbound webhooks. Insert-first on (provider, eventId) makes handling idempotent.
 model WebhookEvent {
-  id          String          @id @default(uuid(7)) @db.Uuid
-  provider    WebhookProvider
-  eventId     String // Razorpay's x-razorpay-event-id header
-  eventType   String // e.g. "payment.captured"
-  payload     Json
-  receivedAt  DateTime        @default(now())
-  processedAt DateTime?
-  error       String?
+  id               String          @id @default(uuid(7)) @db.Uuid
+  provider         WebhookProvider
+  eventId          String // Razorpay's x-razorpay-event-id header
+  eventType        String // e.g. "payment.captured"
+  payload          Json
+  receivedAt       DateTime        @default(now())
+  processedAt      DateTime?
+  error            String? // what somebody should look into
+  // Set together, by the Owner, on an event with an error (CHECK).
+  resolvedAt       DateTime?
+  resolvedByUserId String?         @db.Uuid // no relation, as AuditLog.actorUserId
+  resolutionNote   String?
 
   @@unique([provider, eventId]) // a replayed event hits this and is acknowledged without reprocessing
 }
