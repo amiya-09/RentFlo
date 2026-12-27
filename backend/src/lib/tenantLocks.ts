@@ -33,6 +33,16 @@ export async function lockTenantByUserId(
   return rows[0] ?? null;
 }
 
+// Whoever changes a password, a login email or a reset link: the Tenant row, then the User row.
+// The Owner has no Tenant row, so for them the User row alone does the queueing.
+//
+// FOR NO KEY UPDATE: two of these wait for each other, but a payment that is writing an email row
+// for this person (whose foreign key takes KEY SHARE on the User) doesn't wait for either.
+export async function lockAccount(tx: Prisma.TransactionClient, userId: string): Promise<void> {
+  await lockTenantByUserId(tx, userId);
+  await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId}::uuid FOR NO KEY UPDATE`;
+}
+
 // Every lease this tenant is on (any status, as primary or co-tenant), FOR SHARE, in id
 // order: Tenant → Lease in the global lock order (ARCHITECTURE §1). Tenant archive takes it
 // after the Tenant lock, before its guard reads invoices and deposits. Phase 3 code that can

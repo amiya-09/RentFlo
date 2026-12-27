@@ -61,6 +61,40 @@ export function todayIn(timeZone: string, now: Date): Date {
   return fromDateOnly(`${part('year')}-${part('month')}-${part('day')}`);
 }
 
+// How far ahead of UTC a zone's clocks are at an instant, in milliseconds (India: 5½ hours).
+function zoneOffsetMs(timeZone: string, at: Date): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+  }).formatToParts(at);
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((p) => p.type === type)?.value);
+  const wallClock = Date.UTC(
+    part('year'),
+    part('month') - 1,
+    part('day'),
+    part('hour'),
+    part('minute'),
+    part('second'),
+  );
+  return wallClock - Math.trunc(at.getTime() / 1000) * 1000;
+}
+
+// The instant it is `hour` o'clock on `day` in `timeZone`: 9 on 5 December in India is 03:30 UTC.
+// The offset is looked up twice, because the first guess may lie on the other side of a change to
+// or from daylight saving.
+export function instantAt(timeZone: string, day: Date, hour: number): Date {
+  const wallClock = day.getTime() + hour * 3_600_000;
+  const guess = wallClock - zoneOffsetMs(timeZone, new Date(wallClock));
+  return new Date(wallClock - zoneOffsetMs(timeZone, new Date(guess)));
+}
+
 // Whether `name` is a time zone todayIn can use: Intl accepts it (an unknown name makes the
 // DateTimeFormat constructor throw a RangeError, which would be a 500 wherever "today" is
 // read). Intl.supportedValuesOf('timeZone') isn't used: it lists canonical names only, and

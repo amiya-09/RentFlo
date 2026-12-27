@@ -37,6 +37,7 @@ enum ActorType {
 enum AuthTokenType {
   INVITE
   PASSWORD_RESET
+  EMAIL_CHANGE // sent to a tenant's new address; clicking it proves they can read it
 }
 
 enum LeaseStatus {
@@ -227,6 +228,10 @@ enum NotificationType {
   MAINTENANCE_UPDATE
   LEASE_EXPIRING
   ANNOUNCEMENT
+  EMAIL_CHANGE_CONFIRM // to the new address, with a link
+  EMAIL_CHANGED // to the old address
+  MOVE_OUT_PASSED // Owner: the last day has passed and the lease isn't ended
+  PAYMENT_NEEDS_ATTENTION // Owner: an online payment that didn't match, or came too late
 }
 
 enum NotificationChannel {
@@ -234,9 +239,10 @@ enum NotificationChannel {
 }
 
 enum NotificationStatus {
-  QUEUED
+  QUEUED // waiting for nextAttemptAt; the worker sends it
   SENT
-  FAILED
+  FAILED // given up on (error says why)
+  SKIPPED // no longer needed when its turn came, e.g. the invoice was paid (error says why)
 }
 
 enum WebhookProvider {
@@ -277,6 +283,9 @@ enum AuditAction {
   TENANT_LOGIN_DISABLED
   TENANT_LOGIN_ENABLED
   PASSWORD_RESET
+  PASSWORD_CHANGED
+  TENANT_EMAIL_CHANGE_REQUESTED
+  TENANT_EMAIL_CHANGED
   LOGOUT_ALL
   SETTINGS_UPDATED
 }
@@ -320,7 +329,7 @@ model User {
   notifications     NotificationLog[] // 1:N — messages sent to this user
 }
 
-// Single-use invite and password-reset tokens. Refresh tokens live in Redis, not here.
+// Single-use invite, password-reset and email-change tokens. Refresh tokens live in Redis, not here.
 model AuthToken {
   id        String        @id @default(uuid(7)) @db.Uuid
   userId    String        @db.Uuid
@@ -328,6 +337,7 @@ model AuthToken {
   tokenHash String        @unique // SHA-256 of the emailed token; the raw token is never stored
   expiresAt DateTime
   usedAt    DateTime? // set on use → token cannot be replayed
+  newEmail  String? // EMAIL_CHANGE only (CHECK): the address the link confirms
   createdAt DateTime      @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Restrict)
@@ -832,8 +842,12 @@ model NotificationLog {
   status            NotificationStatus  @default(QUEUED)
   dedupeKey         String              @unique // e.g. "INVOICE:<id>:PAYMENT_DUE_TODAY:<userId>" — one per recipient
   invoiceId         String?             @db.Uuid
+  toEmail           String? // where it goes, when that isn't the account's own address; filled in on sending
+  data              Json? // ids the text is written from when it's sent (never a token)
+  attempts          Int                 @default(0)
+  nextAttemptAt     DateTime            @default(now()) // not before this; moved on after a failed try
   providerMessageId String? // Resend message id
-  error             String?
+  error             String? // set on FAILED and SKIPPED (CHECK); on QUEUED, why the last try failed
   createdAt         DateTime            @default(now())
   sentAt            DateTime?
 
@@ -842,6 +856,7 @@ model NotificationLog {
 
   @@index([userId, createdAt]) // "what did we send this person?"
   @@index([invoiceId]) // reminder history on the invoice page
+  @@index([status, nextAttemptAt]) // "which emails are due now?"
 }
 
 // Raw inbound webhooks. Insert-first on (provider, eventId) makes handling idempotent.

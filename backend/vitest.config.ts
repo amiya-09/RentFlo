@@ -28,6 +28,10 @@ export default defineConfig({
       CORS_ORIGIN: 'http://localhost:5173',
       // Fixed so the invite-link tests know the exact link to expect.
       APP_URL: 'http://localhost:5173',
+      // No test sends an email, whatever .env says (mailEnv.ts refuses under NODE_ENV=test too).
+      RESEND_API_KEY: '',
+      EMAIL_FROM: '',
+      SEND_REAL_EMAILS: 'false',
       // Made up, so the real test keys in .env never reach a test.
       RAZORPAY_KEY_ID: 'rzp_test_madeUpForTests',
       RAZORPAY_KEY_SECRET: 'made-up-razorpay-secret',

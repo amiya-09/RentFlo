@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Prisma } from '../../../generated/prisma/client.js';
+import { parseJson } from '../../lib/json.js';
 import {
-  parseJson,
   razorpayPaymentSchema,
   razorpayRefundSchema,
   type GatewayRefund,

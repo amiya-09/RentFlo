@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { razorpayEnv } from '../config/razorpayEnv.js';
 import { GatewayBusyError, GatewayError, PaymentRefusedError } from './AppError.js';
+import { parseJson } from './json.js';
 
 // The only file that talks to Razorpay (piece 32a, ARCHITECTURE §5 "The Razorpay client"),
 // behind an interface (Strategy pattern, as the Mailer): callers know PaymentGateway, and
@@ -111,15 +112,6 @@ const errorSchema = z.object({ error: z.object({ code: z.string(), description: 
 
 // 5 days, Razorpay's maximum: a payment the bank authorised late is still captured.
 const CAPTURE_WITHIN_MINUTES = 7200;
-
-// JSON text → a value of unknown shape, or undefined when it isn't JSON.
-export function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
 
 // Why fetch gave up, for the log. A network error is "fetch failed", with the real reason
 // (ECONNREFUSED, …) in its `cause`.

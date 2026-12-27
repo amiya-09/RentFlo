@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { coreEnvSchema, loadEnv } from './coreEnv.js';
+import { appUrlSchema } from './mailEnv.js';
 
 // The API's variables: the core ones every process needs (coreEnv.ts: NODE_ENV,
 // DATABASE_URL, REDIS_URL) plus the web server's own. `.extend` adds keys to an object
@@ -27,11 +28,8 @@ export const envSchema = coreEnvSchema
     // `true`: `true` trusts the leftmost entry, which the client writes itself, so anyone
     // could fake a new IP per request and dodge the per-IP rate limit. "true" fails here.
     TRUST_PROXY: z.coerce.number().int().min(0).default(0),
-    // Where the frontend lives; emailed links (invites, later password resets) point here.
-    // The default is the Vite dev server. In production it must be set, and be https: an
-    // http link would send the one-time token over an unencrypted connection. (The default
-    // is http, so forgetting to set it in production also fails here.)
-    APP_URL: z.url().default('http://localhost:5173'),
+    // Where the frontend lives, for the links in invites (mailEnv.ts has the rules).
+    APP_URL: appUrlSchema,
     // Proves a webhook came from Razorpay (piece 32b). Required, because with an empty secret
     // anybody could sign a message saying a payment was captured. Here and not in
     // razorpayEnv.ts, which the worker also loads: only the API receives webhooks.

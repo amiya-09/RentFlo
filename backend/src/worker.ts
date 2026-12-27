@@ -1,7 +1,10 @@
 import { Queue, Worker } from 'bullmq';
+import { mailEnv } from './config/mailEnv.js';
 import { createJobRedis } from './lib/jobRedis.js';
 import { prisma } from './lib/prisma.js';
 import { runMonthlyBilling, type BillingRun } from './modules/billing/monthlyBilling.js';
+import { runDailyEmails, type DailyRun } from './modules/notifications/notifications.daily.js';
+import { sendWaitingEmails, type SendRun } from './modules/notifications/notifications.send.js';
 import {
   paymentPollProblem,
   reconcilePending,
@@ -15,14 +18,15 @@ import {
   type RefundPollRun,
 } from './modules/refunds/razorpayRefund.reconcile.js';
 
-// The background worker (pieces 23, 34b and 38b): `npm run worker`, a separate process from the API.
-// It needs only NODE_ENV, DATABASE_URL and REDIS_URL (config/coreEnv.ts) and Razorpay's two API
-// keys (config/razorpayEnv.ts): nothing it imports loads the API's env.ts, so it never sees the
-// JWT or webhook secret. The only file that imports bullmq (an ESLint rule keeps it that way),
-// so the test suite never opens a queue; it calls the job functions directly.
+// The background worker (pieces 23, 34b, 38b and group E): `npm run worker`, a separate process
+// from the API. It needs only NODE_ENV, DATABASE_URL and REDIS_URL (config/coreEnv.ts), Razorpay's
+// two API keys (config/razorpayEnv.ts) and what sending email needs (config/mailEnv.ts): nothing
+// it imports loads the API's env.ts, so it never sees the JWT or webhook secret. The only file
+// that imports bullmq (an ESLint rule keeps it that way), so the test suite never opens a queue;
+// it calls the job functions directly.
 //
-// Two queues, each with its own Worker: a slow Razorpay can hold up the payment jobs, never
-// billing.
+// Three queues, each with its own Worker: a slow Razorpay can hold up the payment jobs, and a slow
+// email provider the emails, but neither can hold up billing.
 
 const TIME_ZONE = 'Asia/Kolkata';
 
@@ -45,6 +49,14 @@ const RECHECK_SCHEDULE = { pattern: '0 3 * * *', tz: TIME_ZONE };
 const REFUNDS_JOB = 'reconcile-refunds';
 const REFUNDS_SCHEDULE = { pattern: '*/15 * * * *', tz: TIME_ZONE };
 
+const EMAIL_QUEUE = 'emails';
+const SEND_JOB = 'send-emails';
+const SEND_EVERY_MS = 10_000;
+// The morning's reminders and alerts. It decides itself whether 09:00 has come in the Owner's time
+// zone, and does nothing the second time; every 10 minutes so an outage is caught up soon after.
+const DAILY_JOB = 'daily-emails';
+const DAILY_SCHEDULE = { pattern: '*/10 * * * *', tz: TIME_ZONE };
+
 const JOB_OPTIONS = {
   attempts: 1, // no BullMQ retry: the next scheduled run is the retry
   removeOnComplete: 100,
@@ -56,9 +68,12 @@ const connections = {
   billingWorker: createJobRedis('billing worker'),
   paymentsQueue: createJobRedis('payments queue'),
   paymentsWorker: createJobRedis('payments worker'),
+  emailQueue: createJobRedis('email queue'),
+  emailWorker: createJobRedis('email worker'),
 };
 const billingQueue = new Queue(BILLING_QUEUE, { connection: connections.billingQueue });
 const paymentsQueue = new Queue(PAYMENTS_QUEUE, { connection: connections.paymentsQueue });
+const emailQueue = new Queue(EMAIL_QUEUE, { connection: connections.emailQueue });
 
 // Top-level await (ESM): the schedules are registered before the workers start. Upserting
 // with a fixed id keeps exactly one of each, however often or in how many processes the
@@ -79,6 +94,18 @@ await paymentsQueue.upsertJobScheduler(REFUNDS_JOB, REFUNDS_SCHEDULE, {
   name: REFUNDS_JOB,
   opts: JOB_OPTIONS,
 });
+
+await emailQueue.upsertJobScheduler(
+  SEND_JOB,
+  { every: SEND_EVERY_MS },
+  { name: SEND_JOB, opts: JOB_OPTIONS },
+);
+await emailQueue.upsertJobScheduler(DAILY_JOB, DAILY_SCHEDULE, {
+  name: DAILY_JOB,
+  opts: JOB_OPTIONS,
+});
+// Once now as well, so a worker started at 09:03 after an outage doesn't wait until 09:10.
+await emailQueue.add(DAILY_JOB, undefined, JOB_OPTIONS);
 
 // Worker<DataType, ResultType>: the job carries no data, and its result is the run.
 const billingWorker = new Worker<undefined, BillingRun>(
@@ -125,9 +152,17 @@ const paymentsWorker = new Worker<undefined, ReconcileRun | RefundPollRun>(
   { connection: connections.paymentsWorker, concurrency: 1 },
 );
 
+// An email that didn't go out doesn't fail the job: its row says when it's tried again.
+const emailWorker = new Worker<undefined, SendRun | DailyRun>(
+  EMAIL_QUEUE,
+  (job) => (job.name === DAILY_JOB ? runDailyEmails(new Date()) : sendWaitingEmails(new Date())),
+  { connection: connections.emailWorker, concurrency: 1 },
+);
+
 for (const [name, worker] of [
   ['Billing', billingWorker],
   ['Payments', paymentsWorker],
+  ['Email', emailWorker],
 ] as const) {
   // Named after the job, not the queue: the payments queue runs the refund poll too.
   worker.on('failed', (job, err) => {
@@ -139,7 +174,7 @@ for (const [name, worker] of [
 }
 
 console.log(
-  `Worker started (billing hourly at :30, payments and refunds every 15 minutes, failed payments daily at 03:00, ${TIME_ZONE})`,
+  `Worker started (billing hourly at :30, payments and refunds every 15 minutes, failed payments daily at 03:00, ${TIME_ZONE}; emails ${mailEnv.sendsForReal ? 'sent through Resend' : 'printed here'})`,
 );
 
 let shuttingDown = false;
@@ -154,8 +189,8 @@ async function shutdown(signal: string): Promise<void> {
   setTimeout(() => process.exit(1), 60_000).unref();
 
   try {
-    await Promise.all([billingWorker.close(), paymentsWorker.close()]); // wait for running jobs
-    await Promise.all([billingQueue.close(), paymentsQueue.close()]);
+    await Promise.all([billingWorker.close(), paymentsWorker.close(), emailWorker.close()]); // wait for running jobs
+    await Promise.all([billingQueue.close(), paymentsQueue.close(), emailQueue.close()]);
     await Promise.all([...Object.values(connections).map((c) => c.quit()), prisma.$disconnect()]);
     process.exit(0);
   } catch (err) {
