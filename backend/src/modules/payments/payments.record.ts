@@ -13,6 +13,7 @@ import { getInvoice } from '../invoices/invoices.service.js';
 import type { InvoiceDetail } from '../invoices/invoices.views.js';
 import { lockLeaseForUpdate } from '../leases/leases.locks.js';
 import { assertNoArchivedMember } from '../leases/leases.members.js';
+import { lockTenantRecipient, queueReceipt } from '../notifications/notifications.queue.js';
 import { distributePayment } from './payments.distribute.js';
 import { readPayable } from './payments.reads.js';
 import type { RecordPaymentBody } from './payments.schemas.js';
@@ -144,6 +145,8 @@ async function recordInTransaction(
   // month's invoice exists.
   const appliedPaise = Math.min(body.amountPaise, availablePaise);
 
+  // Who gets the receipt, locked before the Counter (notifications.queue.ts, rule 2).
+  const recipient = await lockTenantRecipient(tx, body.payerTenantId);
   // The LAST lock (counter.ts). Numbered in the year it's recorded, not paidOn's: a backdated
   // entry in January would otherwise add a number to last year's finished series.
   const receiptNumber = await allocateNumber(tx, 'RECEIPT', today.getUTCFullYear());
@@ -199,6 +202,7 @@ async function recordInTransaction(
       creditSweep: sweep,
     },
   });
+  await queueReceipt(tx, { id: payment.id, invoiceId }, recipient);
   return { paymentId: payment.id, credit };
 }
 

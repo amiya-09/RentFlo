@@ -5,6 +5,7 @@ import type { BillingSettings } from '../../lib/billingSettings.js';
 import { allocateNumber } from '../../lib/counter.js';
 import { toDateOnly } from '../../lib/dates.js';
 import { applyLeaseCredit } from '../credit/credit.apply.js';
+import { lockLeaseRecipients, queueInvoiceIssued } from '../notifications/notifications.queue.js';
 import {
   checkLines,
   computeInvoiceStatus,
@@ -56,6 +57,8 @@ export async function issueInvoice(
   const totalPaise = checkLines(input.type, input.lines);
   const dueDate = invoiceDueDate(input.type, input.issueDate, input.settings, input.period?.start);
   const status = computeInvoiceStatus(totalPaise, 0, null); // ISSUED
+  // Who gets the email about it, locked before the Counter (notifications.queue.ts, rule 2).
+  const recipients = await lockLeaseRecipients(tx, input.leaseId);
   // The year of the Owner's issue date: issueDate is UTC midnight of their calendar day, so
   // its UTC year is that day's year (1 Jan 00:30 in India is numbered in the new year).
   // The LAST lock (counter.ts): everything after it touches only rows of the lease the
@@ -122,5 +125,6 @@ export async function issueInvoice(
       creditSweep: credit.sweep,
     },
   });
+  await queueInvoiceIssued(tx, invoice.id, recipients, input.settings.timezone);
   return invoice;
 }

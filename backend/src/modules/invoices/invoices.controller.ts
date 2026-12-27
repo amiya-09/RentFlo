@@ -12,6 +12,7 @@ import {
   listMyInvoicesQuerySchema,
   voidInvoiceBodySchema,
 } from './invoices.schemas.js';
+import { remindInvoice } from './invoices.remind.js';
 import {
   createChargeInvoice,
   generateRentInvoice,
@@ -51,6 +52,12 @@ export async function voidInvoiceHandler(req: Request, res: Response): Promise<v
   const invoiceId = parseIdParam(req.params, 'Invoice');
   const body = voidInvoiceBodySchema.parse(req.body);
   res.status(200).json(await voidInvoice(invoiceId, body, getAuth(req), clientIp(req)));
+}
+
+// 200 { reminder: { day, recipients } }. 409 if one went out today already.
+export async function remindInvoiceHandler(req: Request, res: Response): Promise<void> {
+  const invoiceId = parseIdParam(req.params, 'Invoice');
+  res.status(200).json(await remindInvoice(invoiceId));
 }
 
 // 200 { items, nextCursor }, newest first.

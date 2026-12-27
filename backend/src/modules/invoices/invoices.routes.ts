@@ -7,6 +7,7 @@ import {
   generateRentInvoiceHandler,
   getInvoiceHandler,
   listInvoicesHandler,
+  remindInvoiceHandler,
   voidInvoiceHandler,
 } from './invoices.controller.js';
 
@@ -23,4 +24,5 @@ invoicesRouter.post('/generate', generateRentInvoiceHandler);
 invoicesRouter.get('/:id', getInvoiceHandler);
 invoicesRouter.post('/:id/credit-notes', createCreditNoteHandler);
 invoicesRouter.post('/:id/void', voidInvoiceHandler);
+invoicesRouter.post('/:id/remind', remindInvoiceHandler);
 invoicesRouter.post('/:id/payments', recordPaymentHandler); // money received offline (piece 25)

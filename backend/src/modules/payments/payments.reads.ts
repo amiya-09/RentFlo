@@ -63,6 +63,7 @@ async function readOnlinePayment(tx: Prisma.TransactionClient, paymentId: string
       razorpayPaymentId: true,
       failureReason: true,
       captureProblem: true,
+      paidByTenantId: true,
       invoice: {
         select: {
           id: true,

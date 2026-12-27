@@ -8,6 +8,11 @@ import type { GatewayPayment } from '../../lib/razorpay.js';
 import { undoIfNull } from '../../lib/savepoint.js';
 import type { Actor } from '../invoices/invoices.issue.js';
 import { isOver } from '../invoices/invoices.rules.js';
+import {
+  lockTenantRecipient,
+  queuePaymentNeedsAttention,
+  queueReceipt,
+} from '../notifications/notifications.queue.js';
 import { distributePayment } from './payments.distribute.js';
 import { markFailed } from './payments.fail.js';
 import { lockPayment, readPayable, type OnlinePayment } from './payments.reads.js';
@@ -116,7 +121,8 @@ async function appliedPart(
 // Takes the caller's transaction: the webhook stores its event and does this together, or
 // neither. The caller has found our payment (by order id).
 //
-// Locks: the Lease FOR UPDATE, then the RECEIPT Counter. Not the payer's Tenant, which
+// Locks: the Lease FOR UPDATE, the payer's User KEY SHARE (for the receipt email's row), then the
+// RECEIPT Counter. Not the payer's Tenant, which
 // recordPayment locks: that one inserts a row pointing at the payer, while this updates a row
 // and leaves the payer column alone, so Postgres takes no lock there (race R-caparch).
 export async function applyCapturedPayment(
@@ -141,11 +147,18 @@ export async function applyCapturedPayment(
       today,
       actor,
     });
+    await queuePaymentNeedsAttention(
+      tx,
+      { id: payment.id, invoiceId: payment.invoice.id },
+      'PROBLEM',
+    );
     return { outcome: 'MISMATCH', problem };
   }
 
   const { invoice, appliedPaise } = await appliedPart(tx, payment);
   const paidOn = todayIn(timezone, capture.paidAt); // the Owner's day at that moment
+  const recipient =
+    payment.paidByTenantId === null ? null : await lockTenantRecipient(tx, payment.paidByTenantId);
   const receiptNumber = await undoIfNull(tx, async () => {
     // The LAST lock (counter.ts). The year it's recorded, as for offline payments.
     const number = await allocateNumber(tx, 'RECEIPT', today.getUTCFullYear());
@@ -202,5 +215,10 @@ export async function applyCapturedPayment(
       creditSweep: sweep,
     },
   });
+  const emailed = { id: payment.id, invoiceId: invoice.id };
+  await queueReceipt(tx, emailed, recipient);
+  if (appliedPaise < payment.amountPaise) {
+    await queuePaymentNeedsAttention(tx, emailed, 'LATE'); // some became credit (isLateCapture)
+  }
   return { outcome: 'APPLIED', receiptNumber, appliedPaise };
 }
