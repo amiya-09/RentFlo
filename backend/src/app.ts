@@ -5,6 +5,7 @@ import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { authRouter } from './modules/auth/auth.routes.js';
 import { dashboardRouter } from './modules/dashboard/dashboard.routes.js';
 import { depositsRouter } from './modules/deposits/deposits.routes.js';
+import { expensesRouter } from './modules/expenses/expenses.routes.js';
 import { healthRouter } from './modules/health/health.routes.js';
 import { invoicesRouter } from './modules/invoices/invoices.routes.js';
 import { maintenanceRouter } from './modules/maintenance/maintenance.routes.js';
@@ -51,6 +52,7 @@ apiV1.use('/deposits', depositsRouter);
 apiV1.use('/razorpay-refunds', razorpayRefundsRouter);
 apiV1.use('/dashboard', dashboardRouter);
 apiV1.use('/maintenance', maintenanceRouter);
+apiV1.use('/expenses', expensesRouter);
 apiV1.use('/me', meRouter); // the tenant portal
 app.use('/api/v1', apiV1);
 
