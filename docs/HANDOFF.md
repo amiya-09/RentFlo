@@ -69,7 +69,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 **Phases 1 to 5 are complete, backend only: Auth, Property and tenants, Leases without money, Billing (pieces 18–28) and Online payments (pieces 30–38). Tests: 1362 (120 files), with 39b's, `captureRefund`'s and the dashboard's.**
 
-**The rest of the backend (decided 2026-12-27) is built in five groups, E to I, before any more frontend.** The plan was approved once; each group ends with a report and one commit command per piece, and a **smoke script** takes the place of a click-through. **Group E is done** (emails, passwords, email change, login limits). **Group F is done** too (maintenance, expenses, announcements), after a fix: confirming a new email also asks for the current password. Tests with it: 1563 (139 files), `npm run smoke:e` (61 checks) and `npm run smoke:f` (70). **Group G is done** (documents and maintenance photos, the rental agreement, Hindi names on receipts and agreements), everything against a fake Cloudinary. Tests with it: 1660 (149 files), and `npm run smoke:g` (63 checks). **Next: group H** (analytics, reports, logs, failed webhooks, request ids for charges and credit notes), then I (production build, deployment setup, README). Prisma stays on 7: version 8 is a rewrite with a different client.
+**The rest of the backend (decided 2026-12-27) is built in five groups, E to I, before any more frontend.** The plan was approved once; each group ends with a report and one commit command per piece, and a **smoke script** takes the place of a click-through. **Group E is done** (emails, passwords, email change, login limits). **Group F is done** too (maintenance, expenses, announcements), after a fix: confirming a new email also asks for the current password. Tests with it: 1563 (139 files), `npm run smoke:e` (61 checks) and `npm run smoke:f` (70). **Group G is done** (documents and maintenance photos, the rental agreement, Hindi names on receipts and agreements), everything against a fake Cloudinary. Tests with it: 1660 (149 files), and `npm run smoke:g` (63 checks). **Group H is done** (analytics, reports, the two logs, Razorpay messages with a problem, request ids for charges and credit notes, the move-out date in one call), after a change to the agreement's text. Tests with it: 1777 (159 files), and `npm run smoke:h` (61 checks). **Next: group I** (production build, deployment setup, README). Prisma stays on 7: version 8 is a rewrite with a different client.
 
 **The Owner UI track (frontend) is complete: 39a, 39b, 40, 41, group A (42 and 43), group B (44 to 46, leases), group C (47 to 49, money) and group D (50 and 51, the home page's counts). The whole Owner path can be shown, from login to refund (the demo script below).** Frontend tests: 750 (55 files).
 
@@ -238,12 +238,26 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 | Piece | What | Commit |
 |---|---|---|
-| 61 | Hindi in PDFs, used by receipts | `feat(receipts): print names written in hindi` |
-| 62 | Documents and maintenance photos: signed uploads, checks with Cloudinary, links that last 5 minutes. Migration `20261227180000_documents_and_agreements` | `feat(documents): keep files and maintenance photos` |
-| 63 | The rental agreement, its text frozen at activation | `feat(leases): freeze and print the rental agreement` |
-| 64 | The smoke script, docs | `test(smoke): walk group g over http, and update the docs` |
+| 61 | Hindi in PDFs, used by receipts | `cc571c8` |
+| 62 | Documents and maintenance photos: signed uploads, checks with Cloudinary, links that last 5 minutes. Migration `20261227180000_documents_and_agreements` | `172c5e1` |
+| 63 | The rental agreement, its text frozen at activation | `f28a21c` |
+| 64 | The smoke script, docs | `16af365` |
 
-**Smoke scripts** (`backend/src/smoke/`): `npm run smoke:e`, `smoke:f` and `smoke:g` each start the real API and worker on a new database, its own Redis container and a fake Resend, Have I Been Pwned, Razorpay and Cloudinary, walk the group's main flows over HTTP and print pass or fail (about a minute). They need Docker with `docker compose up`, read no `.env`, and clean up after themselves. `harness.ts` is shared by the later groups.
+**The rest of the backend, group H (tests: 1777):**
+
+| Piece | What | Commit |
+|---|---|---|
+| Change | The agreement says what happens on backing out, and that the deposit goes back within 30 days | `feat(leases): say in the agreement what happens on backing out and when the deposit is returned` |
+| 65 | Analytics: cash, income, expenses, occupancy, cached and cleared after each commit | `feat(analytics): count cash, income and occupancy` |
+| 66 | Request ids on charges and credit notes. Migration `20261227210000_analytics_and_open_items` (all of group H's) | `feat(invoices): make a repeated charge or credit note safe` |
+| 67 | The move-out date in one call; a reason when cancelling a draft | `feat(leases): move the last day in one call, and say why a draft was cancelled` |
+| 68 | Razorpay messages with a problem, and dealing with them; two more dashboard counts | `feat(webhooks): show the owner razorpay messages with a problem` |
+| (deps) | `exceljs`; four packages pinned; backend `npm audit` 0 | `build(deps): add exceljs and pin four packages` |
+| 69 | Five reports, as PDF and Excel | `feat(reports): download five reports as pdf or excel` |
+| 70 | The audit log and the email log, with secrets hidden | `feat(logs): let the owner read the audit and email logs` |
+| 71 | The smoke script, docs | `test(smoke): walk group h over http, and update the docs` |
+
+**Smoke scripts** (`backend/src/smoke/`): `npm run smoke:e`, `smoke:f`, `smoke:g` and `smoke:h` each start the real API and worker on a new database, its own Redis container and a fake Resend, Have I Been Pwned, Razorpay and Cloudinary, walk the group's main flows over HTTP and print pass or fail (about a minute). They need Docker with `docker compose up`, read no `.env`, and clean up after themselves. `harness.ts` is shared by the later groups.
 
 **Demo script (the Owner's path):** log in → add a building, a floor and a flat → add a tenant with an invite → new lease for the flat → activate (deposit and first rent are billed) → open the rent invoice, record a payment, download the receipt → raise a charge → end the lease → settle the deposit: deduct the charge, refund the rest by hand, settle.
 
@@ -606,8 +620,48 @@ Details and reasons are in ARCHITECTURE §1 (locks, "today", money), §2.4–2.7
 - `z.NEVER` in a Zod `transform`: "this value is never used", after `ctx.addIssue` has failed the parse, so the return type stays the good one (`cloudinaryEnv.ts`, group G)
 - A type guard written in place, `(format: string): format is FileFormat => …`: past the check, a string from outside is one of ours (`documents.uploads.ts`, group G)
 - A function that returns `never` (`notSetUp`) fits where any function is expected, because it never returns at all (`cloudinary.ts`, group G)
+- A discriminated union for a table's cells, `{ kind: 'money'; paise } | { kind: 'date'; day } | …`: a drawer's `switch` that forgets a kind doesn't compile (`reportDocument.ts`, group H)
+- A generic interface, `Column<R>` with `cell: (row: R) => Cell | null`: one table builder for rows of any type, and a column reading a field its row doesn't have is an error (`reportDocument.ts`, group H)
+- `as T` after `JSON.parse`, and `as typeof prisma.$transaction`: a promise to the compiler, not a check. Used where TypeScript can't know, each with a comment saying why it holds (`analyticsCache.ts`, `prisma.ts`, group H)
+- `Record<AuditEntity, (ids: string[]) => Promise<[id: string, label: string][]>>`: a function for every member of an enum, so a new member doesn't compile until it has one (`auditLogs.service.ts`, group H)
+- **What TypeScript doesn't catch:** a field name that doesn't exist, inside a Prisma `select`. It compiles, and fails when it runs, so every new `select` needs a test that runs it (found in group H)
 
 ## 9. Open items and known risks
+
+### Every open item, with its status (checked 2026-12-27, group H)
+Taken from this section and ARCHITECTURE §6, plus a comparison of the documented endpoints with the built ones. Details are below or in §6. **An item leaves this table only when it's done or decided.**
+
+| Item | Status |
+|---|---|
+| Analytics and reports (old Phase 6) | **Done**, 65 and 69. Waiting for screens |
+| Request ids for charges and credit notes | **Done** in the API, 66. **The two forms must send them** |
+| Razorpay messages that failed, where the Owner can see them | **Done** in the API, 68, with the dashboard's count. Waiting for screens |
+| Changing the move-out date in one call (§6 item 9) | **Done**, 67. Waiting for screens |
+| A reason when cancelling a draft (§6 item 8) | **Done**, 67. Waiting for screens |
+| Audit log and email log for the Owner | **Done**, 70. Waiting for screens |
+| Backend `npm audit`: 4 high findings | **Done** with the four pins: 0 findings |
+| Prisma 8 before the first deployment | **Decided:** stay on 7. Look again when the pins have to change |
+| Login lockout, IPv6, breached passwords, a wrong email stuck on an archived account (§6) | **Done**, group E |
+| Rental agreement, documents, photos | **Done**, group G. Waiting for screens |
+| §6 items 6, 7, 10–21 | **Done**, each says where |
+| A build script; `backend/assets/` shipped with it | Group I |
+| API and worker restart by themselves, health checks | Group I |
+| An alert when a process keeps restarting | Group I, as far as the host allows |
+| Production settings, daily backup, GitHub Actions, README | Group I |
+| Resend's verified domain; Cloudinary's account and its PDF switch | **Yours**, before the first deploy. Group I writes the checklist |
+| Reading the agreement's clauses | **Yours**, before the first real lease |
+| All screens of groups E to H, and the tenant portal | Waiting for screens |
+| `/reset-password` and `/confirm-email`: emails already link there | Waiting for screens, **first** |
+| Real run: "Check payment" while ending a lease | Waiting for screens (the portal must be able to pay) |
+| Real run: group C's Razorpay refund screens | Waiting for screens, together with the one above |
+| First real run with Cloudinary | Waiting for the account |
+| Two failed tries on one order, one `payment.failed` row | Open, not explained. No money depends on it; look during the next real run |
+| "Leave without saving?", "Unarchive" beside `EMAIL_TAKEN`, logging out in every tab (§8) | Waiting for screens |
+| **An invoice as a PDF** (§6 item 22) | **Decision needed:** in the API tables since Phase 0, never built, on no list until now |
+| Old test files' own copies of `track` and `pauseAfter` | Open, small: it edits existing tests, so it needs your OK |
+| Excel import, GST, a departing roommate's deposit share, rent per person, utility billing (§6 items 1–5) | Product questions, not planned |
+| SMS and WhatsApp (SPEC "Future") | Product question, not planned |
+| The known risks (§6, and "Smaller accepted risks" below) | Accepted, still true |
 
 **Screens still to be built (the backend is ready):**
 - *Group E, public:* `/reset-password` and `/confirm-email` (read the token from the fragment, remove it from the address, post it, as `/accept-invite` does; `/confirm-email` also asks for the current password, sent as `password`, and shows `WRONG_PASSWORD` beside it), and "Forgot password?" on the login page. Show the server's message as it is: it also tells invited tenants to ask for a new invite. **Emails already link to the first two pages, so until they exist those links lead nowhere.**
@@ -618,6 +672,9 @@ Details and reasons are in ARCHITECTURE §1 (locks, "today", money), §2.4–2.7
 - **The new-request and new-expense forms must send a `requestId`** made when the form opens (`useRequestId`), as payments do. The API refuses them without one.
 - *Group G, Owner:* documents (a list with filters, and a "Documents" part on the building, flat, tenant, lease, request and expense pages; upload, rename, show to the tenant, archive); photos on a request; "Agreement" on a lease (a file, `apiFile` and `saveFile` as for receipts).
 - *Group G, tenant portal:* my documents, "Agreement" on my lease, photos on my requests (add and look at).
+- *Group H, Owner:* analytics (the month's summary with `heldChange`, the trend, occupancy, expenses by category); reports (type, days, PDF or Excel, with `apiFile` and `saveFile` as for receipts); the audit log (also as "History" on a record's page, by `entityType` and `entityId`) and the email log (on a tenant's and an invoice's page); Razorpay messages with a problem (list, "Dealt with" with a note); two more cards on Home (`openMaintenance`, `webhookProblems`).
+- *Group H, on a lease:* "Change the move-out date" wherever `WITHDRAW_NOTICE` is offered, showing its `warnings`; an optional reason in the cancel dialog, and `cancelReason` on a cancelled lease.
+- **The charge form and the credit-note form must send a `requestId`** (`useRequestId`), kept across retries. **Until they do, the API's protection does nothing,** and the forms keep their button off after a lost answer, as today. A repeat answers 200 instead of 201 (a credit note then has `credit: null`); a 400 at `requestId` means that the earlier try was recorded.
 - **How a screen uploads a file:** ask for a signature; post a form with every one of `upload.fields` and then the file as `file` to `upload.url` (plain `fetch`, no access token, no cookies); then register `publicId`. Check the size against `maxBytes` first. 409 `ALREADY_REGISTERED` after a lost answer means it worked.
 - **Never keep a file's link:** it lasts five minutes. An image that no longer loads gets a new one from `/documents/:id/url`. `link` is null when the file storage is switched off.
 - Buttons come from `allowedActions`; `closesAt` is the day a resolved request closes by itself.
@@ -671,30 +728,27 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
   - Enter the same secret as `RAZORPAY_WEBHOOK_SECRET`, and subscribe to `payment.captured`, `order.paid` and `payment.failed`, and since 38c `refund.created`, `refund.processed` and `refund.failed`.
   - After changing the secret, Razorpay retries older messages with the old one: those get a 400, and the poll recovers the payments.
   - **If Razorpay disables the webhook after repeated 500s:** fix the cause, then enable it again by hand in the dashboard. The poll recovers missed payments meanwhile.
-  - What needs a look: `SELECT * FROM "WebhookEvent" WHERE error IS NOT NULL`. No screen shows it yet, except a mismatch, which is on the payment. To be built ("Other open items").
+  - What needs a look: `GET /webhook-events?open=true` (group H; its screen is still to be built). A mismatch is on the payment too.
 - **The worker** imports `config/razorpayEnv.ts` for the keys, never `env.ts`. **Done in piece 34b** (ARCHITECTURE §4.6).
 
 ### Dashboard items
 - **Done in pieces 50–51:** what needs the Owner (ARCHITECTURE §5 "Dashboard", §8 "Home and refunds"). Late online payments are left out on purpose; the reason is in §5.
-- **To be built, as its own phase: Phase 6's analytics** (income, collections, occupancy; ARCHITECTURE §5 "Analytics and reports").
+- **Phase 6's analytics: done in group H** (ARCHITECTURE §5 "Analytics and reports"). Its screens are still to be built.
 
-### Smaller UX items to consider
-- An optional reason when cancelling a draft (§6 item 8).
-- Changing the move-out date in one call instead of withdraw + notice (§6 item 9).
+### Smaller UX items
+Both done in group H (67): a reason when cancelling a draft, and the move-out date in one call.
 
 ### Other open items
 - **To be checked: a real run of "Check payment" while ending a lease** (piece 46), once the tenant portal can pay. A tenant leaves an online payment of the deposit unfinished in test mode; the Owner starts to end the lease, sees `PAYMENT_IN_PROGRESS`, presses "Check payment", and the preview appears once the way is clear. So far only the tests, with a fake Razorpay, have done this.
 - **To be checked: a real run of group C's Razorpay refund screens**, together with the "Check payment" run above, once the tenant portal can pay. A refund of a deposit through Razorpay, more than the payment has left refused, and Requested, Pending or Processed on the statement; "Check refund"; the worker finishing a Pending refund by itself; and the webhook doing the same through the tunnel. So far only the tests, with a fake Razorpay, have done this.
-- **To be built: request ids for charges and credit notes in the API** (`POST /invoices`, `POST /invoices/:id/credit-notes`), as payments, deductions and refunds have. Today, after a lost answer, a repeat would be a second real charge or credit note, so the screen keeps its button off until the Owner has looked (piece 47). With an id the repeat gets the first one back. Backend first (a unique column on each, so a migration), then the two forms.
-- **To be built: webhook messages that failed, where the Owner can see them** (`WebhookEvent.error`). Suggested place: a "Razorpay messages with a problem" part of the System status page, with a list (when, what kind, the error, the payment or refund it's about) and "dealt with" on each, and a card on Home counting the ones not dealt with. Without "dealt with" the count could never go down, the reason late payments aren't counted. So it needs a migration (when and by whom), a list endpoint and the count, planned together.
+- **Request ids for charges and credit notes: done in the API** (group H, ARCHITECTURE §5). The two forms must send them (above). Until then the screens keep their button off after a lost answer (piece 47), because a repeat without an id is a second real charge or credit note.
+- **Razorpay messages that failed: done in the API** (group H, ARCHITECTURE §5 "Razorpay messages"), with "dealt with" and the dashboard's count. Suggested place for the screen: a "Razorpay messages with a problem" part of a System status page, and a card on Home.
 - **Owner UI track (decided 2026-12-09): the backend goes through Phase 5 (leases, billing, payments) first, then the Owner UI for the MVP demo in one pass.**
 - **The deployment must ship `backend/assets/` (piece 36).** The fonts of the receipts and agreements are there, and `tsc` copies no assets. `lib/pdf.ts` finds the nearest `assets/fonts` at or above its own folder, so either keep `assets/` beside `dist/` or copy it into `dist/`. Both were tried with a real build (`tsc --noEmit false --outDir dist`). Without it the API stops at startup with "No assets/fonts folder above …". Keep `OFL.txt` and `OFL-Devanagari.txt` with the fonts: the licence asks for it. There's no build script yet; `npm start` runs `tsx`. A bundler would put everything in one file: the fonts still have to be shipped.
 - **Production must restart the API and the worker automatically (decided 2026-12-20).** An uncaught error stops a Node process, and it stays down until something starts it again. Use whatever the host offers (a restart policy in Docker, systemd or the platform), for both processes, with an alert on repeated restarts. **Don't add an `uncaughtException` handler that keeps running:** after an unknown error the state can't be trusted (open transactions, held locks, half-sent answers), so stopping and starting clean is the safe answer. Little is lost: open transactions roll back, the caller can send the request again, and the next scheduled job catches up. This is what limits the next bug like the `body-parser` one: one gzip request, without a login, stopped the API (GHSA-27r3-jxmh-p828, fixed; test in `src/app.test.ts`).
-- **Backend `npm audit` shows 4 high findings, and that's expected (checked 2026-12-23):** all four come from the Prisma CLI (`prisma`, a devDependency), which only `npx prisma …` runs. Nothing in `src/` or `generated/` imports `prisma`, `prisma/config` or anything below them, so neither the API nor the worker loads them.
-  - `effect` ≤ 3.22.0 (a ReDoS in `Schema.TemplateLiteral`), with `@prisma/config` and `prisma` listed because of it (since 2026-12-20). Not used in the way the bug needs.
-  - **`mysql2` ≤ 3.24.6** (new, GHSA-f763-mv98-7rv9: SQL injection when a **MySQL** server runs in `NO_BACKSLASH_ESCAPES` mode). `prisma` 7.10.1 pins exactly `mysql2@3.24.4`, for the CLI's MySQL support and Prisma Studio. We connect only to Postgres, so the code path is never reached.
-  - **No fix in range:** 7.10.1 is the newest Prisma 7 (no stable 7.11), and the only fix is **Prisma 8.0.1** (a major version, released 2026-12-22), which is what `npm audit fix --force` would install. **Plan Prisma 8 as its own piece before the first deployment** (decided 2026-12-23), once 8.x is at least 7 days old; it changes the CLI, the client and the generator, so it needs the full test suite. Never `--force`.
-  - For updates, skip versions under 7 days old (`npm update <packages> --before=<date>`), because hijacked releases are usually found within days.
+- **Backend `npm audit`: 0 (group H).** The four packages with known problems are pinned in `package.json` (`overrides`: `effect` 3.22.6 and `mysql2` 3.26.7 under the Prisma CLI, `unzipper` 0.12.5 and `uuid` 11.1.1 under `exceljs`), an approved exception to "no overrides". Each version was at least 7 days old. **Check the four again at every update of `prisma` or `exceljs`:** a pin also holds back later fixes.
+  - **Prisma stays on 7** (decided 2026-12-27): 8 is a rewrite with another client. This replaces "Prisma 8 before the first deployment".
+  - For updates, skip versions under 7 days old (`npm update <packages> --before=<date>`), because hijacked releases are usually found within days. Never `npm audit fix --force`.
 - **Frontend `npm audit`: 0 (2026-12-23).** The 9 findings from the scaffold's lockfile were fixed in range: `vite` 8.4.4 (was 8.3.4; the critical one: remote code execution through a dev server reachable from the network), `react-router-dom` and `react-router` 7.18.7 (two server-side-rendering bugs, which this app doesn't use), `shadcn` 4.24.1 (its own `zod` 3, `ts-morph` and `minimatch`).
 - **Cloudinary: PDFs aren't delivered by default on a free account.** In Cloudinary's security settings, switch on **"Allow delivery of PDF and ZIP files"** before the first PDF is uploaded. Until then uploading and saving work, and opening a PDF fails; photos aren't affected. The API can't tell: the link it makes looks the same.
 - **Before the first deploy, Cloudinary needs an account,** then `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` and `CLOUDINARY_API_SECRET` for the API (all three or none; the worker doesn't need them). Without them everything but files works.
@@ -741,6 +795,8 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
   - flats can't move floors;
   - archive-guard messages list at most 10 of each blocker;
   - a cascade archive of a large building writes one audit row per entity;
+  - after a process dies between a commit and clearing the cache, the analytics can be up to 5 minutes old;
+  - after the time zone is changed, an old reversal made close to midnight can count on the day beside it;
   - a flat's `leaseHistory` is not paginated (bounded in practice; the paged list is `GET /leases?flatId=`);
   - `requireActiveTenant` costs one indexed lookup per `/me` request;
   - no test mounts a `/me` route without `requireActiveTenant`; `getTenantId` failing closed (401) is known from the code.

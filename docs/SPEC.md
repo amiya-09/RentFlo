@@ -56,7 +56,7 @@ Tenant can:
 | Documents | Private Cloudinary (`authenticated` files) + backend-signed links that last 5 minutes. The rental agreement is drawn by our server and isn't stored there |
 | Maintenance | 5-state workflow with reopen path, Vendor as free text |
 | Notifications | Hybrid cron + event-triggered |
-| Analytics | Real-time Postgres + Redis cache-aside, event-based invalidation |
+| Analytics | Real-time Postgres + Redis cache-aside, cleared after every write |
 | Deletion | Entity-specific archival/deactivation rules, financial records never deleted |
 | Audit | Lightweight audit log for financial/business-critical changes |
 | Extra entities | Deposit (own lifecycle), lease credit (ledger), Announcement (building-scoped), Expense |
@@ -71,6 +71,15 @@ Export formats: PDF, Excel.
 - Expenses
 - Occupancy
 - Tenant List
+
+What the figures mean:
+- **Cash** is money received from tenants, deposits included, and money paid back to them.
+- **Income** is rent and charges on the day they're paid, by a payment, by credit or from the deposit. A deposit is not income. A credit note lowers income only by the part that became the lease's credit; that part is income again when the credit pays another invoice.
+- **A payment that's undone** counts in the month it was undone, not in the month it was made: last month's figures don't change afterwards.
+- Cash received − money paid back = income + the change in credit and deposits held for tenants.
+- **Occupancy** is days let ÷ days available, up to today.
+- Months, days and "today" follow the Owner's time zone.
+- In Excel, amounts are numbers in rupees and dates are dates.
 
 ## Tenant portal
 - View lease
@@ -91,7 +100,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
    - Days are inclusive: both the move-in and the move-out day are billed.
    - A full month is exactly the rent.
    - Invoices store `periodStart`, `periodEnd`, `daysBilled` and `daysInMonth`.
-   - **The final month is settled to the actual last day.** Days billed after it come back as a credit note, days lived but not billed become a charge or the month's invoice, and an issued invoice is never edited. If a notice is withdrawn after the month was billed only to the noticed day, the Owner is told to raise a charge for the rest.
+   - **The final month is settled to the actual last day.** Days billed after it come back as a credit note, days lived but not billed become a charge or the month's invoice, and an issued invoice is never edited. If a notice is withdrawn, or its last day moved later, after the month was billed only to the noticed day, the Owner is told to raise a charge for the rest.
    - A partial month is shown as two lines: the full `RENT` line, plus a negative `PRORATION_ADJUSTMENT` line equal to `prorated − rent`.
    - **Backing out before the start:** tenants who never moved in owe no rent. Up to and including the start day, the lease ends with no day lived (its last day is the day before the start): every rent invoice is credited in full, and the deposit is settled as at move-out (refunded, or a cancellation charge deducted). A renewal that went live before its start can be backed out of the same way; the lease it renewed stays ended. Refunds can be dated from the day they backed out, except after backing out of a renewal: the tenants still live there until the old lease's last day, so its refunds wait for that day.
 3. **Reminder schedule (bounded, then manual).** Tenant emails go out at 09:00 in the Owner's time zone: the morning after the invoice is issued (the same morning if it was issued before 09:00), on D0 (the due date), D+3, and D+7 (marked final). An invoice due the morning it's announced gets one email, not two.
@@ -132,7 +141,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
    - The date can't be in the future.
    - **Edits and deletion:** edits are audited. Deleting is a *void* with a reason, and voided expenses are left out of reports. A void can't be undone.
 8. **Audit log (curated, same transaction).** Each entry is written in the same database transaction as the change. Logged actions:
-   - **Lease:** create, edit, activate, notice, withdraw notice, end, cancel
+   - **Lease:** create, edit, activate, notice (and a change of its last day), withdraw notice, end, cancel (with the reason, if one was given)
    - **Invoice:** issue, credit note, void
    - **Payment:** succeeded, failed, offline recorded, reversed, refunded
    - **Deposit:** every ledger transaction and settlement. A transaction caused by a payment is recorded in that payment's entry, or in the entry of the action that applied the credit.
@@ -141,6 +150,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
    - **Archival:** archive, unarchive, hard delete (one row per entity changed, including each child a cascade touches). Archiving a tenant whose login is on also writes a login-disable row.
    - **Tenant and security:** tenant invite, login disable/enable, password reset and change, a tenant's email change (asked for, and done), logout-all. Disabling also expires any pending invite and ends every session; enabling sends no invite. Tenant profile edits are not audited.
    - **Settings:** changes
+   - Only the Owner can read the log, and nobody can change it. It never shows a password, a token or a link.
 9. **Roommates.** A lease has one **primary** tenant and any number of **co-tenants**.
    - The roster is editable in DRAFT and frozen once ACTIVE. A roommate change mid-term is a renewal.
    - One invoice per period covers the full rent for the whole lease (joint liability).
@@ -157,6 +167,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
 11. **Invoices are immutable once issued.**
     - Each invoice is made of lines: `RENT`, `PRORATION_ADJUSTMENT`, `DEPOSIT`, `UTILITY` (future) and `OTHER`.
     - A reduction is a **credit note** (lease credit linked to the invoice). An increase is a supplementary `CHARGE` invoice.
+    - A form for either that's sent twice makes one, as for payments.
     - An invoice can be voided only when nothing has been paid on it, no payment is in progress and no credit note has been issued on it. Voiding a rent invoice waives that month; a wrong amount needs a credit note.
 12. **Documents** belong to exactly one parent: building, flat, tenant, lease, maintenance request or expense. This is enforced by a database CHECK.
     - **Files:** PDF, JPG, PNG or WebP, at most 10 MB. Their real type and size are checked when they're saved. A document is archived, never deleted.
