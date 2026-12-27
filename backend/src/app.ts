@@ -11,6 +11,7 @@ import { documentsRouter } from './modules/documents/documents.routes.js';
 import { expensesRouter } from './modules/expenses/expenses.routes.js';
 import { healthRouter } from './modules/health/health.routes.js';
 import { invoicesRouter } from './modules/invoices/invoices.routes.js';
+import { auditLogsRouter, notificationLogsRouter } from './modules/logs/logs.routes.js';
 import { maintenanceRouter } from './modules/maintenance/maintenance.routes.js';
 import { paymentsRouter } from './modules/payments/payments.routes.js';
 import { buildingsRouter } from './modules/property/buildings.routes.js';
@@ -62,6 +63,8 @@ apiV1.use('/announcements', announcementsRouter);
 apiV1.use('/documents', documentsRouter);
 apiV1.use('/analytics', analyticsRouter);
 apiV1.use('/reports', reportsRouter);
+apiV1.use('/audit-logs', auditLogsRouter);
+apiV1.use('/notification-logs', notificationLogsRouter);
 apiV1.use('/webhook-events', webhookEventsRouter);
 apiV1.use('/me', meRouter); // the tenant portal
 app.use('/api/v1', apiV1);
