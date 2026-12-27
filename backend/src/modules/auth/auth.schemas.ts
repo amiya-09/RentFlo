@@ -40,4 +40,9 @@ export const changePasswordBodySchema = z.object({
 
 export type ChangePasswordBody = z.infer<typeof changePasswordBodySchema>;
 
-export const confirmEmailBodySchema = z.object({ token: linkToken });
+export const confirmEmailBodySchema = z.object({
+  token: linkToken,
+  password: z.string().min(1).max(128), // checked, not set: no minimum, as at login
+});
+
+export type ConfirmEmailBody = z.infer<typeof confirmEmailBodySchema>;

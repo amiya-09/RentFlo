@@ -155,6 +155,6 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
     - An invoice can be voided only when nothing has been paid on it, no payment is in progress and no credit note has been issued on it. Voiding a rent invoice waives that month; a wrong amount needs a credit note.
 12. **Documents** belong to exactly one parent: building, flat, tenant, lease, maintenance request or expense. This is enforced by a database CHECK.
 13. **A tenant's email address** is changed by the Owner; the tenant sees it but can't edit it.
-    - A tenant who can log in confirms the new address by a link sent to it (valid 24 hours) and keeps using the old one until then. One who can't (no password yet, login off, archived) gets the new address at once, which also frees an address stuck on an archived account.
+    - A tenant who can log in confirms the new address by a link sent to it (valid 24 hours) **and their current password**, and keeps using the old one until then. If they forgot the password, the Owner turns the login off, changes the email, and turns it back on. One who can't (no password yet, login off, archived) gets the new address at once, which also frees an address stuck on an archived account.
     - The old address is told that it's no longer used, without the new one. Invites and reset links sent earlier stop working.
     - Only the Owner is told that an address belongs to somebody else, and to whom. A tenant never learns that another account exists.

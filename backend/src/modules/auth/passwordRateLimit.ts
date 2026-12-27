@@ -5,12 +5,12 @@ import { createFixedWindowLimiter, type FixedWindowLimiter } from '../../lib/rat
 import { redis } from '../../lib/redis.js';
 import { sha256Hex } from '../../lib/tokens.js';
 
-// Limits for the password and email-change routes (ARCHITECTURE.md §5 "Rate limiting").
+// Limits for the password routes (ARCHITECTURE.md §5 "Rate limiting").
 
 const HOUR = 60 * 60;
 export const FORGOT_IP_LIMIT = 10; // per hour
 export const FORGOT_EMAIL_LIMIT = 3; // per hour: nobody's inbox can be filled up
-export const LINK_IP_LIMIT = 10; // per 15 minutes: using a reset or confirm link
+export const LINK_IP_LIMIT = 10; // per 15 minutes: using a reset link
 export const CHANGE_PASSWORD_LIMIT = 10; // per 15 minutes, per user
 
 const forgotIp = createFixedWindowLimiter(redis, {

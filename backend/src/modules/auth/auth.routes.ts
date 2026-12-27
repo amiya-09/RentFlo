@@ -43,7 +43,8 @@ authRouter.post('/invite/accept', acceptInviteIpLimit, acceptInviteHandler);
 // Public: the token in the emailed link is the credential. The per-IP limits come before Zod.
 authRouter.post('/password/forgot', forgotIpLimit, forgotPasswordHandler);
 authRouter.post('/password/reset', linkIpLimit, resetPasswordHandler);
-authRouter.post('/email/confirm', linkIpLimit, confirmEmailHandler);
+// Checks a password as well as the link, so it counts as a login: the same three limits.
+authRouter.post('/email/confirm', loginIpLimit, confirmEmailHandler);
 // Under /auth, so the refresh cookie comes along and says which session to keep.
 authRouter.patch('/me/password', requireAuth, changePasswordHandler);
 authRouter.post('/logout-all', requireAuth, logoutAllHandler);

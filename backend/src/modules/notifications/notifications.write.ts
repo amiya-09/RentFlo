@@ -401,7 +401,7 @@ async function writeTokenEmail(row: Row, ctx: Context): Promise<WrittenEmail> {
         [
           `${ctx.businessName} asked for this address to become your RentFlo login. If that's right, confirm it here:`,
           tokenLink('/confirm-email', issued.rawToken),
-          'The link works once, for 24 hours. Until then you log in with your old address.',
+          'The page will ask for your current RentFlo password. The link works once, for 24 hours; until you use it, you log in with your old address.',
           "If you don't know what this is about, please ignore it: nothing will change.",
         ],
         'RentFlo',

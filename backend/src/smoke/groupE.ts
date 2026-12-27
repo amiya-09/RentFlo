@@ -188,7 +188,11 @@ await smoke('E', async (s) => {
   check('the change waits for Priya', asked.body.result === 'AWAITING_CONFIRMATION', asked.body);
   const confirmToken = linkToken(await waitForEmail(newEmail, /Confirm your email/));
   check('until then the old address logs in', (await logIn(priya.email, PASSWORD)).status === 200);
-  must('she confirms', await person().post('/auth/email/confirm', { token: confirmToken }), 204);
+  const confirm = (password: string) =>
+    person().post('/auth/email/confirm', { token: confirmToken, password });
+  const guessed = await confirm('a wrong guess');
+  check('the link alone is not enough', guessed.body.error?.code === 'WRONG_PASSWORD');
+  must('she confirms with her password', await confirm(PASSWORD), 204);
   check('now the new address logs in', (await logIn(newEmail, PASSWORD)).status === 200);
   check('and the old one does not', (await logIn(priya.email, PASSWORD)).status === 401);
   const notice = await waitForEmail(priya.email, /no longer used/);

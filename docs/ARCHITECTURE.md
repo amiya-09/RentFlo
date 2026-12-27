@@ -957,7 +957,7 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 | POST | /auth/invite/accept | Public | Token + new password → activates the tenant account and logs them in (same response as login). **Built (piece 7)** |
 | POST | /auth/password/forgot | Public | `{ email }`. Emails a reset link. Always the same 200, so it doesn't reveal which emails exist. **Built (group E)** |
 | POST | /auth/password/reset | Public | `{ token, password }` → 204. Ends every session. **Built (group E)** |
-| POST | /auth/email/confirm | Public | `{ token }` → 204: a tenant confirms their new address (§5 "Changing a tenant's email"). **Built (group E)** |
+| POST | /auth/email/confirm | Public | `{ token, password }` → 204: a tenant confirms their new address with the emailed link and their **current password** (§5 "Changing a tenant's email"). **Built (group E)** |
 | GET | /auth/me | Any | Current user + role |
 | PATCH | /auth/me/password | Any | `{ currentPassword, newPassword }` → 204. Ends the other sessions. **Built (group E)** |
 
@@ -984,7 +984,7 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 | `EMAIL_TAKEN` | 409 | Another user (a tenant or the Owner) already has this email. If it's an archived tenant, the message says to unarchive them. Since group E `error.tenant` is `{ id, archived }`, or null when it's the Owner's own address, so the form can offer "Unarchive" or a link. Sent on Owner routes only |
 | `INVALID_RESET_LINK` | 400 | From `/auth/password/reset`: unknown, expired, used or replaced (not saying which). Offer "send me a new link" |
 | `INVALID_EMAIL_LINK` | 400 | From `/auth/email/confirm`, also when the address has been taken by another account meanwhile, which a tenant must not learn. "Ask your landlord to change it again" |
-| `WRONG_PASSWORD` | 400 | Change password: `details` point at `currentPassword`. Not a 401, which would make the app refresh its session |
+| `WRONG_PASSWORD` | 400 | Change password (`details` point at `currentPassword`) and confirming a new email (`password`). Not a 401, which would make the app refresh its session |
 | `ALREADY_REMINDED` | 409 | A reminder for this invoice was already sent today. Not a 429: it's a rule (SPEC rule 3), and waiting a minute won't help |
 | `INVITE_NOT_ALLOWED` | 409 | Show the message: tenant archived, login disabled, or already set a password |
 | `GATEWAY_BUSY` | 503 | Razorpay is rate-limiting us (its HTTP 429, piece 38d). Nothing changed. Sent with `Retry-After` (Razorpay's own, in seconds, when it sends one; else 60), so a button can wait that long. Whole form, no `details`. Checkout and verify keep their own wording (502 `GATEWAY_ERROR`, "you haven't been charged"), which is still true |
@@ -1040,6 +1040,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 
 **Rate limiting** (`src/lib/rateLimiter.ts`, `src/modules/auth/loginRateLimit.ts`)
 - `createFixedWindowLimiter(client, { prefix, limit, windowSeconds })` → `{ hit(key), reset(key) }`. One `MULTI { INCR; EXPIRE key window NX; TTL }`: the `INCR` result is the decision (so parallel requests can't all read a count under the limit), `EXPIRE … NX` (Redis ≥ 7.0) starts the window at the first hit and never extends it, `TTL` gives `Retry-After`. Per-command results are checked (MULTI doesn't roll back).
+- **Confirming a new email counts as a login** (`/auth/email/confirm`), because it checks a password: the same three limits, with the email the tenant logs in with now.
 - Login order: `requireTrustedOrigin` → **per-IP** limit (route middleware, before Zod) → Zod → the email from this address, then the email overall (first line of `login()`) → user lookup and password check.
 
 | Limit | Key | Window | Reset |
@@ -1048,7 +1049,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 | 10 attempts per email **from one address** (group E) | `auth:rl:login:pair:<sha256(normalised email)>:<ip>` | 15 min fixed | On a successful login (correct password, enabled account), after the session is created, and on a password reset |
 | 100 attempts per email from everywhere (10 until group E) | `auth:rl:login:email:<sha256(normalised email)>` | 15 min fixed | The same |
 | 10 reset requests per IP, 3 per email (group E) | `auth:rl:forgot:ip:<ip>`, `auth:rl:forgot:email:<sha256>` | 1 hour fixed | Never early. Unknown emails count the same way |
-| 10 uses of a reset or confirm link per IP (group E) | `auth:rl:link:ip:<ip>` | 15 min fixed | Never early. Counted before Zod |
+| 10 uses of a reset link per IP (group E). Confirming a new email counts as a login instead | `auth:rl:link:ip:<ip>` | 15 min fixed | Never early. Counted before Zod |
 | 10 password changes per user (group E) | `auth:rl:change-password:<userId>` | 15 min fixed | On success. Somebody with a stolen access token could otherwise guess the password |
 | 5 email changes per tenant (group E) | `tenants:rl:email:<tenantId>` | 1 hour fixed | Never early |
 | 10 invite accepts per IP | `auth:rl:invite:ip:<ip>` | 15 min fixed | Never early. Counted before Zod, so invalid bodies count too |
@@ -1252,8 +1253,11 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - **`CHANGED`** at once for one who can't log in (no password, login off, archived): nothing to lose, and it frees an address stuck on an archived account.
 - **When it changes:** live invites, reset links and older confirm links end, `cancelledInvites` says whether to offer a new invite, and the old address gets a notice **without the new one**, because it may have been a stranger's all along. Sessions carry on.
 - **Taken address:** the Owner gets `EMAIL_TAKEN` with the tenant's id. The tenant opening a link whose address was taken meanwhile gets the same `INVALID_EMAIL_LINK` as for junk.
-- **The confirm link is enough by itself,** without logging in: it proves who reads the new address. Accepted risk: if the Owner mistypes and the stranger who gets it clicks, the login moves to the stranger's address. They still have no password, but could ask for a reset link. The email says who asked and to ignore it otherwise, the Owner sees the address on the tenant page, and can change it back.
-- **Locks:** Tenant → User (`lockAccount`), the clock read after them. Races: an invite accepted during a change, a link used while another request replaces it, one link five times.
+- **Confirming takes the link and the current password.** The link proves who reads the new address, the password whose account it is. With the link alone, a stranger at a mistyped address could move the login to themselves and then reset the password. No login is needed: the page asks for the password.
+  - **A wrong one** is 400 `WRONG_PASSWORD` at `password`, and the link still works. It counts on the login limits (20 per address, 10 per email and address, 100 per email), under the address the tenant logs in with **now**, so the link gives nobody extra guesses.
+  - **Checked again under the lock:** a password reset that commits while scrypt runs makes the old password wrong here too (race test).
+  - **Forgotten password:** a reset link to the old address if they can still read it. If not, the Owner turns the login off, changes the email (at once, since nobody can log in), and turns it back on; the tenant then uses "Forgot password?" at the new address. This way there's no confirmation, so the Owner should check the address before turning the login on.
+- **Locks:** Tenant → User (`lockAccount`), the clock read after them. Races: an invite accepted during a change, a link used while another request replaces it, one link five times, a password reset while the old password is being checked.
 
 **Tenants and invites** (`src/modules/tenants/`, `src/lib/{mailer,tokens,audit,validation,prismaErrors}.ts`)
 - The whole tenants router sits behind `requireAuth` + `requireRole('OWNER')` (router-level, like the Origin check on `/auth`). No Origin check: these routes use a Bearer token, which a cross-site page can't attach.
@@ -2166,7 +2170,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - *Logout-all audit gap:* sessions revoked but no `LOGOUT_ALL` row if the Postgres commit fails after the Redis revoke (see "Refresh, logout and logout-all").
 - **Email in production needs a verified domain at Resend.** Without `RESEND_API_KEY` and `EMAIL_FROM` neither process starts: better than a production app whose invites silently never arrive. The free plan sends 100 a day; what's over waits for the next day.
 - *Invite email can fail after the commit:* the tenant and a live token exist but no email arrived. The Owner sees `emailSent: false` (create) or 502 (re-send) and re-sends. Kept out of the email queue on purpose, so the Owner hears at once.
-- *A mistyped new address may belong to a stranger who confirms it* (§5 "Changing a tenant's email").
+- *A mistyped new address* gives a stranger nothing: confirming needs the tenant's current password (§5 "Changing a tenant's email"). It would when the change happens at once, because the login is off or has no password yet: check the address before turning the login on or sending the invite.
 - *A receipt email can go missing if writing its row fails* (group E): it's logged, the payment stands, and the receipt can always be downloaded.
 - *Two quick re-sends send two emails:* both succeed (one after the other under the row lock), but only the later link works; the earlier one is already expired. The email should say it replaces any earlier invite, and the frontend should disable the button while a request is pending. Capped at 5 per hour per tenant.
 - *Archived tenant's email is still taken:* creating a new tenant with it gives 409 `EMAIL_TAKEN`, whose message says to unarchive them. Unarchive (then enable-login) is the way back, not a second account. If the address was wrong on that account, changing its email frees it (group E).

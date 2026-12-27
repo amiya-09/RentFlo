@@ -107,6 +107,11 @@ export async function resetPassword(
   await resetLoginEmailLimit(email, ip);
 }
 
+// 400 and not 401: the app answers a 401 by logging in again. `field` is the form's name for it.
+export function wrongPassword(field: 'currentPassword' | 'password'): AppError {
+  return atField(new AppError(400, "That isn't your current password.", 'WRONG_PASSWORD'), [field]);
+}
+
 export async function changePassword(
   { currentPassword, newPassword }: ChangePasswordBody,
   claims: AccessTokenClaims,
@@ -123,13 +128,8 @@ export async function changePassword(
     throw new AppError(401, 'Authentication required', 'UNAUTHENTICATED');
   }
   const oldHash = user.passwordHash;
-  // 400 and not 401: the app answers a 401 by logging in again, and they are logged in.
-  const wrongPassword = () =>
-    atField(new AppError(400, "That isn't your current password.", 'WRONG_PASSWORD'), [
-      'currentPassword',
-    ]);
   if (!(await verifyPassword(currentPassword, oldHash))) {
-    throw wrongPassword();
+    throw wrongPassword('currentPassword');
   }
   if (newPassword === currentPassword) {
     throw validationFailed([
@@ -148,7 +148,7 @@ export async function changePassword(
       data: { passwordHash },
     });
     if (count === 0) {
-      throw wrongPassword();
+      throw wrongPassword('currentPassword');
     }
     await endResetLinks(tx, userId, now);
     await recordAudit(tx, {

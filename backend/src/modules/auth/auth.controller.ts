@@ -152,8 +152,8 @@ export async function changePasswordHandler(req: Request, res: Response): Promis
 
 // 204. From now on the tenant logs in with the new address.
 export async function confirmEmailHandler(req: Request, res: Response): Promise<void> {
-  const { token } = confirmEmailBodySchema.parse(req.body);
-  await confirmEmailChange(token, clientIp(req));
+  const body = confirmEmailBodySchema.parse(req.body);
+  await confirmEmailChange(body, clientIp(req));
   noStore(res);
   res.status(204).end();
 }

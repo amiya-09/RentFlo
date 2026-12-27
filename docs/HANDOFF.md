@@ -583,7 +583,7 @@ Details and reasons are in ARCHITECTURE §1 (locks, "today", money), §2.4–2.7
 ## 9. Open items and known risks
 
 **Screens still to be built (the backend is ready):**
-- *Group E, public:* `/reset-password` and `/confirm-email` (read the token from the fragment, remove it from the address, post it, as `/accept-invite` does), and "Forgot password?" on the login page. Show the server's message as it is: it also tells invited tenants to ask for a new invite. **Emails already link to the first two pages, so until they exist those links lead nowhere.**
+- *Group E, public:* `/reset-password` and `/confirm-email` (read the token from the fragment, remove it from the address, post it, as `/accept-invite` does; `/confirm-email` also asks for the current password, sent as `password`, and shows `WRONG_PASSWORD` beside it), and "Forgot password?" on the login page. Show the server's message as it is: it also tells invited tenants to ask for a new invite. **Emails already link to the first two pages, so until they exist those links lead nowhere.**
 - *Group E, Owner:* change my password; change a tenant's email (`pendingEmail` on the tenant page, "Send a new invite" when `cancelledInvites` > 0); "Send a reminder" on an unpaid invoice (409 `ALREADY_REMINDED`); "Unarchive" or a link beside `EMAIL_TAKEN`, from `error.tenant`.
 - *Group E, tenant portal:* my profile (phone and emergency contact), change my password.
 

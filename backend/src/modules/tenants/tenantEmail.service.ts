@@ -9,21 +9,27 @@ import { recordAudit, type AuditEntry } from '../../lib/audit.js';
 import { queueEmails, skipWaitingEmails } from '../../lib/emailQueue.js';
 import { expireLiveInvites } from '../../lib/inviteTokens.js';
 import type { AccessTokenClaims } from '../../lib/jwt.js';
+import { verifyPassword } from '../../lib/password.js';
 import { prisma } from '../../lib/prisma.js';
 import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
 import { createFixedWindowLimiter } from '../../lib/rateLimiter.js';
 import { redis } from '../../lib/redis.js';
 import { lockAccount, lockTenantById } from '../../lib/tenantLocks.js';
 import { sha256Hex } from '../../lib/tokens.js';
+import type { ConfirmEmailBody } from '../auth/auth.schemas.js';
+import { checkLoginEmailLimit } from '../auth/loginRateLimit.js';
+import { wrongPassword } from '../auth/password.service.js';
 import { emailTakenError } from './emailTaken.js';
 import { getTenant, type TenantDetail } from './tenants.service.js';
 
 // Changing the email a tenant logs in with (ARCHITECTURE §5 "Changing a tenant's email").
 //
 // A tenant who logs in must confirm the new address first, by a link sent to it: a typing mistake
-// would otherwise lock them out. One who can't log in (no password yet, login disabled, or
+// would otherwise lock them out. They also type their current password, because the mistyped
+// address may be a stranger's: with the link alone, that stranger could take over the login. One who can't log in (no password yet, login disabled, or
 // archived) has nothing to lose, so the change happens at once. That also frees an address stuck
-// on an archived account.
+// on an archived account, and is the way out for a tenant who forgot their password: the Owner
+// turns the login off, changes the email, and turns it back on.
 
 export const EMAIL_CHANGE_LIMIT = 5;
 
@@ -188,15 +194,33 @@ function invalidEmailLink(): AppError {
   );
 }
 
-// POST /auth/email/confirm: the tenant opened the link sent to the new address. Their sessions
-// carry on: the same person, with the same password.
-export async function confirmEmailChange(token: string, ip: string): Promise<void> {
+// POST /auth/email/confirm: the tenant opened the link sent to the new address and typed their
+// current password. The link proves who reads the address, the password whose account it is. Their
+// sessions carry on: the same person, with the same password.
+export async function confirmEmailChange(
+  { token, password }: ConfirmEmailBody,
+  ip: string,
+): Promise<void> {
   const tokenHash = sha256Hex(token);
   const link = await findAccountToken(prisma, 'EMAIL_CHANGE', tokenHash, new Date());
   if (link === null || link.newEmail === null) {
     throw invalidEmailLink();
   }
   const { userId, newEmail } = link;
+  const { email, passwordHash } = await prisma.user.findUniqueOrThrow({
+    where: { id: userId },
+    select: { email: true, passwordHash: true },
+  });
+  if (passwordHash === null) {
+    throw invalidEmailLink();
+  }
+  // On the counters of the address they log in with now, before the password is looked at. Whoever
+  // holds this link gets no more guesses here than on the login page. The link itself survives a
+  // wrong password, so a typing mistake costs nothing.
+  await checkLoginEmailLimit(email, ip);
+  if (!(await verifyPassword(password, passwordHash))) {
+    throw wrongPassword('password');
+  }
   try {
     await prisma.$transaction(async (tx) => {
       await lockAccount(tx, userId);
@@ -207,6 +231,10 @@ export async function confirmEmailChange(token: string, ip: string): Promise<voi
       const tenant = await tx.tenant.findUnique({ where: { userId }, select: accountSelect });
       if (tenant === null || tenant.archivedAt !== null || !tenant.user.loginEnabled) {
         throw invalidEmailLink();
+      }
+      // Only with the password we checked: a reset may have replaced it while scrypt ran.
+      if (tenant.user.passwordHash !== passwordHash) {
+        throw wrongPassword('password');
       }
       const account = { tenantId: tenant.id, userId, email: tenant.user.email };
       const who: Who = { actorType: 'TENANT', actorUserId: userId, ip };

@@ -1,15 +1,17 @@
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../../app.js';
+import { verifyPassword } from '../../lib/password.js';
 import { prisma } from '../../lib/prisma.js';
 import { lockTenantById } from '../../lib/tenantLocks.js';
 import { ALLOWED_ORIGIN, getRefreshCookie, PASSWORD, postLogin } from '../../test/authHelpers.js';
 import { emailRows, sendDue, tokenInLastEmail } from '../../test/emailHelpers.js';
 import { fakeMailer } from '../../test/fakeMailer.js';
 import { tokenOf } from '../../test/portalHelpers.js';
-import { api, ownerToken } from '../../test/propertyHelpers.js';
+import { api, ownerToken, wait } from '../../test/propertyHelpers.js';
 import { pauseAfter, track } from '../../test/raceHelpers.js';
 import { invitedTenant, latestToken, postAccept } from '../../test/tenantHelpers.js';
+import { LOGIN_EMAIL_LIMIT, LOGIN_IP_LIMIT } from '../auth/loginRateLimit.js';
 import { EMAIL_CHANGE_LIMIT } from './tenantEmail.service.js';
 
 // The Owner changes a tenant's email; one who logs in confirms it by a link.
@@ -22,6 +24,12 @@ vi.mock('../../lib/tenantLocks.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../lib/tenantLocks.js')>();
   return { ...actual, lockTenantById: vi.fn(actual.lockTenantById) };
 });
+vi.mock('../../lib/password.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../lib/password.js')>();
+  return { ...actual, verifyPassword: vi.fn(actual.verifyPassword) };
+});
+const realPassword =
+  await vi.importActual<typeof import('../../lib/password.js')>('../../lib/password.js');
 const realLocks = await vi.importActual<typeof import('../../lib/tenantLocks.js')>(
   '../../lib/tenantLocks.js',
 );
@@ -39,7 +47,8 @@ const changeEmail = (tenantId: string, email = NEW) =>
   api(owner).post(`/tenants/${tenantId}/email`, { email });
 const publicPost = (path: string, body: object) =>
   request(app).post(`/api/v1/auth${path}`).set('Origin', ALLOWED_ORIGIN).send(body);
-const confirm = (token: string) => publicPost('/email/confirm', { token });
+const confirm = (token: string, password = PASSWORD) =>
+  publicPost('/email/confirm', { token, password });
 
 async function tenantWithPassword(email = OLD) {
   const tenant = await invitedTenant(owner, email);
@@ -195,6 +204,94 @@ describe('a tenant who logs in', () => {
     await api(owner).post(`/tenants/${tenantId}/disable-login`, {});
     expect((await confirm(disabled)).status).toBe(400);
     expect(await emailOf(userId)).toBe(OLD);
+  });
+});
+
+describe('the current password, which the link alone does not replace', () => {
+  it('stops a stranger at a mistyped address from taking over the login', async () => {
+    const { tenantId, userId } = await tenantWithPassword();
+    const token = await confirmLink(tenantId, 'stranger@example.com');
+    const guess = await confirm(token, 'a guess');
+    expect(guess.status).toBe(400);
+    expect(guess.body.error.code).toBe('WRONG_PASSWORD');
+    expect(guess.body.error.details[0].path).toEqual(['password']);
+    expect(JSON.stringify(guess.body)).not.toContain(OLD);
+    const none = await publicPost('/email/confirm', { token });
+    expect(none.status).toBe(400);
+    expect(none.body.error.details[0].path).toEqual(['password']);
+
+    // Nor can they ask for a new password: their address belongs to no account.
+    expect((await publicPost('/password/forgot', { email: 'stranger@example.com' })).status).toBe(
+      200,
+    );
+    await wait(200);
+    expect(await emailRows('PASSWORD_RESET')).toEqual([]);
+    expect(await emailRows('EMAIL_CHANGED')).toEqual([]);
+    expect(await emailOf(userId)).toBe(OLD);
+    expect((await postLogin({ email: OLD, password: PASSWORD })).status).toBe(200);
+    // A wrong password doesn't use the link up, or a typing mistake would.
+    expect((await confirm(token)).status).toBe(204);
+  });
+
+  it('counts wrong ones with the wrong ones on the login page', async () => {
+    const { tenantId, userId } = await tenantWithPassword();
+    const token = await confirmLink(tenantId);
+    for (let i = 0; i < LOGIN_EMAIL_LIMIT / 2; i += 1) {
+      expect((await confirm(token, 'a guess')).status).toBe(400);
+      expect((await postLogin({ email: OLD, password: 'a guess' })).status).toBe(401);
+    }
+    const right = await confirm(token);
+    expect(right.status).toBe(429);
+    expect(right.headers['retry-after']).toBeDefined();
+    expect((await postLogin({ email: OLD, password: PASSWORD })).status).toBe(429);
+    expect(await emailOf(userId)).toBe(OLD);
+  });
+
+  it('counts against the address it comes from, whatever is sent', async () => {
+    for (let i = 0; i < LOGIN_IP_LIMIT; i += 1) {
+      expect((await publicPost('/email/confirm', {})).status).toBe(400);
+    }
+    expect((await confirm('junk')).status).toBe(429);
+    expect((await postLogin({ email: OLD, password: PASSWORD })).status).toBe(429);
+  });
+
+  it('forgotten: the Owner turns the login off, changes the email and turns it back on', async () => {
+    const { tenantId } = await tenantWithPassword();
+    const pending = await confirmLink(tenantId);
+    const post = (path: string, body = {}) => api(owner).post(`/tenants/${tenantId}${path}`, body);
+    expect((await post('/disable-login')).status).toBe(200);
+    expect((await post('/email', { email: NEW })).body.result).toBe('CHANGED');
+    expect((await post('/enable-login')).status).toBe(200);
+    expect((await confirm(pending)).status).toBe(400); // the earlier link has ended
+
+    // The new address can now ask for a password, and the old one can't.
+    await publicPost('/password/forgot', { email: OLD });
+    await publicPost('/password/forgot', { email: NEW });
+    await vi.waitFor(async () => expect(await emailRows('PASSWORD_RESET')).toHaveLength(1));
+    const { messages } = await sendDue();
+    expect(messages.map((message) => message.to).sort()).toEqual([NEW, OLD].sort()); // OLD: notice
+    const token = tokenInLastEmail('reset-password');
+    const password = 'a brand new password';
+    expect((await publicPost('/password/reset', { token, password })).status).toBe(204);
+    expect((await postLogin({ email: NEW, password })).status).toBe(200);
+  });
+
+  it('race: a password reset while the old one is being checked wins', async () => {
+    const { tenantId, userId } = await tenantWithPassword();
+    await publicPost('/password/forgot', { email: OLD });
+    await vi.waitFor(async () => expect(await emailRows('PASSWORD_RESET')).toHaveLength(1));
+    await sendDue();
+    const resetToken = tokenInLastEmail('reset-password');
+    const token = await confirmLink(tenantId);
+    const checked = pauseAfter(vi.mocked(verifyPassword), realPassword.verifyPassword, 800);
+    const change = track(confirm(token));
+    await checked;
+    const password = 'a brand new password';
+    expect((await publicPost('/password/reset', { token: resetToken, password })).status).toBe(204);
+    expect(change.isDone()).toBe(false);
+    expect((await change.promise).body.error.code).toBe('WRONG_PASSWORD');
+    expect(await emailOf(userId)).toBe(OLD);
+    expect((await confirm(token, password)).status).toBe(204);
   });
 });
 
