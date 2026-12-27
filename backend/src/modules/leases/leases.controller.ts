@@ -27,6 +27,7 @@ import {
   withdrawNotice,
 } from './leases.service.js';
 import { activateLease } from './leases.activate.js';
+import { getAgreement, getMyAgreement, type Agreement } from './leases.agreement.js';
 import { previewActivation } from './leases.renew.activate.js';
 import { backOutLease, previewBackOut } from './leases.backOut.js';
 import { changeDepositAmount } from './leases.depositAmount.js';
@@ -49,6 +50,23 @@ export async function listLeasesHandler(req: Request, res: Response): Promise<vo
 export async function getLeaseHandler(req: Request, res: Response): Promise<void> {
   const leaseId = parseIdParam(req.params, 'Lease'); // malformed or unknown → 404
   res.status(200).json({ lease: await getLease(leaseId) });
+}
+
+// The whole PDF, as for receipts: no link to pass on, and nothing kept by the browser.
+function sendAgreement(res: Response, { filename, pdf }: Agreement): void {
+  res
+    .status(200)
+    .set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="${filename}"`,
+      'Cache-Control': 'no-store',
+    })
+    .send(pdf);
+}
+
+// GET /leases/:id/agreement. A draft's is stamped DRAFT; a cancelled lease has none (409).
+export async function getAgreementHandler(req: Request, res: Response): Promise<void> {
+  sendAgreement(res, await getAgreement(parseIdParam(req.params, 'Lease')));
 }
 
 // 200 { lease, warnings }. The id is parsed first (malformed → 404), then the body.
@@ -152,4 +170,10 @@ export async function listMyLeasesHandler(req: Request, res: Response): Promise<
 export async function getMyLeaseHandler(req: Request, res: Response): Promise<void> {
   const leaseId = parseIdParam(req.params, 'Lease');
   res.status(200).json({ lease: await getMyLease(getTenantId(req), leaseId) });
+}
+
+// GET /me/leases/:id/agreement. The same PDF as the Owner's, for anybody on the lease.
+export async function getMyAgreementHandler(req: Request, res: Response): Promise<void> {
+  const leaseId = parseIdParam(req.params, 'Lease');
+  sendAgreement(res, await getMyAgreement(getTenantId(req), leaseId));
 }

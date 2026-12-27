@@ -11,7 +11,11 @@ import {
   signMyUploadHandler,
 } from '../documents/documents.controller.js';
 import { getMyInvoiceHandler, listMyInvoicesHandler } from '../invoices/invoices.controller.js';
-import { getMyLeaseHandler, listMyLeasesHandler } from '../leases/leases.controller.js';
+import {
+  getMyAgreementHandler,
+  getMyLeaseHandler,
+  listMyLeasesHandler,
+} from '../leases/leases.controller.js';
 import {
   commentOnMyRequestHandler,
   confirmMyRequestHandler,
@@ -43,6 +47,7 @@ meRouter.get('/profile', getMyProfileHandler);
 meRouter.patch('/profile', updateMyProfileHandler);
 meRouter.get('/leases', listMyLeasesHandler);
 meRouter.get('/leases/:id', getMyLeaseHandler);
+meRouter.get('/leases/:id/agreement', getMyAgreementHandler);
 meRouter.get('/leases/:id/deposit', getMyDepositHandler);
 meRouter.get('/leases/:id/credit', getMyCreditHandler);
 meRouter.get('/invoices', listMyInvoicesHandler);

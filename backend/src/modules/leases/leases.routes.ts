@@ -15,6 +15,7 @@ import {
   backOutPreviewHandler,
   endLeaseHandler,
   endPreviewHandler,
+  getAgreementHandler,
   getLeaseHandler,
   listLeasesHandler,
   recordNoticeHandler,
@@ -33,6 +34,7 @@ leasesRouter.use(requireAuth, requireRole('OWNER'));
 leasesRouter.get('/', listLeasesHandler);
 leasesRouter.post('/', createLeaseHandler);
 leasesRouter.get('/:id', getLeaseHandler);
+leasesRouter.get('/:id/agreement', getAgreementHandler); // the PDF
 leasesRouter.get('/:id/credit', getLeaseCreditHandler); // balance and statement (piece 24)
 leasesRouter.post('/:id/credit/refunds', refundCreditHandler); // piece 27c
 leasesRouter.post('/:id/credit/refunds/:refundId/reverse', reverseCreditRefundHandler);

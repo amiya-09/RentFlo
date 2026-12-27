@@ -18,6 +18,7 @@ import {
   type InviteOutcome,
   type InviteSkipReason,
 } from '../tenants/tenantInvites.js';
+import { freezeAgreement } from './leases.agreement.js';
 import { lockRenewalPair } from './leases.chain.js';
 import { readMoveOut, readUnpaidDepositInvoice } from './leases.end.reads.js';
 import { lockLeaseForUpdate, type LockedLease } from './leases.locks.js';
@@ -343,6 +344,9 @@ export async function activateLease(
       // rent are issued, so each issue applies it (issueInvoice). A renewal that issues neither
       // (it starts next month and needs no top-up) keeps it for the job's bill on the 1st.
       const rentInvoiceId = rentInvoiceIdOf(await ensureRentInvoice(tx, lease, currentMonth, ctx));
+
+      // What was agreed, word for word, before anybody can edit a name or a setting.
+      await freezeAgreement(tx, leaseId, now);
 
       await recordAudit(tx, {
         ...actor,
