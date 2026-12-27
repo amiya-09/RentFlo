@@ -48,12 +48,14 @@ function toPublicUser(user: PublicUser): PublicUser {
 // type is `string | undefined`.
 export async function login(
   { email, password }: LoginBody,
+  ip: string,
   currentRefreshToken?: string,
 ): Promise<LoginResult> {
-  // First, before any lookup or password work: 429 once this email has had 10 attempts
-  // in the window, even if this one has the right password. Otherwise the limit would
-  // stop nothing (an attacker keeps guessing until one is right).
-  await checkLoginEmailLimit(email);
+  // First, before any lookup or password work: 429 once this email has had 10 attempts from
+  // this address (or 100 from anywhere) in the window, even if this one has the right
+  // password. Otherwise the limit would stop nothing (an attacker keeps guessing until one
+  // is right).
+  await checkLoginEmailLimit(email, ip);
 
   const user = await prisma.user.findUnique({
     where: { email },
@@ -85,9 +87,9 @@ export async function login(
 
   // Only here, after the password and disabled checks, so a typo or a blocked attempt
   // never logs anyone out (startSession revokes this browser's old session).
-  const result = await startSession(toPublicUser(user), currentRefreshToken);
+  const result = await startSession(toPublicUser(user), currentRefreshToken, user.passwordHash);
   // A real login clears this email's failed attempts. The IP counter is never reset.
-  await resetLoginEmailLimit(email);
+  await resetLoginEmailLimit(email, ip);
   return result;
 }
 
@@ -96,6 +98,8 @@ export async function login(
 export async function startSession(
   user: PublicUser,
   currentRefreshToken?: string,
+  // The hash the password was checked against. Left out by an invite, which has just set it.
+  verifiedHash?: string,
 ): Promise<LoginResult> {
   // Re-login on a browser that still holds a refresh cookie (ARCHITECTURE.md §5): end that
   // session first, because the new cookie overwrites the old one and nobody could ever use
@@ -115,13 +119,16 @@ export async function startSession(
   // - if it matches nothing, we remove our own session and refuse.
   // If the disable is still uncommitted, Postgres makes this UPDATE wait for it, then
   // re-checks the condition. Either way no session outlives the ban.
+  //
+  // The same for a password changed since we checked it (password.service.ts): a login with the
+  // old one must not outlive the reset that was meant to lock somebody out.
   const { count } = await prisma.user.updateMany({
-    where: { id: user.id, loginEnabled: true },
+    where: { id: user.id, loginEnabled: true, passwordHash: verifiedHash },
     data: { lastLoginAt: new Date() },
   });
   if (count === 0) {
     await sessionStore.revokeSession(refreshToken);
-    throw loginDisabled();
+    throw (await findActiveUser(user.id)) === null ? loginDisabled() : invalidCredentials();
   }
   const accessToken = await signAccessToken({ userId: user.id, role: user.role });
 

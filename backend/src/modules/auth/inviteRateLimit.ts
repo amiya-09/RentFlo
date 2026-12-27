@@ -1,6 +1,6 @@
 import type { RequestHandler } from 'express';
 import { RateLimitedError } from '../../lib/AppError.js';
-import { clientIp } from '../../lib/clientIp.js';
+import { rateLimitIp } from '../../lib/clientIp.js';
 import { createFixedWindowLimiter } from '../../lib/rateLimiter.js';
 import { redis } from '../../lib/redis.js';
 
@@ -20,7 +20,7 @@ const limiter = createFixedWindowLimiter(redis, {
 
 // Route middleware: runs before the body is validated, so every request counts.
 export const acceptInviteIpLimit: RequestHandler = async (req, _res, next) => {
-  const result = await limiter.hit(clientIp(req));
+  const result = await limiter.hit(rateLimitIp(req));
   if (!result.allowed) {
     throw new RateLimitedError(result.retryAfterSeconds);
   }

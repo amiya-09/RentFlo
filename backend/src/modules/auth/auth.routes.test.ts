@@ -13,7 +13,12 @@ import {
   postLogin,
   sessionKeys,
 } from '../../test/authHelpers.js';
-import { LOGIN_EMAIL_LIMIT, LOGIN_IP_LIMIT, LOGIN_WINDOW_SECONDS } from './loginRateLimit.js';
+import {
+  LOGIN_EMAIL_LIMIT,
+  LOGIN_EMAIL_TOTAL_LIMIT,
+  LOGIN_IP_LIMIT,
+  LOGIN_WINDOW_SECONDS,
+} from './loginRateLimit.js';
 import { sessionStore } from './session.store.js';
 
 // A partial mock: the real password module, except verifyPassword is wrapped in vi.fn,
@@ -328,7 +333,12 @@ describe('login rate limiting', () => {
 
     // Real email already at the limit (set directly, to stay under the per-IP limit).
     const user = await createUser();
-    await redis.set(`auth:rl:login:email:${sha256(user.email)}`, LOGIN_EMAIL_LIMIT, 'EX', 900);
+    await redis.set(
+      `auth:rl:login:email:${sha256(user.email)}`,
+      LOGIN_EMAIL_TOTAL_LIMIT,
+      'EX',
+      900,
+    );
     const real = await postLogin({ email: user.email, password: WRONG });
 
     expectRateLimited(unknown);

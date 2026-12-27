@@ -17,7 +17,11 @@ export async function loginHandler(req: Request, res: Response): Promise<void> {
   // parse() throws a ZodError on bad input, which errorHandler turns into a 400.
   const body = loginBodySchema.parse(req.body);
   // The cookie this browser already has, so login can end that session (re-login revoke).
-  const { accessToken, refreshToken, user } = await login(body, readRefreshCookie(req));
+  const { accessToken, refreshToken, user } = await login(
+    body,
+    clientIp(req),
+    readRefreshCookie(req),
+  );
 
   setRefreshCookie(res, refreshToken);
   noStore(res);
