@@ -6,6 +6,15 @@ import { getMyDepositHandler } from '../deposits/deposits.controller.js';
 import { getMyInvoiceHandler, listMyInvoicesHandler } from '../invoices/invoices.controller.js';
 import { getMyLeaseHandler, listMyLeasesHandler } from '../leases/leases.controller.js';
 import {
+  commentOnMyRequestHandler,
+  confirmMyRequestHandler,
+  createMyRequestHandler,
+  getMyRequestHandler,
+  listMyRequestsHandler,
+  reopenMyRequestHandler,
+  withdrawMyRequestHandler,
+} from '../maintenance/maintenance.controller.js';
+import {
   getMyPaymentHandler,
   getMyReceiptHandler,
   listMyPaymentsHandler,
@@ -18,7 +27,7 @@ import { getMyProfileHandler, updateMyProfileHandler } from '../tenants/tenants.
 // token, the TENANT role (an Owner gets 403), then an active Tenant row found from the
 // token's user id (disabled or archived → 401). Every handler takes the tenant id from
 // there (getTenantId), never from the request. Each feature keeps its handlers in its own
-// module; later phases mount maintenance and the rest here.
+// module.
 export const meRouter = Router();
 
 meRouter.use(requireAuth, requireRole('TENANT'), requireActiveTenant);
@@ -36,3 +45,10 @@ meRouter.get('/payments', listMyPaymentsHandler);
 meRouter.get('/payments/:id', getMyPaymentHandler);
 meRouter.get('/payments/:id/receipt', getMyReceiptHandler);
 meRouter.post('/payments/:id/verify', verifyCheckoutHandler);
+meRouter.get('/maintenance', listMyRequestsHandler);
+meRouter.post('/maintenance', createMyRequestHandler);
+meRouter.get('/maintenance/:id', getMyRequestHandler);
+meRouter.post('/maintenance/:id/cancel', withdrawMyRequestHandler);
+meRouter.post('/maintenance/:id/confirm', confirmMyRequestHandler);
+meRouter.post('/maintenance/:id/reopen', reopenMyRequestHandler);
+meRouter.post('/maintenance/:id/comments', commentOnMyRequestHandler);

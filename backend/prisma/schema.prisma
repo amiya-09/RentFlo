@@ -463,14 +463,15 @@ model Lease {
   updatedAt          DateTime        @updatedAt
   // Tenants live in LeaseTenant. The roster, like rent and dates, is frozen once ACTIVE.
 
-  flat               Flat                @relation(fields: [flatId], references: [id], onDelete: Restrict) // N:1 — the flat being rented
-  previousLease      Lease?              @relation("LeaseRenewal", fields: [previousLeaseId], references: [id], onDelete: Restrict) // N:1 self-relation — renewal chain
-  renewals           Lease[]             @relation("LeaseRenewal") // back side: at most one that isn't CANCELLED (partial unique index)
-  tenants            LeaseTenant[] // 1:N — roster: one PRIMARY + any CO_TENANTs (Flat↔Tenant M:N goes through here)
-  invoices           Invoice[] // 1:N — everything billed under this lease
-  deposit            Deposit? // 1:1 — the deposit for this lease (absent when depositPaise = 0, unless created at move-out to settle credit)
-  creditTransactions CreditTransaction[] // 1:N — credit ledger (overpayments, credit notes)
-  documents          Document[] // 1:N — agreement PDF, signed copy
+  flat                Flat                 @relation(fields: [flatId], references: [id], onDelete: Restrict) // N:1 — the flat being rented
+  previousLease       Lease?               @relation("LeaseRenewal", fields: [previousLeaseId], references: [id], onDelete: Restrict) // N:1 self-relation — renewal chain
+  renewals            Lease[]              @relation("LeaseRenewal") // back side: at most one that isn't CANCELLED (partial unique index)
+  tenants             LeaseTenant[] // 1:N — roster: one PRIMARY + any CO_TENANTs (Flat↔Tenant M:N goes through here)
+  invoices            Invoice[] // 1:N — everything billed under this lease
+  deposit             Deposit? // 1:1 — the deposit for this lease (absent when depositPaise = 0, unless created at move-out to settle credit)
+  creditTransactions  CreditTransaction[] // 1:N — credit ledger (overpayments, credit notes)
+  documents           Document[] // 1:N — agreement PDF, signed copy
+  maintenanceRequests MaintenanceRequest[] // 1:N — raised while this lease was live
   // + partial unique index (raw SQL): one ACTIVE/NOTICE lease per flat.
   // + partial unique index (raw SQL): one renewal per lease that isn't CANCELLED.
 
@@ -700,6 +701,7 @@ model MaintenanceRequest {
   number           Int                 @unique @default(autoincrement()) // friendly "#42"; gaps are fine (not financial)
   buildingId       String              @db.Uuid // always set; for flat requests it is copied from the flat's building
   flatId           String?             @db.Uuid // null = common area (lift, water tank)
+  leaseId          String?             @db.Uuid // the household it belongs to: the flat's live lease when it was raised. Null = common area, or a flat nobody lived in
   raisedByTenantId String?             @db.Uuid // null = raised by the Owner
   title            String
   description      String
@@ -714,11 +716,13 @@ model MaintenanceRequest {
   cancelledAt      DateTime?
   cancelReason     String?
   reopenCount      Int                 @default(0)
+  requestId        String?             @unique @db.Uuid // made by the form, so a double click or a retry raises one request
   createdAt        DateTime            @default(now())
   updatedAt        DateTime            @updatedAt
 
   building  Building           @relation(fields: [buildingId], references: [id], onDelete: Restrict) // N:1 — building it concerns
   flat      Flat?              @relation(fields: [flatId], references: [id], onDelete: Restrict) // N:1 optional — flat it concerns
+  lease     Lease?             @relation(fields: [leaseId], references: [id], onDelete: Restrict) // N:1 optional — who may see it: this lease's members, and its renewals'
   raisedBy  Tenant?            @relation(fields: [raisedByTenantId], references: [id], onDelete: Restrict) // N:1 optional — who complained
   events    MaintenanceEvent[] // 1:N — timeline of status changes and comments
   documents Document[] // 1:N — photos
@@ -726,7 +730,8 @@ model MaintenanceRequest {
 
   @@index([status, createdAt]) // Owner's queue and the auto-close cron
   @@index([buildingId, status]) // per-building view
-  @@index([flatId]) // flat history page; tenant portal (requests for my flats)
+  @@index([flatId]) // flat history page
+  @@index([leaseId]) // tenant portal: my household's requests
   @@index([raisedByTenantId, createdAt]) // "requests I raised"
 }
 
@@ -756,10 +761,11 @@ model Expense {
   payee                String? // e.g. "Sharma Plumbing"
   paymentMethod        OutgoingPaymentMethod
   buildingId           String?               @db.Uuid // null = portfolio-wide (accountant fee)
-  flatId               String?               @db.Uuid // if set, must belong to buildingId (checked in service)
+  flatId               String?               @db.Uuid // if set, buildingId is set too (CHECK) and is its building (checked in service)
   maintenanceRequestId String?               @db.Uuid
   voidedAt             DateTime?
-  voidReason           String?
+  voidReason           String? // set together with voidedAt (CHECK)
+  requestId            String?               @unique @db.Uuid // made by the form, so a double click or a retry records one expense
   createdAt            DateTime              @default(now())
   updatedAt            DateTime              @updatedAt
   // Receipt files: Document.expenseId (one place for every file link).

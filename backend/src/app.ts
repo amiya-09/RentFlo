@@ -7,6 +7,7 @@ import { dashboardRouter } from './modules/dashboard/dashboard.routes.js';
 import { depositsRouter } from './modules/deposits/deposits.routes.js';
 import { healthRouter } from './modules/health/health.routes.js';
 import { invoicesRouter } from './modules/invoices/invoices.routes.js';
+import { maintenanceRouter } from './modules/maintenance/maintenance.routes.js';
 import { paymentsRouter } from './modules/payments/payments.routes.js';
 import { buildingsRouter } from './modules/property/buildings.routes.js';
 import { flatsRouter } from './modules/property/flats.routes.js';
@@ -49,6 +50,7 @@ apiV1.use('/payments', paymentsRouter);
 apiV1.use('/deposits', depositsRouter);
 apiV1.use('/razorpay-refunds', razorpayRefundsRouter);
 apiV1.use('/dashboard', dashboardRouter);
+apiV1.use('/maintenance', maintenanceRouter);
 apiV1.use('/me', meRouter); // the tenant portal
 app.use('/api/v1', apiV1);
 

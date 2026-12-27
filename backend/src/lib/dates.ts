@@ -223,3 +223,14 @@ export function dayLabel(day: Date): string {
 export function toMonthString(day: Date): string {
   return toDateOnly(day).slice(0, 7);
 }
+
+// "14 January 2027, 10:30": a moment as the clock on the wall shows it in that time zone.
+export function momentLabel(at: Date, timeZone: string): string {
+  const time = new Intl.DateTimeFormat('en-GB', {
+    timeZone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(at);
+  return `${dayLabel(todayIn(timeZone, at))}, ${time}`;
+}

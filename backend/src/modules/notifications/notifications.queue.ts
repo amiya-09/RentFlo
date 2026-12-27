@@ -1,7 +1,9 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
+import type { ActorType } from '../../../generated/prisma/enums.js';
 import { addDays, instantAt, todayIn } from '../../lib/dates.js';
 import { queueEmails } from '../../lib/emailQueue.js';
 import { attempt } from '../../lib/savepoint.js';
+import { householdUserIds } from '../maintenance/maintenance.household.js';
 
 // The email rows that money writes leave behind: a new invoice, a payment that arrived, an online
 // payment the Owner has to look at (SPEC rule 3, ARCHITECTURE §4.3).
@@ -121,4 +123,34 @@ export async function queuePaymentNeedsAttention(
       ]);
     }
   });
+}
+
+// ── Maintenance (group F) ──
+// Not money, so no `attempt`: if the email can't be queued, the change is refused and tried again,
+// and nobody waits for a Counter meanwhile.
+
+// Every status change tells the other side: the Owner's the household, a tenant's the Owner. One
+// that closed by itself tells nobody: the email that said "resolved" gave the date.
+export async function queueMaintenanceUpdate(
+  tx: Prisma.TransactionClient,
+  eventId: string,
+  leaseId: string | null,
+  by: ActorType,
+): Promise<void> {
+  let userIds: string[] = [];
+  if (by === 'TENANT') {
+    const owners = await tx.user.findMany({ where: { role: 'OWNER' }, select: { id: true } });
+    userIds = owners.map((owner) => owner.id);
+  } else if (by === 'OWNER' && leaseId !== null) {
+    userIds = await householdUserIds(tx, leaseId);
+  }
+  await queueEmails(
+    tx,
+    userIds.map((userId) => ({
+      userId,
+      type: 'MAINTENANCE_UPDATE',
+      dedupeKey: `MAINTENANCE:${eventId}:${userId}`,
+      data: { eventId },
+    })),
+  );
 }

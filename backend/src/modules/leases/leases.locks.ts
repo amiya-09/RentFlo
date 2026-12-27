@@ -24,3 +24,27 @@ export async function lockLeaseForUpdate(
     SELECT status, "flatId" FROM "Lease" WHERE id = ${leaseId}::uuid FOR UPDATE`;
   return rows[0] ?? null;
 }
+
+// For a row that belongs to a live lease but changes nothing on it (a maintenance request): the
+// lease can't end until we commit. Returns its status now, or null if there's no such lease.
+export async function lockLeaseForShare(
+  tx: Prisma.TransactionClient,
+  leaseId: string,
+): Promise<LeaseStatus | null> {
+  const rows = await tx.$queryRaw<{ status: LeaseStatus }[]>`
+    SELECT status FROM "Lease" WHERE id = ${leaseId}::uuid FOR SHARE`;
+  return rows[0]?.status ?? null;
+}
+
+// The flat's ACTIVE or NOTICE lease (at most one, a unique index), or null. PRECONDITION: the
+// caller holds the Flat, so no other lease can go live meanwhile. If the lease is ending right
+// now, Postgres waits for that and checks the status again, and we get null.
+export async function lockLiveLeaseOfFlatForShare(
+  tx: Prisma.TransactionClient,
+  flatId: string,
+): Promise<string | null> {
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM "Lease"
+    WHERE "flatId" = ${flatId}::uuid AND status IN ('ACTIVE', 'NOTICE') FOR SHARE`;
+  return rows[0]?.id ?? null;
+}

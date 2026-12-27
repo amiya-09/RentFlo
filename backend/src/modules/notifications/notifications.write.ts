@@ -1,12 +1,14 @@
 import { z } from 'zod';
 import type { NotificationLog, Prisma } from '../../../generated/prisma/client.js';
+import type { ActorType, MaintenanceStatus } from '../../../generated/prisma/enums.js';
 import { issueAccountToken } from '../../lib/accountTokens.js';
 import { appUrl, tokenLink } from '../../lib/appLinks.js';
-import { dayLabel, daysFrom, monthLabel, todayIn } from '../../lib/dates.js';
+import { dayLabel, daysFrom, momentLabel, monthLabel, todayIn } from '../../lib/dates.js';
 import { formatRupees } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
 import { lockAccount } from '../../lib/tenantLocks.js';
 import { UNPAID_INVOICE_STATUSES } from '../invoices/invoices.rules.js';
+import { closesAt } from '../maintenance/maintenance.rules.js';
 
 // What each queued email says, written at the moment it's sent. The row holds only ids, so the
 // text can't be out of date: a reminder shows what is owed now, and one that isn't true any more
@@ -28,6 +30,7 @@ interface Context {
 
 const paymentData = z.object({ paymentId: z.uuid(), kind: z.enum(['PROBLEM', 'LATE']).optional() });
 const leaseData = z.object({ leaseId: z.uuid() });
+const eventData = z.object({ eventId: z.uuid() });
 
 function letter(name: string, paragraphs: (string | null)[], from: string): string {
   return [`Hello ${name},`, ...paragraphs.filter((p) => p !== null), from].join('\n\n');
@@ -339,6 +342,112 @@ async function writeLeaseEmail(row: Row, ctx: Context): Promise<WrittenEmail> {
   };
 }
 
+// ── Maintenance requests ──
+
+async function writeMaintenanceEmail(row: Row, ctx: Context): Promise<WrittenEmail> {
+  const { eventId } = eventData.parse(row.data);
+  const { request, ...event } = await prisma.maintenanceEvent.findUniqueOrThrow({
+    where: { id: eventId },
+    select: {
+      fromStatus: true,
+      toStatus: true,
+      note: true,
+      actorType: true,
+      createdAt: true,
+      actor: { select: { name: true } },
+      request: {
+        select: {
+          number: true,
+          title: true,
+          description: true,
+          priority: true,
+          vendorName: true,
+          vendorPhone: true,
+          scheduledFor: true,
+          building: { select: { name: true } },
+          flat: { select: { number: true } },
+        },
+      },
+    },
+  });
+  const where =
+    request.flat === null
+      ? request.building.name
+      : `flat ${request.flat.number}, ${request.building.name}`;
+  // The event's own words: by the time this goes out, the request may have moved on.
+  const [happened, details] = maintenanceNews(event, request, ctx);
+  const urgent = event.fromStatus === null && request.priority === 'URGENT' ? 'Urgent: ' : '';
+  return {
+    send: {
+      to: ctx.to,
+      subject: `${urgent}Request #${request.number} ${happened}: ${request.title}`,
+      text: letter(
+        ctx.name,
+        [`Request #${request.number}, "${request.title}", ${where}.`, ...details, appUrl()],
+        event.actorType === 'OWNER' ? ctx.businessName : 'RentFlo',
+      ),
+    },
+  };
+}
+
+interface MaintenanceNews {
+  fromStatus: string | null;
+  toStatus: MaintenanceStatus | null;
+  note: string | null;
+  createdAt: Date;
+  actorType: ActorType;
+  actor: { name: string } | null;
+}
+
+// What to call it in the subject, and the paragraphs that explain it.
+function maintenanceNews(
+  event: MaintenanceNews,
+  request: {
+    description: string;
+    vendorName: string | null;
+    vendorPhone: string | null;
+    scheduledFor: Date | null;
+  },
+  ctx: Context,
+): [string, (string | null)[]] {
+  const who = event.actorType === 'TENANT' ? (event.actor?.name ?? 'A tenant') : 'Your landlord';
+  switch (event.toStatus) {
+    case 'OPEN':
+      return event.fromStatus === null
+        ? ['raised', [`${who} raised it:`, request.description]]
+        : ['reopened', [`${who} says it isn't fixed:`, event.note]];
+    case 'IN_PROGRESS': {
+      const vendor = [request.vendorName, request.vendorPhone].filter((part) => part !== null);
+      return [
+        'in progress',
+        [
+          'Work on it has started.',
+          vendor.length > 0 ? `Who is coming: ${vendor.join(', ')}` : null,
+          request.scheduledFor === null
+            ? null
+            : `Planned for ${momentLabel(request.scheduledFor, ctx.timezone)}`,
+        ],
+      ];
+    }
+    case 'RESOLVED': {
+      const last = dayLabel(todayIn(ctx.timezone, closesAt(event.createdAt)));
+      return [
+        'resolved',
+        [
+          event.note,
+          `If it's fixed, please confirm it. If it isn't, reopen it before ${last}; after that it closes by itself.`,
+        ],
+      ];
+    }
+    case 'CLOSED':
+      return ['closed', [`${who} confirmed that it's done.`]];
+    case 'CANCELLED':
+      return ['cancelled', [`${who} cancelled it.`, event.note]];
+    case null:
+      throw new Error('Comments are never emailed');
+  }
+}
+
 // ── Accounts ──
 
 // Makes the one-time link. In a transaction holding the account's locks, so an email change or
@@ -467,11 +576,13 @@ export async function writeEmail(row: Row, now: Date): Promise<WrittenEmail> {
       return writeTokenEmail(row, ctx);
     case 'EMAIL_CHANGED':
       return writeEmailChanged(ctx);
-    // Sent while the Owner waits (tenantInvites.ts), so never queued; the other two are group F's.
-    case 'TENANT_INVITE':
     case 'MAINTENANCE_UPDATE':
+      return writeMaintenanceEmail(row, ctx);
     case 'ANNOUNCEMENT':
       throw new Error(`Nothing writes ${row.type} emails yet`);
+    // Sent while the Owner waits (tenantInvites.ts), so never queued.
+    case 'TENANT_INVITE':
+      throw new Error(`${row.type} emails are never queued`);
     default: {
       const unhandled: never = row.type;
       throw new Error(`Unhandled email type ${String(unhandled)}`);
