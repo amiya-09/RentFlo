@@ -19,6 +19,7 @@
     "smoke:f": "tsx src/smoke/groupF.ts",
     "smoke:g": "tsx src/smoke/groupG.ts",
     "smoke:h": "tsx src/smoke/groupH.ts",
+    "smoke:i": "tsx src/smoke/groupI.ts",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

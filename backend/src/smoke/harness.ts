@@ -41,6 +41,7 @@ export class Person {
   constructor(
     private readonly baseUrl: string,
     ip?: string,
+    private readonly origin = APP_URL,
   ) {
     Person.count += 1;
     this.ip = ip ?? `198.51.100.${Person.count}`;
@@ -50,7 +51,7 @@ export class Person {
     const res = await fetch(`${this.baseUrl}/api/v1${path}`, {
       method,
       headers: {
-        Origin: APP_URL,
+        Origin: this.origin,
         'X-Forwarded-For': this.ip,
         ...(body !== undefined && { 'Content-Type': 'application/json' }),
         ...(this.accessToken !== null && { Authorization: `Bearer ${this.accessToken}` }),
@@ -120,7 +121,7 @@ function daytimeZone(): string {
   return zones.find((zone) => hourIn(zone) >= 9 && hourIn(zone) < 23) ?? 'America/Los_Angeles';
 }
 
-async function freePort(): Promise<number> {
+export async function freePort(): Promise<number> {
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
@@ -130,7 +131,7 @@ async function freePort(): Promise<number> {
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function until<T>(what: string, find: () => Promise<T | undefined> | T | undefined) {
+export async function until<T>(what: string, find: () => Promise<T | undefined> | T | undefined) {
   for (const end = Date.now() + 45_000; Date.now() < end; await pause(100)) {
     const found = await find();
     if (found !== undefined) return found;
