@@ -15,8 +15,12 @@ export type ErrorCode =
   | 'NOT_FOUND' // no such record (or a malformed id, which can't match one)
   | 'EMAIL_TAKEN' // another user (tenant or Owner) already has this email
   | 'INVITE_NOT_ALLOWED' // tenant archived, login disabled, or already set a password (see message)
-  | 'GATEWAY_ERROR' // Razorpay didn't answer, or is having trouble → try again
-  | 'GATEWAY_BUSY' // Razorpay is rate-limiting us (its HTTP 429); nothing changed → wait Retry-After seconds, then try again (piece 38d)
+  | 'GATEWAY_ERROR' // Razorpay (or the file storage) didn't answer, or is having trouble → try again
+  | 'GATEWAY_BUSY' // Razorpay (or the file storage) is rate-limiting us; nothing changed → wait Retry-After seconds, then try again (piece 38d)
+  | 'FILES_NOT_SET_UP' // no Cloudinary account in the API's settings yet, so files can't be uploaded or opened
+  | 'UPLOAD_REFUSED' // the uploaded file isn't there, is the wrong type, too big, or was uploaded for something else → upload it again
+  | 'ALREADY_REGISTERED' // this upload was saved before → reload
+  | 'PHOTO_LIMIT' // the household already has 5 photos on this request
   | 'PAYMENT_REFUSED' // Razorpay won't create an order for this payment (e.g. above our account's maximum) → a smaller amount, or ask the Owner
   | 'EMAIL_SEND_FAILED' // the change was saved but the email provider failed → retry
   | 'INVALID_RESET_LINK' // password-reset link unknown, expired or used → ask for a new one
@@ -99,7 +103,8 @@ export class RateLimitedError extends AppError {
   }
 }
 
-// Razorpay didn't answer properly, and trying again may help (lib/razorpay.ts). 502 Bad
+// Razorpay (or Cloudinary, with its own message) didn't answer properly, and trying again may
+// help (lib/razorpay.ts). 502 Bad
 // Gateway: we're fine, a server we depend on isn't. A class of its own so a caller can tell it
 // from a bug with `instanceof`. The message says nothing about money: only the caller knows
 // whether any could have moved.

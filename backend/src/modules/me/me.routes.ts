@@ -4,6 +4,12 @@ import { requireAuth, requireRole } from '../../middleware/requireAuth.js';
 import { listMyAnnouncementsHandler } from '../announcements/announcements.controller.js';
 import { getMyCreditHandler } from '../credit/credit.controller.js';
 import { getMyDepositHandler } from '../deposits/deposits.controller.js';
+import {
+  attachMyPhotoHandler,
+  getMyDocumentLinkHandler,
+  listMyDocumentsHandler,
+  signMyUploadHandler,
+} from '../documents/documents.controller.js';
 import { getMyInvoiceHandler, listMyInvoicesHandler } from '../invoices/invoices.controller.js';
 import { getMyLeaseHandler, listMyLeasesHandler } from '../leases/leases.controller.js';
 import {
@@ -53,4 +59,8 @@ meRouter.post('/maintenance/:id/cancel', withdrawMyRequestHandler);
 meRouter.post('/maintenance/:id/confirm', confirmMyRequestHandler);
 meRouter.post('/maintenance/:id/reopen', reopenMyRequestHandler);
 meRouter.post('/maintenance/:id/comments', commentOnMyRequestHandler);
+meRouter.post('/maintenance/:id/attachments', attachMyPhotoHandler);
 meRouter.get('/announcements', listMyAnnouncementsHandler);
+meRouter.get('/documents', listMyDocumentsHandler);
+meRouter.post('/documents/upload-signature', signMyUploadHandler);
+meRouter.get('/documents/:id/url', getMyDocumentLinkHandler);

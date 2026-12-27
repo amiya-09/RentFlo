@@ -9,6 +9,12 @@ import type {
 } from '../../../generated/prisma/enums.js';
 import { toDateOnly } from '../../lib/dates.js';
 import {
+  attachmentsForOwner,
+  attachmentsForTenants,
+  toAttachment,
+  type Attachment,
+} from '../documents/documents.links.js';
+import {
   closesAt,
   ownerActions,
   tenantActions,
@@ -66,9 +72,13 @@ const detailFields = {
   events: timelineSelect,
 } satisfies Prisma.MaintenanceRequestSelect;
 
-export const myRequestDetailSelect = detailFields;
+export const myRequestDetailSelect = {
+  ...detailFields,
+  documents: attachmentsForTenants,
+} satisfies Prisma.MaintenanceRequestSelect;
 export const requestDetailSelect = {
   ...detailFields,
+  documents: attachmentsForOwner,
   expenses: {
     select: {
       id: true,
@@ -147,6 +157,8 @@ export interface RequestDetail extends RequestListItem {
   closedAt: Date | null;
   cancelledAt: Date | null;
   timeline: TimelineEntry[]; // oldest first
+  // Photos and papers, oldest first, each with a link that works for five minutes.
+  attachments: (Attachment & { visibleToTenant: boolean })[];
   expenses: {
     id: string;
     category: ExpenseCategory;
@@ -192,6 +204,10 @@ export function toRequestDetail(row: DetailRow): RequestDetail {
     closedAt: row.closedAt,
     cancelledAt: row.cancelledAt,
     timeline: row.events.map(toTimelineEntry),
+    attachments: row.documents.map((document) => ({
+      ...toAttachment(document),
+      visibleToTenant: document.visibleToTenant,
+    })),
     expenses: row.expenses.map((expense) => ({
       id: expense.id,
       category: expense.category,
@@ -230,6 +246,7 @@ export interface MyRequestDetail extends MyRequestListItem {
   closedAt: Date | null;
   cancelledAt: Date | null;
   timeline: (Omit<TimelineEntry, 'by'> & { by: TimelineEntry['by'] & { isMe: boolean } })[];
+  attachments: (Omit<Attachment, 'by'> & { by: Attachment['by'] & { isMe: boolean } })[];
 }
 
 export function toMyRequestListItem(row: ListRow, viewer: Viewer): MyRequestListItem {
@@ -256,6 +273,10 @@ export function toMyRequestDetail(row: MyDetailRow, viewer: Viewer): MyRequestDe
     timeline: row.events.map((event) => {
       const entry = toTimelineEntry(event);
       return { ...entry, by: { ...entry.by, isMe: event.actorUserId === viewer.userId } };
+    }),
+    attachments: row.documents.map((document) => {
+      const file = toAttachment(document);
+      return { ...file, by: { ...file.by, isMe: document.uploadedByUserId === viewer.userId } };
     }),
   };
 }

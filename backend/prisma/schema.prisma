@@ -470,12 +470,25 @@ model Lease {
   invoices            Invoice[] // 1:N — everything billed under this lease
   deposit             Deposit? // 1:1 — the deposit for this lease (absent when depositPaise = 0, unless created at move-out to settle credit)
   creditTransactions  CreditTransaction[] // 1:N — credit ledger (overpayments, credit notes)
-  documents           Document[] // 1:N — agreement PDF, signed copy
+  documents           Document[] // 1:N — signed copy
+  agreement           LeaseAgreement? // 1:1 — the agreement's text, frozen at activation
   maintenanceRequests MaintenanceRequest[] // 1:N — raised while this lease was live
   // + partial unique index (raw SQL): one ACTIVE/NOTICE lease per flat.
   // + partial unique index (raw SQL): one renewal per lease that isn't CANCELLED.
 
   @@index([flatId, status]) // "current lease of this flat", occupancy, flat archival guard
+}
+
+// What a lease's agreement says, word for word, as printed (group G). Written once, when the lease
+// is activated, and never changed: a name, an address or a setting edited later doesn't change
+// what was agreed. The PDF is drawn from it on request.
+model LeaseAgreement {
+  leaseId      String   @id @db.Uuid
+  content      Json // AgreementContent (leases.agreement.content.ts)
+  atActivation Boolean // false: the lease was activated before this table existed, and the text says so
+  createdAt    DateTime @default(now())
+
+  lease Lease @relation(fields: [leaseId], references: [id], onDelete: Restrict) // 1:1
 }
 
 // Join table: who is on a lease. Composite primary key → a tenant appears once per lease.

@@ -1,12 +1,16 @@
 import { env } from './config/env.js';
 import './config/mailEnv.js'; // the same check for the email settings
 import './config/razorpayEnv.js'; // only to check the keys at startup: exits if one is missing or live
+import { cloudinaryEnv } from './config/cloudinaryEnv.js';
 import { app } from './app.js';
 import { prisma } from './lib/prisma.js';
 import { redis } from './lib/redis.js';
 
 const server = app.listen(env.PORT, () => {
   console.log(`API listening on http://localhost:${env.PORT} (${env.NODE_ENV})`);
+  if (cloudinaryEnv === null) {
+    console.log('No CLOUDINARY_ settings: uploading and opening files is switched off.');
+  }
 });
 
 let shuttingDown = false;

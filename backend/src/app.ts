@@ -6,6 +6,7 @@ import { announcementsRouter } from './modules/announcements/announcements.route
 import { authRouter } from './modules/auth/auth.routes.js';
 import { dashboardRouter } from './modules/dashboard/dashboard.routes.js';
 import { depositsRouter } from './modules/deposits/deposits.routes.js';
+import { documentsRouter } from './modules/documents/documents.routes.js';
 import { expensesRouter } from './modules/expenses/expenses.routes.js';
 import { healthRouter } from './modules/health/health.routes.js';
 import { invoicesRouter } from './modules/invoices/invoices.routes.js';
@@ -55,6 +56,7 @@ apiV1.use('/dashboard', dashboardRouter);
 apiV1.use('/maintenance', maintenanceRouter);
 apiV1.use('/expenses', expensesRouter);
 apiV1.use('/announcements', announcementsRouter);
+apiV1.use('/documents', documentsRouter);
 apiV1.use('/me', meRouter); // the tenant portal
 app.use('/api/v1', apiV1);
 

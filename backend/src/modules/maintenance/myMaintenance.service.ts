@@ -128,6 +128,39 @@ export async function createMyRequest(
   return { request: await getMyRequest(me, raised.id), created: raised.created };
 }
 
+// Locks a request of this tenant's household, and refuses unless they may do `action` to it now.
+// Photos (myDocuments.service.ts) go through it too.
+export async function lockMyRequest(
+  tx: Prisma.TransactionClient,
+  me: Me,
+  id: string,
+  action: TenantAction,
+): Promise<LockedRequest> {
+  // Whose it is comes first, and never changes: a request keeps its lease, a lease its roster.
+  const { household } = await viewerOf(tx, me);
+  const mine = await tx.maintenanceRequest.count({
+    where: { AND: [{ id }, myRequestWhere(household)] },
+  });
+  if (mine === 0) {
+    throw notFound('Request');
+  }
+  const request = await lockRequest(tx, id);
+  const lives = request.leaseId !== null && household.get(request.leaseId) === true;
+  if (!tenantActions(request, lives, new Date()).includes(action)) {
+    const tooLate = action === 'REOPEN' && request.status === 'RESOLVED';
+    throw notAllowed(
+      request,
+      action,
+      !lives
+        ? 'You no longer live here, so you can only read this request.'
+        : tooLate
+          ? `Request #${request.number} was resolved more than 7 days ago. Raise a new one.`
+          : undefined,
+    );
+  }
+  return request;
+}
+
 async function act(
   me: Me,
   id: string,
@@ -135,28 +168,7 @@ async function act(
   work: (tx: Prisma.TransactionClient, request: LockedRequest, actor: Actor) => Promise<unknown>,
 ): Promise<MyRequestDetail> {
   await prisma.$transaction(async (tx) => {
-    // Whose it is comes first, and never changes: a request keeps its lease, a lease its roster.
-    const { household } = await viewerOf(tx, me);
-    const mine = await tx.maintenanceRequest.count({
-      where: { AND: [{ id }, myRequestWhere(household)] },
-    });
-    if (mine === 0) {
-      throw notFound('Request');
-    }
-    const request = await lockRequest(tx, id);
-    const lives = request.leaseId !== null && household.get(request.leaseId) === true;
-    if (!tenantActions(request, lives, new Date()).includes(action)) {
-      const tooLate = action === 'REOPEN' && request.status === 'RESOLVED';
-      throw notAllowed(
-        request,
-        action,
-        !lives
-          ? 'You no longer live here, so you can only read this request.'
-          : tooLate
-            ? `Request #${request.number} was resolved more than 7 days ago. Raise a new one.`
-            : undefined,
-      );
-    }
+    const request = await lockMyRequest(tx, me, id, action);
     await work(tx, request, { type: 'TENANT', userId: me.userId });
   });
   return getMyRequest(me, id);
