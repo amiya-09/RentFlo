@@ -63,11 +63,13 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 - Remote: **https://github.com/amiya-09/RentFlo.git**, branch `main`.
 - Local path `~/Developer/RentFlo`. Never put the repo in iCloud Drive or a synced folder (iCloud eviction once hung npm, tsc and node).
 - Docker Desktop must be running for `npm test` (Postgres on host port 5433, Redis).
-- **Two processes since piece 23:** `npm run dev` (the API) and **`npm run worker`** (the BullMQ worker for billing and, since 34b, online payments; `src/worker.ts`), each in its own terminal from `backend/`. The worker needs only `NODE_ENV`, `DATABASE_URL`, `REDIS_URL` (`src/config/coreEnv.ts`) and the two `RAZORPAY_KEY_…` values (`razorpayEnv.ts`); the rest of `.env` is API-only. It registers one hourly schedule (:30 IST) in Redis and bills the current month once the Owner's generation day has come (ARCHITECTURE §4.5).
+- **Two processes since piece 23:** `npm run dev` (the API) and **`npm run worker`** (the BullMQ worker for billing, online payments since 34b and emails since group E; `src/worker.ts`), each in its own terminal from `backend/`. The worker needs only `NODE_ENV`, `DATABASE_URL`, `REDIS_URL` (`src/config/coreEnv.ts`), the two `RAZORPAY_KEY_…` values (`razorpayEnv.ts`) and, since group E, `APP_URL`, `SEND_REAL_EMAILS`, `RESEND_API_KEY` and `EMAIL_FROM` (`mailEnv.ts`; in development only `APP_URL` matters, and it has a default); the rest of `.env` is API-only. In development it prints every email it would send. For billing it registers one hourly schedule (:30 IST) in Redis and bills the current month once the Owner's generation day has come (ARCHITECTURE §4.5).
 
 ## 3. Status
 
 **Phases 1 to 5 are complete, backend only: Auth, Property and tenants, Leases without money, Billing (pieces 18–28) and Online payments (pieces 30–38). Tests: 1362 (120 files), with 39b's, `captureRefund`'s and the dashboard's.**
+
+**The rest of the backend (decided 2026-12-27) is built in five groups, E to I, before any more frontend.** The plan was approved once; each group ends with a report and one commit command per piece, and a **smoke script** takes the place of a click-through. **Group E is done** (emails, passwords, email change, login limits). Tests with it: 1495 (133 files), and `npm run smoke:e` (60 checks). **Next: group F** (maintenance, expenses, announcements), then G (documents, agreement PDF, Hindi names on receipts), H (analytics, reports, logs, failed webhooks, request ids for charges and credit notes), I (production build, deployment setup, README). Prisma stays on 7: version 8 is a rewrite with a different client.
 
 **The Owner UI track (frontend) is complete: 39a, 39b, 40, 41, group A (42 and 43), group B (44 to 46, leases), group C (47 to 49, money) and group D (50 and 51, the home page's counts). The whole Owner path can be shown, from login to refund (the demo script below).** Frontend tests: 750 (55 files).
 
@@ -211,14 +213,25 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 50b (backend) | `GET /dashboard`: nine counts, each its list's own filter, from one snapshot | `feat(dashboard): count what needs the owner` | 717 |
 | 51 | Home's "Needs attention", each count linked to its list; the Refunds page; the leases views "Rent not billed" and "Renewals to activate" | `feat(frontend): what needs attention, and all refunds` | 750 |
 
+**The rest of the backend, group E (tests: 1495):**
+
+| Piece | What | Commit |
+|---|---|---|
+| 52 | The email queue: NotificationLog rows written with the change, sent by the worker through Resend or the console, with retries; the morning's reminders and the Owner's alerts. Migration `20261227120000_email_queue` | `feat(emails): queue emails in the database and send them from the worker` |
+| 53 | Login limits per email and address, IPv6 by /64 | `feat(auth): stop strangers locking a login` |
+| 54 | Reset links, reset, change password; breached passwords refused; a tenant's email change with a confirm link; `/me/profile`; `error.tenant` in `EMAIL_TAKEN` | `feat(auth): reset and change passwords, and a tenant's email` |
+| 55 | New-invoice emails, receipts, "an online payment needs you", and the manual reminder | `feat(emails): announce invoices, send receipts, remind by hand` |
+| 56 | The smoke script, docs | `test(smoke): walk group e over http, and update the docs` |
+
+**Smoke scripts** (`backend/src/smoke/`): `npm run smoke:e` starts the real API and worker on a new database, its own Redis container and a fake Resend, Have I Been Pwned and Razorpay, walks the group's main flows over HTTP and prints pass or fail (about a minute). It needs Docker with `docker compose up`, reads no `.env`, and cleans up after itself. `harness.ts` is shared by the later groups.
+
 **Demo script (the Owner's path):** log in → add a building, a floor and a flat → add a tenant with an invite → new lease for the flat → activate (deposit and first rent are billed) → open the rent invoice, record a payment, download the receipt → raise a charge → end the lease → settle the deposit: deduct the charge, refund the rest by hand, settle.
 
 **Next:**
 - **Phase 5 is complete with 38d,** and the real refund run is done (2026-12-23, §9). Its one finding, Razorpay's HTTP 429, is fixed in 38d.
 - **Owner UI track (decided 2026-12-09, planned 2026-12-23):** the Owner UI for the MVP demo, driven by `allowedActions`, `warnings` and `error.details`. The design is in ARCHITECTURE §8.
 - **How the UI is built since 42 (fast mode, decided 2026-12-24):** one plan per area, approved once, then the whole group is built. Claude runs the frontend tests, typecheck, lint, format:check and build, and never commits: the report at the end of a group has the test counts, the decisions needed, one click-through list and one commit command per piece. Mutants and race tests only for logic and money. HANDOFF is updated once per group. Claude stops early only for a new library, a backend change, an API gap or anything that could cost money.
-- **Groups:** A = 42–43 (done); B = 44–46, leases (done); C = 47–49, invoices, payments, deposits and refunds (done); D = 50–51, dashboard counts (done). **Next: plan the next areas the same way** (the tenant portal's screens first: the real Razorpay runs in §9 wait for them). Nothing moves to "future work": Phases 6–10 and every open item will be built.
-- Tenant email change is a later piece.
+- **UI groups:** A = 42–43 (done); B = 44–46, leases (done); C = 47–49, invoices, payments, deposits and refunds (done); D = 50–51, dashboard counts (done). **The tenant portal's screens come after the backend groups E to I** (the real Razorpay runs in §9 wait for them). Nothing moves to "future work": Phases 6–10 and every open item will be built.
 
 ## 4. Auth design, pieces 1–7 (short)
 
@@ -229,7 +242,8 @@ Details and reasons are in ARCHITECTURE §5 (Auth, Tenants) and §6.
 - **Families and rotation:** one family per device login. An atomic Lua script returns OK / RACE / REUSE / INVALID / REVOKED, with a 10-second grace window for double-submits; reuse outside it revokes the family.
 - **Login:** scrypt (N=2^15), a dummy hash for unknown emails so timing matches, uniform 401 `INVALID_CREDENTIALS`, 403 `LOGIN_DISABLED` only after a correct password, `Cache-Control: no-store` on token responses.
 - **Rate limits** (Redis fixed windows: `MULTI INCR` + `EXPIRE NX` + `TTL`, 429 `RATE_LIMITED` with `Retry-After`):
-  - login: 20 per IP and 10 per email per 15 minutes (the email count resets on success);
+  - login, per 15 minutes: 20 per IP, 10 per email from one IP, 100 per email overall (the two email counts reset on success). An IPv6 address counts as its /64, everywhere;
+  - password reset requests: 10 per IP and 3 per email per hour; links 10 per IP, password changes 10 per user, per 15 minutes; email changes 5 per tenant per hour (group E);
   - invite accept: 10 per IP per 15 minutes;
   - invite re-send: 5 per tenant per hour;
   - checkout: 10 per tenant per 15 minutes, counted only when it reaches Razorpay (piece 35a);
@@ -240,7 +254,8 @@ Details and reasons are in ARCHITECTURE §5 (Auth, Tenants) and §6.
   - Owner-only. A tenant and its user are created in one transaction; a duplicate email gives 409 `EMAIL_TAKEN`.
   - Invite token: 32 bytes base64url, only the SHA-256 stored, 7-day expiry, single use. The link puts the token in the URL fragment (`/accept-invite#token=…`).
   - A re-send runs under the Tenant row lock and expires older links.
-  - Email is sent after the commit through a Mailer strategy: console in dev; production refuses to start until Resend exists.
+  - Email is sent after the commit through a Mailer strategy: console in dev, Resend in production (group E; ARCHITECTURE §4.3).
+- **Passwords and email changes (group E):** ARCHITECTURE §5 "Passwords" and "Changing a tenant's email". Forgot answers before it looks anything up; reset revokes the sessions before it commits; `startSession` checks the password hash again, so a login in flight can't outlive a reset.
 - **Accept invite (piece 7):**
   - A cheap read-only pre-check first, so junk tokens never reach scrypt. scrypt runs outside the transaction.
   - Then one transaction: lock the Tenant, conditional claim (`usedAt IS NULL AND expiresAt > now`), checks, set the password, expire other live invites. Then `startSession`, the same as login.
@@ -562,8 +577,15 @@ Details and reasons are in ARCHITECTURE §1 (locks, "today", money), §2.4–2.7
 - A tuple as a return type, `[id: string, release: () => void]`: the caller names the two parts itself, and the labels only document them (`useRequestId`, 48)
 - A union of bodies, `{ requestId; amountPaise } & ({ method: 'UPI' | …; paidOn; … } | { method: 'RAZORPAY'; sourcePaymentId })`: a body that mixes the fields of both doesn't type-check (`RefundBody`, `src/api/refunds.ts`, 49)
 - `'status' in view ? { status: view.status } : {}`: `in` narrows a union to the members that have the key (`DepositsPage`, 49)
+- `Parameters<typeof f>[0]['data']`: the type of a field in a function's first argument, when the library doesn't export it by name (`finish` in `notifications.send.ts`, group E)
+- A union of two shapes without a `kind` field, `{ send: … } | { skip: string }`: `'skip' in email` tells them apart (`WrittenEmail`, group E)
 
 ## 9. Open items and known risks
+
+**Screens still to be built (the backend is ready):**
+- *Group E, public:* `/reset-password` and `/confirm-email` (read the token from the fragment, remove it from the address, post it, as `/accept-invite` does), and "Forgot password?" on the login page. Show the server's message as it is: it also tells invited tenants to ask for a new invite. **Emails already link to the first two pages, so until they exist those links lead nowhere.**
+- *Group E, Owner:* change my password; change a tenant's email (`pendingEmail` on the tenant page, "Send a new invite" when `cancelledInvites` > 0); "Send a reminder" on an unpaid invoice (409 `ALREADY_REMINDED`); "Unarchive" or a link beside `EMAIL_TAKEN`, from `error.tenant`.
+- *Group E, tenant portal:* my profile (phone and emergency contact), change my password.
 
 From ARCHITECTURE §6 (read it for the full list).
 
@@ -630,7 +652,6 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
 - **To be checked: a real run of group C's Razorpay refund screens**, together with the "Check payment" run above, once the tenant portal can pay. A refund of a deposit through Razorpay, more than the payment has left refused, and Requested, Pending or Processed on the statement; "Check refund"; the worker finishing a Pending refund by itself; and the webhook doing the same through the tunnel. So far only the tests, with a fake Razorpay, have done this.
 - **To be built: request ids for charges and credit notes in the API** (`POST /invoices`, `POST /invoices/:id/credit-notes`), as payments, deductions and refunds have. Today, after a lost answer, a repeat would be a second real charge or credit note, so the screen keeps its button off until the Owner has looked (piece 47). With an id the repeat gets the first one back. Backend first (a unique column on each, so a migration), then the two forms.
 - **To be built: webhook messages that failed, where the Owner can see them** (`WebhookEvent.error`). Suggested place: a "Razorpay messages with a problem" part of the System status page, with a list (when, what kind, the error, the payment or refund it's about) and "dealt with" on each, and a card on Home counting the ones not dealt with. Without "dealt with" the count could never go down, the reason late payments aren't counted. So it needs a migration (when and by whom), a list endpoint and the count, planned together.
-- **To be built: the tenant's id in the `EMAIL_TAKEN` refusal, then an "Unarchive" button on the tenant form** (decided 2026-12-26). Today the form links to a search for that email, archived tenants included. First the backend: the refusal says which tenant has the email and whether they're archived. Then the frontend: the button beside the message under the email.
 - **Owner UI track (decided 2026-12-09): the backend goes through Phase 5 (leases, billing, payments) first, then the Owner UI for the MVP demo in one pass.**
 - **The deployment must ship `backend/assets/` (piece 36).** The receipt fonts are there, and `tsc` copies no assets. `lib/pdf.ts` finds the nearest `assets/fonts` at or above its own folder, so either keep `assets/` beside `dist/` or copy it into `dist/`. Both were tried with a real build (`tsc --noEmit false --outDir dist`). Without it the API stops at startup with "No assets/fonts folder above …". Keep `OFL.txt` with the fonts: the licence asks for it. There's no build script yet; `npm start` runs `tsx`. A bundler would put everything in one file: the fonts still have to be shipped.
 - **Production must restart the API and the worker automatically (decided 2026-12-20).** An uncaught error stops a Node process, and it stays down until something starts it again. Use whatever the host offers (a restart policy in Docker, systemd or the platform), for both processes, with an alert on repeated restarts. **Don't add an `uncaughtException` handler that keeps running:** after an unknown error the state can't be trusted (open transactions, held locks, half-sent answers), so stopping and starting clean is the safe answer. Little is lost: open transactions roll back, the caller can send the request again, and the next scheduled job catches up. This is what limits the next bug like the `body-parser` one: one gzip request, without a login, stopped the API (GHSA-27r3-jxmh-p828, fixed; test in `src/app.test.ts`).
@@ -640,11 +661,7 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
   - **No fix in range:** 7.10.1 is the newest Prisma 7 (no stable 7.11), and the only fix is **Prisma 8.0.1** (a major version, released 2026-12-22), which is what `npm audit fix --force` would install. **Plan Prisma 8 as its own piece before the first deployment** (decided 2026-12-23), once 8.x is at least 7 days old; it changes the CLI, the client and the generator, so it needs the full test suite. Never `--force`.
   - For updates, skip versions under 7 days old (`npm update <packages> --before=<date>`), because hijacked releases are usually found within days.
 - **Frontend `npm audit`: 0 (2026-12-23).** The 9 findings from the scaffold's lockfile were fixed in range: `vite` 8.4.4 (was 8.3.4; the critical one: remote code execution through a dev server reachable from the network), `react-router-dom` and `react-router` 7.18.7 (two server-side-rendering bugs, which this app doesn't use), `shadcn` 4.24.1 (its own `zod` 3, `ts-morph` and `minimatch`).
-- **Resend must exist before the first deploy.** In production `createMailer` throws at startup, on purpose.
-- **Login lockout:** anyone who knows an email can lock that login for 15 minutes. Planned fix: a stricter per-(email+IP) limit plus a higher per-email limit as the botnet cap.
-- **IPv6 gap:** limits count per address, not per /64, so an IPv6 attacker can rotate addresses. Fix if needed: bucket by /64.
-- **Breached-password check** (HaveIBeenPwned range API): open item 6. It needs my OK because it's an external call.
-- **Tenant email change** is a later piece. It is also the fix for a typo'd email stuck on an archived tenant, since there is no tenant hard delete.
+- **Before the first deploy, Resend needs a verified domain,** then `RESEND_API_KEY` and `EMAIL_FROM` in production. Without them neither process starts.
 - **Tenant search scans the table** (`ILIKE '%x%'`). Fine at this scale; a `pg_trgm` index if it ever matters.
 - **Test helpers:** older test files keep local copies of `track` / `pauseAfter`; move them to `src/test/raceHelpers.ts` in a later refactor (the lease tests already use it).
 - **For the future frontend** (what 39a–49 already do is removed from this list):

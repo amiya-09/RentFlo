@@ -44,6 +44,7 @@ Contents
 | The lease's other invoices and payments (credit applied, a deposit invoice closed) | Only a transaction that holds this Lease | No. Two can't hold it at once. Breaking the rule is what R-ctr shows (§5). |
 | The lease's Deposit row (a collection, the settlement, the sweep) | Only a transaction that holds this Lease | No, as above. Tenant archive reads deposits without locking them. |
 | A unique index entry another transaction has just inserted | Document numbers: the holder of the same Counter row. Rent month and `Deposit.leaseId`: a writer of this lease. `Payment.razorpayPaymentId` (piece 31b): also a writer of this lease, because a Razorpay payment belongs to one order, so to one of our payments. `Payment.requestId`: possibly a payment on another lease, or a deposit deduction | No. The first three are already queued. A recorded payment took the RECEIPT row first, and a refund (piece 27c, `DepositTransaction.requestId` and `CreditTransaction.requestId`) the REFUND row, and held it to its commit, so its entry is final by the time this one inserts. A deduction (piece 27b) inserts its `requestId` **without** holding a Counter, but after that insert it only writes rows of its own lease, whose lock it already holds, so it never waits on anyone: whoever waits on its entry always gets through. |
+| The recipient's User row (KEY SHARE from `NotificationLog.userId`, group E) | A change of that tenant's email: `User.email` is unique, so updating it blocks new rows that point at the User | No. `recordPayment`, `applyCapturedPayment` and `issueInvoice` take it (`lockTenantRecipient`, `lockLeaseRecipients`) after the Lease and **before** the Counter. So they may wait for an email change, but nobody queues behind them for a number meanwhile. The email change holds Tenant → User and never wants a Lease or a Counter, so there's no circle (races R-mailpay, R-mailbill, R-mailact, §4.3). The Owner's User row never changes its email |
 | The payer's Tenant row (KEY SHARE from `paidByTenantId`) | A tenant archive or edit | No. `recordPayment` and checkout (`storePayment`, piece 35a, race R-payarchon) take it before the Lease. Credit payments have no payer. `applyCapturedPayment` and `failPendingPayment` (piece 31b) never want it: they update a payment and leave `paidByTenantId` alone, and Postgres checks a foreign key only when its column changes (race R-caparch, §5). |
 | The audit row | — | No. `AuditLog` has no foreign keys, on purpose. |
 | **Another Counter row** (`end`: CREDIT_NOTE, then INVOICE) | Anyone issuing that kind | **Yes, and it's the only wait.** It's always for a *later* key. Whoever holds that row can itself only wait for a later one still, so a chain of waits always moves forward and ends: it can't come back round to its start. |
@@ -111,7 +112,7 @@ Standalone tables: `AppSettings` (singleton), `WebhookEvent`, `Counter`, `AuditL
 | Relation | Type | Meaning |
 |---|---|---|
 | User → Tenant | 1:1 optional | Only TENANT users have a profile. Name, email and phone stay on User, so login data lives in one place. |
-| User → AuthToken | 1:N | Invite and password-reset tokens (stored hashed, single-use). |
+| User → AuthToken | 1:N | Invite, password-reset and email-change tokens (stored hashed, single-use). |
 | Building → Floor | 1:N | A building has floors. A floor belongs to exactly one building. |
 | Floor → Flat | 1:N | A floor has flats. There's no `buildingId` on Flat: Floor → Building can't change, and the extra join is negligible at this scale. |
 | Flat → Lease | 1:N | A flat's full rental history. At most one live lease at a time (partial unique index). |
@@ -202,6 +203,7 @@ Postgres creates indexes for primary keys and `@unique` automatically, but **not
 | `NotificationLog.dedupeKey` unique | A retried reminder job can't email twice. |
 | `NotificationLog(userId, createdAt)` | "What did we send this person?" |
 | `NotificationLog(invoiceId)` | Reminder history on the invoice page. |
+| `NotificationLog(status, nextAttemptAt)` | "Which emails are due now?", asked every 10 seconds (group E). |
 | `WebhookEvent(provider, eventId)` unique | Webhook idempotency. A duplicate delivery hits the constraint and is acknowledged without reprocessing. |
 | `AuditLog(entityType, entityId, createdAt)` | History of one record. |
 | `AuditLog(createdAt)` | Owner's audit feed. |
@@ -441,6 +443,8 @@ A trigger could enforce these in the database, but it would hide business logic 
   - **`RazorpayRefund_one_capture_refund`** is the only guard a capture problem's refund has, since no ledger row and no balance stands in its way. A refund of credit or deposit is limited by its ledger (27c's caps under the Lease lock), so the index leaves those alone.
   - **What a CHECK can't see, `expectLedgerConsistent` checks after every money test** (`src/test/invoiceHelpers.ts`): every RAZORPAY refund row has its RazorpayRefund for the same amount, and is undone (a REFUND_REVERSAL or a REFUND_RETURN) exactly once when FAILED and never otherwise.
   - **CHECK mutants:** 19, each swapped for a looser (or one stricter) version on a scratch database, the test run, the original restored and the catalog compared: all caught.
+- Migration `20261227120000_email_queue` (group E) is hand-written: `attempts`, `nextAttemptAt`, `toEmail` and `data` on NotificationLog, `newEmail` on AuthToken, new enum values and two CHECKs. One file although it adds enum values, because the CHECKs compare them as text (`"type"::text = …`). Tests: `notifications.constraints.test.ts`.
+  - **`NotificationLog_state`:** SENT ⇔ it has a time; FAILED or SKIPPED says why. **`AuthToken_new_email`:** a link has a new address exactly when it confirms one.
 - **Use `migrate diff` for this check.** `migrate dev --create-only --name x` *always* writes a migration file, even an empty one, so an empty file is not a sign of drift.
 
 ### 2.6 Roommates (LeaseTenant)
@@ -599,7 +603,7 @@ The proration adjustment is calculated as `prorated − rent`, where `prorated =
 Conventions for all five machines:
 - Each transition is a **named service function** (`activateLease`, `voidInvoice`, …) with its own API endpoint. There's no generic `PATCH {status}`.
 - Each function checks the current state with a conditional update, `UPDATE … WHERE id = $1 AND status = 'EXPECTED'`. If 0 rows change, someone else moved the record first, and the API returns 409 Conflict. **Equivalent, and used by the lease edits (piece 14):** lock the row `FOR UPDATE`, then check its status. Nobody can change the status between that read and our write, and one read also tells 404 apart from a wrong status, so the message can name the current status (409 `INVALID_STATUS`).
-- Side effects that touch the database (invoices, ledger rows, audit) run in the **same transaction**. Emails and cache invalidation run **after commit**, through BullMQ.
+- Side effects that touch the database (invoices, ledger rows, audit) run in the **same transaction**. Emails are **queued** in it too and sent afterwards by the worker (§4.3). Cache invalidation runs **after commit**.
 
 ### 3.1 Lease
 
@@ -788,16 +792,37 @@ totalPaise  = prorated
 | Job | Schedule | What it does | Idempotency |
 |---|---|---|---|
 | `monthly-billing` on queue `billing` (piece 23, §4.5) | Hourly at :30 (first run of the day 00:30) | If the Owner's today ≥ `invoiceGenerationDay`, call `ensureRentInvoice` for every ACTIVE/NOTICE lease still missing a RENT invoice for the **current month only**, one transaction per lease, a failing lease isolated. Running hourly means a missed run (worker down, restart) is caught up within the hour, any day of the month. Earlier months are generated from the lease page (piece 21). Credit waiting on the lease pays the new invoice (`issueInvoice`, piece 24). | Lease `FOR UPDATE` + `ensureRentInvoice`'s read under it; unique `(leaseId, type, periodStart)` as the backstop |
-| `reminders.send` | Daily 09:00 | For unpaid invoices with offsets Issued / D0 / D+3 / D+7: insert one NotificationLog **per lease member**, then enqueue the emails. On D+7, also send the Owner the overdue digest. | Unique `dedupeKey` (includes the recipient) |
+| `daily-emails` on queue `emails` (group E, §4.3) | Every 10 min, and when the worker starts | From 09:00 in the Owner's time zone, queues the day's emails: the reminders of D0, D+3 and D+7 to **every lease member**; to the Owner the overdue digest (on a day some invoice becomes 7 days late), leases ending within 30 days that aren't being renewed, and passed move-out dates. Before 09:00 it does nothing. A worker that was down at 09:00 catches up the same day; a day missed altogether stays missed | Unique `dedupeKey` (invoice or lease, kind, recipient; for a lease also the date) |
 | `reconcile-pending` on queue `payments` (piece 34b, §4.6) | Every 15 min | PENDING online payments older than 10 min: ask Razorpay. Captured → `applyCapturedPayment`. Nothing after 30 min → FAILED (reservation released). Approved by the bank, or no answer: released after 60 min. | Same function as the webhook |
 | `reconcile-refunds` on queue `payments` (piece 38b, §5 "Refunds through Razorpay") | Every 15 min | Refunds through Razorpay not finished yet. REQUESTED older than 2 min: look in Razorpay's list of the payment's refunds (by our key); found → finish it from what Razorpay says; none → send again with the **same** idempotency key. PENDING older than 60 min: find it in that list and finish it. One that throws is counted and logged; the others go on. **Since 38d:** a 429 stops the run and pauses the poll (15, 30, then 60 minutes); no answer and 429 don't fail the job, and an error line says when either lasts an hour (§5 "Rate limits and silence"). | Same function as the webhook (`finishRazorpayRefund`); the key makes a second send a no-op at Razorpay |
 | `recheck-failed` on queue `payments` (piece 34b, §4.6) | Daily 03:00 | FAILED online payments of the last 7 days, flagged ones included: a late capture whose webhook was also lost is applied here. | Same function as the webhook; a flagged payment is never applied |
 | `maintenance.auto-close` | Daily 02:00 | RESOLVED requests with `resolvedAt` more than 7 days ago → CLOSED (actor SYSTEM). | Conditional update on status |
-| `leases.expiry-alerts` | Daily 08:00 | Leases with `endDate` 30 days away, and NOTICE leases past `moveOutDate` → Owner email. | `dedupeKey` |
-| `email.send` | On demand (queue) | Sends through Resend with retries and backoff. Updates NotificationLog status. | NotificationLog row is already unique |
+| `send-emails` on queue `emails` (group E, §4.3) | Every 10 s | Sends the NotificationLog rows that are due, up to 200 a run | A row is claimed by one conditional update; Resend's idempotency key is the row's id |
 
-### 4.3 Event-driven work (after commit)
-Payment succeeded → receipt email to the payer and analytics cache invalidation. Invoice issued → email to all members. Maintenance transition → email to the other party. Announcement published → email to tenants in scope.
+### 4.3 Emails: the queue in the database (group E)
+
+**Written with the change, sent afterwards** (the "transactional outbox" pattern). Whatever needs an email writes a NotificationLog row in its own transaction (`queueEmails`, `src/lib/emailQueue.ts`); the worker sends the rows (`src/modules/notifications/`). So a rolled-back payment has no receipt, and a committed one can't lose its receipt because the server stopped a moment later. An email sent "after the commit" has exactly that gap, and one sent inside the transaction would hold its locks while Resend answers. Invites are the exception: they're sent while the Owner waits, who sees at once if it failed.
+
+| Email | To | When |
+|---|---|---|
+| New invoice (`INVOICE_ISSUED`) | every member | the next 09:00 (SPEC rule 3) |
+| D0, D+3, D+7 | every member | 09:00 |
+| Manual reminder | every member | at once, once per invoice and day |
+| Receipt (`PAYMENT_RECEIVED`) | whoever paid | at once |
+| Overdue digest, lease ending, move-out date passed | the Owner | 09:00 |
+| An online payment needs a look (`PAYMENT_NEEDS_ATTENTION`) | the Owner | at once: a capture that doesn't match, or one that came late and became credit |
+| Reset link, confirm link, "address no longer used" | see §5 | at once |
+
+- **A row holds ids, not text.** The text is written when it's sent, from what is true then, so an invoice paid overnight is `SKIPPED`, not chased. Nothing private is copied into the log, and one-time tokens are made at that moment too: only their SHA-256 is ever stored.
+- **An email never stops the money.** Rows inside money transactions are written in `attempt` (`src/lib/savepoint.ts`): a failure undoes the email alone and is logged. In Postgres a caught error isn't enough, because the failed statement has already spoiled the transaction; the savepoint is what makes it usable again.
+- **Locks:** the recipients' User rows, `FOR KEY SHARE`, before any Counter (§1).
+- **Never twice, never lost, as far as possible.** Claiming a row moves its `nextAttemptAt` 10 minutes on, in one update that also checks `attempts`, so of several workers one gets it and no lock is held while Resend answers. A worker that dies in between leaves the row to come up again, and Resend recognises the key and sends nothing. Emails with a one-time link get a new link on each try, so in that rare case two arrive, and both links work until one is used.
+- **Retries:** after 1, 5, 30, 120, 360 and 720 minutes, then `FAILED`. An address Resend refuses fails at once. A rate limit or a used-up daily allowance (100 a day on the free plan) isn't the email's fault: the try doesn't count and everything waits, until the time Resend gives or the next UTC day. A wrong key stops the run.
+- **`Mailer`** (`src/lib/mailer.ts`, Strategy): the console, or Resend by plain `fetch`. **Development always prints to the console, even with a key set,** unless `SEND_REAL_EMAILS=true`: a dev database has made-up addresses that may be somebody's. Production always sends, and needs `RESEND_API_KEY`, `EMAIL_FROM` and an https `APP_URL` to start. Tests never send. Both processes check this at startup (`config/mailEnv.ts`).
+- **Plain text only,** so nothing a tenant typed has to be made safe for HTML.
+- **Races** (`notifications.money.test.ts`, `notifications.send.test.ts`; 10/10 on the real code, and each mutant named here fails 10/10): **R-mailpay**, a capture waits for its payer's email change while another tenant's payment goes through (mutant: without the lock before the Counter the second one waits too). **R-mailbill**, the same for an invoice. **R-mailact**, an activation and an email change both finish in either order. Three workers at once send each email once (mutant: the claim without `attempts`).
+
+**Still to come:** maintenance transitions → email to the other party, announcement published → email to tenants in scope (group F).
 
 The analytics cache uses cache-aside keys like `analytics:summary:2026-10`, deleted on payment, invoice, credit, expense or lease events.
 
@@ -930,10 +955,11 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 | POST | /auth/logout | Cookie | End this device's session (family) and clear the cookie |
 | POST | /auth/logout-all | Any | End every session the user has, audited as `LOGOUT_ALL` |
 | POST | /auth/invite/accept | Public | Token + new password → activates the tenant account and logs them in (same response as login). **Built (piece 7)** |
-| POST | /auth/password/forgot | Public | Email a reset link (always 200, so it doesn't reveal which emails exist) |
-| POST | /auth/password/reset | Public | Token + new password. Revokes all sessions. |
+| POST | /auth/password/forgot | Public | `{ email }`. Emails a reset link. Always the same 200, so it doesn't reveal which emails exist. **Built (group E)** |
+| POST | /auth/password/reset | Public | `{ token, password }` → 204. Ends every session. **Built (group E)** |
+| POST | /auth/email/confirm | Public | `{ token }` → 204: a tenant confirms their new address (§5 "Changing a tenant's email"). **Built (group E)** |
 | GET | /auth/me | Any | Current user + role |
-| PATCH | /auth/me/password | Any | Change password (requires the current one) |
+| PATCH | /auth/me/password | Any | `{ currentPassword, newPassword }` → 204. Ends the other sessions. **Built (group E)** |
 
 **Access tokens** (`src/lib/jwt.ts`, `src/middleware/requireAuth.ts`)
 - HS256 JWT signed with `JWT_ACCESS_SECRET` (32+ chars), valid 15 minutes. Claims: `sub` (user id), `role`, `iss=rentflo-api`, `aud=rentflo-app`, `iat`, `exp`.
@@ -955,7 +981,11 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 | `SESSION_EXPIRED` | 401 | From `/auth/refresh`: no usable session (cookie missing, unknown, revoked or replayed). Drop the in-memory token and show login |
 | `REFRESH_CONFLICT` | 409 | From `/auth/refresh`: another tab refreshed with the same cookie a moment ago. Wait briefly and retry once (the jar now holds the winner's cookie) |
 | `NOT_FOUND` | 404 | No such record (a malformed id is treated the same) |
-| `EMAIL_TAKEN` | 409 | Another user (a tenant or the Owner) already has this email. If it's an archived tenant, the message says to unarchive them |
+| `EMAIL_TAKEN` | 409 | Another user (a tenant or the Owner) already has this email. If it's an archived tenant, the message says to unarchive them. Since group E `error.tenant` is `{ id, archived }`, or null when it's the Owner's own address, so the form can offer "Unarchive" or a link. Sent on Owner routes only |
+| `INVALID_RESET_LINK` | 400 | From `/auth/password/reset`: unknown, expired, used or replaced (not saying which). Offer "send me a new link" |
+| `INVALID_EMAIL_LINK` | 400 | From `/auth/email/confirm`, also when the address has been taken by another account meanwhile, which a tenant must not learn. "Ask your landlord to change it again" |
+| `WRONG_PASSWORD` | 400 | Change password: `details` point at `currentPassword`. Not a 401, which would make the app refresh its session |
+| `ALREADY_REMINDED` | 409 | A reminder for this invoice was already sent today. Not a 429: it's a rule (SPEC rule 3), and waiting a minute won't help |
 | `INVITE_NOT_ALLOWED` | 409 | Show the message: tenant archived, login disabled, or already set a password |
 | `GATEWAY_BUSY` | 503 | Razorpay is rate-limiting us (its HTTP 429, piece 38d). Nothing changed. Sent with `Retry-After` (Razorpay's own, in seconds, when it sends one; else 60), so a button can wait that long. Whole form, no `details`. Checkout and verify keep their own wording (502 `GATEWAY_ERROR`, "you haven't been charged"), which is still true |
 | `GATEWAY_ERROR` | 502 | Razorpay didn't answer, or is having trouble (piece 32a); offer "try again". It belongs to the whole form, so it has no `details`. A caller may say more, e.g. that nobody was charged |
@@ -1006,16 +1036,21 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
   - The session is revoked whoever it belongs to: a different user logging in on a shared browser ends the previous user's session too, because that cookie is about to be overwritten.
   - An unknown, expired or already-revoked cookie is a no-op (`revokeSession` finds no record); a stale cookie never fails a login.
 - `GET /auth/me` reloads the user from Postgres; a missing or disabled user gets 401 `UNAUTHENTICATED`, so disabling takes effect on the next `/me`, not after 15 minutes.
-- Rate-limited per IP and per email (below).
+- Rate-limited per address, per email from one address, and per email overall (below).
 
 **Rate limiting** (`src/lib/rateLimiter.ts`, `src/modules/auth/loginRateLimit.ts`)
 - `createFixedWindowLimiter(client, { prefix, limit, windowSeconds })` → `{ hit(key), reset(key) }`. One `MULTI { INCR; EXPIRE key window NX; TTL }`: the `INCR` result is the decision (so parallel requests can't all read a count under the limit), `EXPIRE … NX` (Redis ≥ 7.0) starts the window at the first hit and never extends it, `TTL` gives `Retry-After`. Per-command results are checked (MULTI doesn't roll back).
-- Login order: `requireTrustedOrigin` → **per-IP** limit (route middleware, before Zod) → Zod → **per-email** limit (first line of `login()`) → user lookup and password check.
+- Login order: `requireTrustedOrigin` → **per-IP** limit (route middleware, before Zod) → Zod → the email from this address, then the email overall (first line of `login()`) → user lookup and password check.
 
 | Limit | Key | Window | Reset |
 |---|---|---|---|
-| 20 attempts per IP | `auth:rl:login:ip:<ip>` (`::ffff:` IPv4-mapped addresses normalised) | 15 min fixed | Never early: otherwise one valid account could clear the counter |
-| 10 attempts per email | `auth:rl:login:email:<sha256(normalised email)>` | 15 min fixed | On a successful login (correct password, enabled account), after the session is created |
+| 20 attempts per IP | `auth:rl:login:ip:<ip>` (`::ffff:` IPv4-mapped addresses normalised; an IPv6 address counts as its /64, `rateLimitKeyForIp`, for every limit per address) | 15 min fixed | Never early: otherwise one valid account could clear the counter |
+| 10 attempts per email **from one address** (group E) | `auth:rl:login:pair:<sha256(normalised email)>:<ip>` | 15 min fixed | On a successful login (correct password, enabled account), after the session is created, and on a password reset |
+| 100 attempts per email from everywhere (10 until group E) | `auth:rl:login:email:<sha256(normalised email)>` | 15 min fixed | The same |
+| 10 reset requests per IP, 3 per email (group E) | `auth:rl:forgot:ip:<ip>`, `auth:rl:forgot:email:<sha256>` | 1 hour fixed | Never early. Unknown emails count the same way |
+| 10 uses of a reset or confirm link per IP (group E) | `auth:rl:link:ip:<ip>` | 15 min fixed | Never early. Counted before Zod |
+| 10 password changes per user (group E) | `auth:rl:change-password:<userId>` | 15 min fixed | On success. Somebody with a stolen access token could otherwise guess the password |
+| 5 email changes per tenant (group E) | `tenants:rl:email:<tenantId>` | 1 hour fixed | Never early |
 | 10 invite accepts per IP | `auth:rl:invite:ip:<ip>` | 15 min fixed | Never early. Counted before Zod, so invalid bodies count too |
 | 5 invite re-sends per tenant | `tenants:rl:invite:<tenantId>` | 1 hour fixed | Never early |
 | 10 checkouts per tenant (piece 35a) | `payments:rl:checkout:<tenantId>` | 15 min fixed | Never early. Counted right before the first call to Razorpay, so a refused amount or the "pay anyway?" question is free |
@@ -1023,10 +1058,20 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - **Why limit invite accepts** when the token can't be guessed: a request with a *live* token makes the server run scrypt (~100 ms of CPU, 32 MiB), so someone holding a link could fire many in parallel; all but one lose the claim, but each has already paid for scrypt. Junk tokens never reach scrypt (pre-check). A real tenant accepts once and maybe retries a couple of times; 10 leaves room for a family on one Wi-Fi. Per IP, not per token: nobody can guess tokens, so a per-token count protects nothing.
 
 - Every attempt counts, including malformed bodies (IP) and unknown emails (email), so a 429 reveals nothing about which accounts exist. Both limits return the same 429 body; `errorHandler` adds `Retry-After` and `Cache-Control: no-store` for `RateLimitedError`.
-- The 11th attempt on an email is refused **even with the right password**; otherwise the limit would stop nothing.
+- The 11th attempt on an email from one address is refused **even with the right password**; otherwise the limit would stop nothing.
+- **The pair is counted first,** and an address it refuses adds nothing to the email's total. So one computer can use up 10 of the 100 at most, and locking somebody out takes 10 addresses. The total stays as the cap for guesses spread over many machines.
 - Client IP is `req.ip`, governed by `TRUST_PROXY` (an integer number of reverse-proxy hops, default 0, passed to `app.set('trust proxy', n)`). Never `true`: that trusts the leftmost `X-Forwarded-For` entry, which the client writes, so each request could claim a new IP.
 - Redis down → `hit()` throws → 500 (fail closed; login needs Redis anyway).
 - **`/auth/refresh` is not rate-limited (decision).** Rate limits protect what is guessable or expensive, and refresh is neither: a refresh token is 256 random bits (guessing is hopeless) and a refresh costs one Lua call, one Postgres read and one JWT signature, no scrypt. A stolen token is handled by reuse detection, not by counting. A per-IP limit would also hit tenants behind a shared NAT, since every page load calls `/refresh`. Revisit together with a general API rate limit; `createFixedWindowLimiter` makes adding one a few lines.
+
+**Passwords (group E)** (`password.service.ts`, `lib/accountTokens.ts`, `lib/breachedPassword.ts`)
+- **Forgot** answers **before** it looks the email up, so neither the answer nor its timing says whether there's an account. A link goes only to an account that has a password and may log in. The message therefore tells everybody that a tenant who never set a password needs a new invite.
+- **Links** work as invites do: 256 random bits, only the SHA-256 stored, one use, the token in the fragment (`/reset-password#token=…`). Valid for 1 hour. Earlier ones stay valid until one is used, because an email sent twice has two links; using one ends them all.
+- **Reset** checks the link cheaply first, then the breach list and scrypt outside the transaction. Then under Tenant → User: claim the link, set the password, end the other links, audit, and revoke every session **before the commit**. If Redis is down, nothing has changed and the link still works.
+- **A login with the old password in flight can't survive.** `startSession` creates its session and then updates the User row where the password is still the one it checked. Either that came before the reset's lock, and the reset revokes the session, or it waits for the commit, matches nothing and gives up (401). A race test pauses a login right after its password check.
+- **Reset doesn't log in,** clears the refresh cookie and clears the login limits, since many wrong passwords may be why they came.
+- **Change** needs the current password and keeps the session of this browser (from its refresh cookie); all others end.
+- **Breached passwords are refused** wherever one is set: invite, reset, change. Have I Been Pwned's range API gets the first 5 characters of the SHA-1 and never the password. If it doesn't answer in 3 seconds the password is accepted and a warning logged: nobody should be locked out because another company is down. Existing passwords aren't checked.
 
 **Refresh cookie** (`src/modules/auth/refreshCookie.ts`)
 - `rf_rt`, `HttpOnly`, `SameSite=Strict`, `Path=/api/v1/auth`, `Max-Age` 30 days (= `SESSION_TTL_SECONDS`), `Secure` in production only (dev is plain http://localhost).
@@ -1198,8 +1243,17 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 | POST | /tenants/:id/invite | O | (Re)send the invite. **Built (piece 6)** |
 | POST | /tenants/:id/disable-login · /enable-login | O | Toggle login (disabling expires invites and revokes sessions). **Built (piece 11)** |
 | POST | /tenants/:id/archive · /unarchive | O | Guarded archive (Rule 6) / unarchive (login stays off). **Built (piece 12)** |
-| GET | /me/profile | T | Own profile |
-| PATCH | /me/profile | T | Limited fields: phone, emergency contact |
+| POST | /tenants/:id/email | O | `{ email }` → `{ tenant, result, cancelledInvites }`. **Built (group E)**, see "Changing a tenant's email" |
+| GET | /me/profile | T | `{ profile: { name, email, phone, emergencyContactName, emergencyContactPhone } }`. **Built (group E)** |
+| PATCH | /me/profile | T | Phone and emergency contact only; name and email go through the Owner. Not audited. **Built (group E)** |
+
+**Changing a tenant's email (group E)** (`tenantEmail.service.ts`)
+- **`AWAITING_CONFIRMATION`** for a tenant who can log in: a link goes to the new address (24 hours, `/confirm-email#token=…`), and they use the old one until they open it. A typing mistake would otherwise lock them out. The tenant page shows it as `tenant.pendingEmail { newEmail, requestedAt }`, a key that's there only while a change is waiting. Asking again replaces the earlier request.
+- **`CHANGED`** at once for one who can't log in (no password, login off, archived): nothing to lose, and it frees an address stuck on an archived account.
+- **When it changes:** live invites, reset links and older confirm links end, `cancelledInvites` says whether to offer a new invite, and the old address gets a notice **without the new one**, because it may have been a stranger's all along. Sessions carry on.
+- **Taken address:** the Owner gets `EMAIL_TAKEN` with the tenant's id. The tenant opening a link whose address was taken meanwhile gets the same `INVALID_EMAIL_LINK` as for junk.
+- **The confirm link is enough by itself,** without logging in: it proves who reads the new address. Accepted risk: if the Owner mistypes and the stranger who gets it clicks, the login moves to the stranger's address. They still have no password, but could ask for a reset link. The email says who asked and to ignore it otherwise, the Owner sees the address on the tenant page, and can change it back.
+- **Locks:** Tenant → User (`lockAccount`), the clock read after them. Races: an invite accepted during a change, a link used while another request replaces it, one link five times.
 
 **Tenants and invites** (`src/modules/tenants/`, `src/lib/{mailer,tokens,audit,validation,prismaErrors}.ts`)
 - The whole tenants router sits behind `requireAuth` + `requireRole('OWNER')` (router-level, like the Origin check on `/auth`). No Origin check: these routes use a Bearer token, which a cross-site page can't attach.
@@ -1216,12 +1270,12 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
   - **Lock-order convention** (part of the global lock order, §1): any tenant state change (re-send, accepting an invite, PATCH, disable and enable login, archive and unarchive) locks the Tenant row first (`lockTenantById` / `lockTenantByUserId` in `src/lib/tenantLocks.ts`, `FOR UPDATE`), then touches token or user rows. Two re-sends then run one after the other and exactly one invite is live afterwards; a re-send and an accept queue instead of deadlocking. The clock is read after taking the lock.
 - **Invite token** (Decision #55): 32 random bytes (base64url, 256 bits); only `sha256` is stored in `AuthToken.tokenHash` (a fast hash is safe for 256 random bits); 7-day expiry; single use (`usedAt`, piece 7).
 - **Link:** `${APP_URL}/accept-invite#token=<raw>`. The fragment is never sent to any server, so the token stays out of access logs (ours, proxies, CDNs) and `Referer` headers, and email link scanners that prefetch GET URLs can't use it up. The accept page (piece 7) reads `location.hash`, POSTs it, and should remove it with `history.replaceState`. Remaining exposure: browser history (single use + 7 days limit it).
-- **Mailer (Strategy pattern):** `Mailer { sendInvite(email) }`. `createMailer(env)` picks the strategy at startup: today the console strategy (prints the link) outside production; in production there is none yet, so the app refuses to start (§6). Tests swap in `FakeMailer` (`src/test/fakeMailer.ts`) with `vi.mock`.
+- **Mailer (Strategy pattern):** `Mailer { sendInvite(email), send(message) }`. `createMailer` picks the strategy at startup: the console (prints the link) or, since group E, Resend (§4.3). Tests swap in `FakeMailer` (`src/test/fakeMailer.ts`) with `vi.mock`.
 - **The email is sent after the commit,** so nothing is ever sent for a rolled-back tenant or token. If it fails after the commit, the tenant and token exist but nothing arrived:
   - create: still **201** with `invite.emailSent: false` (a 5xx would make the Owner retry the create and hit 409); recovery is "Re-send invite".
   - re-send: **502 `EMAIL_SEND_FAILED`** (sending is the whole request); the new token exists, and retrying replaces it.
   - The failure is logged as `{ tenantId, error }` with the raw token redacted from the provider's message. The raw token lives only in memory between the commit and the send: never in an `Error`, the audit row, the response or a log outside dev.
-- **`APP_URL`** (env): the frontend's URL for emailed links. Defaults to `http://localhost:5173`; must be `https://` in production (validated at startup).
+- **`APP_URL`** (env; since group E the worker needs it too): the frontend's URL for emailed links. Defaults to `http://localhost:5173`; must be `https://` in production (validated at startup).
 
 **Tenant management (piece 11)** (`tenants.service.ts`, `tenantLogin.service.ts`, `auth/auth.service.ts` `startSession`)
 - **List** `GET /tenants`: `{ items: TenantView[], nextCursor }`, id order (oldest first), the shared cursor paging; archived tenants hidden unless `archived=true` (`queryFlagSchema`, so `archived=yes` is 400). Search, archived filter and cursor are three conditions in one `where: { AND: [...] }`, so the cursor walks the matching set.
@@ -1503,7 +1557,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 | POST | /invoices | O | Supplementary CHARGE invoice `{leaseId, lines[]}`, due on SPEC's offset rule (no `dueDate`: D11, piece 20). **Built (piece 20)** |
 | POST | /invoices/:id/credit-notes | O | `{amountPaise, reason}` — reduce an issued invoice. **Built (piece 24)** |
 | POST | /invoices/:id/void | O | `{reason}`; only if nothing is paid, pending or credited. For RENT it waives the month: **a wrong amount needs a credit note, not a void**. **Built (piece 24)** |
-| POST | /invoices/:id/remind | O | Manual reminder to all members (max 1 per invoice per day) |
+| POST | /invoices/:id/remind | O | Manual reminder to all members, once per invoice and day → `{ reminder: { day, recipients [{ name, email }] } }`. 409 `ALREADY_REMINDED`, or `INVALID_STATUS` when nothing is owed. No lock: the day is in the emails' unique key. **Built (group E)** |
 | GET | /invoices/:id/pdf | O | Invoice PDF |
 | GET | /me/invoices | T | Invoices of my leases (`?status&unpaid&leaseId`). **Built (piece 33)** |
 | GET | /me/invoices/:id | T | Detail with lines, credit notes and payments (member only). **Built (piece 33)** |
@@ -2102,20 +2156,21 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - *Tenant disabled while logged in:* disable-login revokes every session after its commit, and `/auth/me` refuses at once; an access token already issued stays valid for at most 15 minutes. A login or refresh in flight at that moment is caught too: login re-checks `loginEnabled` after creating its session, refresh re-reads it (§5 "Tenant management").
 
 **Known risks and limitations (accepted)**
-- *Owner lockout by email limit:* anyone who knows the Owner's (or a tenant's) email can send 10 bad attempts and block that login for 15 minutes, repeatedly. Accepted for now because the lockout is short and self-clearing.
-  - *Planned fix:* add a stricter per-(email + IP) limit and raise the per-email limit. A lockout then mostly hits the attacker's own (email, IP) pair, while the Owner logging in from another IP still has room under the higher per-email limit. The per-email limit stays as a cap: a botnet spreading guesses over thousands of IPs, each under its pair limit, is still stopped once the email's total is used up. A per-(email, IP) limit on its own would not cap a botnet at all.
-  - *Alternatives considered:* CAPTCHA after N failures (stops scripts but adds friction and a third-party service), or a "known device" cookie set after a successful login that exempts that browser from the email limit (the Owner's own browser is never locked out; needs a signed cookie and its own revocation).
-- *IPv6 counted per address, not per /64:* one home connection usually controls a whole /64 (2⁶⁴ addresses), so an IPv6 attacker can rotate addresses to dodge the per-IP limit. The per-email limit still applies. Fix if needed: bucket IPv6 keys by their /64 prefix.
+- *Owner lockout by email limit:* **fixed in group E** (10 per email and address, 100 per email overall, §5 "Rate limiting"). What's left: somebody with 10 addresses can still block one login for 15 minutes. A password reset gets past it.
+  - *Alternatives considered:* CAPTCHA after N failures (stops scripts but adds friction and a third-party service), or a "known device" cookie set after a successful login that exempts that browser from the email limit (needs a signed cookie and its own revocation).
+- *IPv6:* **counted per /64 since group E.** A network that has a /56 or /48 still has many /64s; the limit per email covers that.
 - *Shared IPs:* tenants behind one carrier-grade NAT or hostel IP share the 20-per-15-minutes IP budget. Fine at this app's scale.
 - *Fixed-window burst:* up to 2× the limit can land around a window boundary (end of one window + start of the next). Acceptable for login.
 - *Access tokens outlive logout:* after logout or logout-all, an access token already issued stays valid for up to 15 minutes, because verifying it needs no Redis or DB lookup. The frontend must drop its in-memory token on logout. Fix if needed: a per-user token version in Postgres checked by `requireAuth` (one lookup per request), or a short-lived denylist in Redis.
 - *Lost refresh response:* if a refresh succeeds but its response never arrives, the client still holds the old cookie. Resending it within 10 s gets 409; after that it looks like reuse, the family is revoked and the user must log in again. The price of rotation with reuse detection.
 - *Logout-all audit gap:* sessions revoked but no `LOGOUT_ALL` row if the Postgres commit fails after the Redis revoke (see "Refresh, logout and logout-all").
-- **No email provider in production yet: the app will not start.** `createMailer` throws at startup when `NODE_ENV=production`, because the only strategy (console) would write one-time links into server logs. **The Resend strategy must be built before the first deploy.** Failing at startup is deliberate: better than a production app that creates tenants whose invites silently never arrive.
-- *Invite email can fail after the commit:* the tenant and a live token exist but no email arrived. The Owner sees `emailSent: false` (create) or 502 (re-send) and re-sends. Moving sends onto the BullMQ `email.send` queue (§4.2) will add automatic retries.
+- **Email in production needs a verified domain at Resend.** Without `RESEND_API_KEY` and `EMAIL_FROM` neither process starts: better than a production app whose invites silently never arrive. The free plan sends 100 a day; what's over waits for the next day.
+- *Invite email can fail after the commit:* the tenant and a live token exist but no email arrived. The Owner sees `emailSent: false` (create) or 502 (re-send) and re-sends. Kept out of the email queue on purpose, so the Owner hears at once.
+- *A mistyped new address may belong to a stranger who confirms it* (§5 "Changing a tenant's email").
+- *A receipt email can go missing if writing its row fails* (group E): it's logged, the payment stands, and the receipt can always be downloaded.
 - *Two quick re-sends send two emails:* both succeed (one after the other under the row lock), but only the later link works; the earlier one is already expired. The email should say it replaces any earlier invite, and the frontend should disable the button while a request is pending. Capped at 5 per hour per tenant.
-- *Archived tenant's email is still taken:* creating a new tenant with it gives 409 `EMAIL_TAKEN`, whose message says to unarchive them. Unarchive (then enable-login) is the way back, not a second account.
-- *No tenant hard delete (decision, piece 12):* every tenant already has history outside the money tables (`TENANT_INVITED` audit rows, invite `AuthToken` rows, maybe a sent email), and archive covers "created by mistake" (hidden, can't log in). The real pain, a typo'd email stuck on an archived account, is better fixed by the planned email-change piece. If it's ever needed: only with no `LeaseTenant`, `Payment`, `Document` or `MaintenanceRequest` rows and no password ever set; FK `Restrict` gives `DELETE_BLOCKED` otherwise.
+- *Archived tenant's email is still taken:* creating a new tenant with it gives 409 `EMAIL_TAKEN`, whose message says to unarchive them. Unarchive (then enable-login) is the way back, not a second account. If the address was wrong on that account, changing its email frees it (group E).
+- *No tenant hard delete (decision, piece 12):* every tenant already has history outside the money tables (`TENANT_INVITED` audit rows, invite `AuthToken` rows, maybe a sent email), and archive covers "created by mistake" (hidden, can't log in). The real pain, a typo'd email stuck on an archived account, is fixed by changing its email (group E). If it's ever needed: only with no `LeaseTenant`, `Payment`, `Document` or `MaintenanceRequest` rows and no password ever set; FK `Restrict` gives `DELETE_BLOCKED` otherwise.
 - *Archive's Lease `FOR SHARE` is untested until Phase 4:* nothing today can make an invoice unpaid or a deposit unsettled, so no race can exercise it yet. Phase 4's first such code path (invoice issue) gets a pause test against tenant archive.
 - *Redis fails after an accept commits:* the answer is 500, but the password is set and the token used, so the link no longer works. **The future frontend must tell the tenant to log in with their new password instead of retrying the link** (retrying gives the generic 400, which would wrongly suggest asking for a new invite).
 - *Disable-login's revoke can fail after the commit:* the answer is 200 with `sessionsRevoked: false` and existing sessions live until their next refresh (the access token ≤ 15 minutes). The frontend should say "existing sessions will end within 15 minutes". Enable-login revokes again before re-enabling, so such a session can't come back.
@@ -2127,7 +2182,6 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - *The archive guard's message names at most 10 flats:* the rest are counted ("and 2 more"). The Owner can find the occupied ones with `GET /flats?buildingId=…&occupancy=occupied`; DRAFT leases are listed by `GET /leases?status=DRAFT&flatId=…` (piece 13). No structured `details` field for now.
 - *Hard delete cascades only through empty children:* if any flat or floor underneath has history, nothing is deleted. The Owner archives instead; there is no partial delete.
 - *One audit row per entity in a cascade:* archiving a building with 500 flats writes about 500 rows (one `createMany`). Accepted: it keeps each record's history complete through the `(entityType, entityId, createdAt)` index.
-- *Tenant email change is a later piece:* Phase 2's `PATCH /tenants/:id` changes name, phone and profile fields only. Changing the login email touches login, live invites (sent to the old address) and sessions, so it gets its own plan.
 
 **Open (decide later, not blocking the schema)**
 1. **Onboarding existing tenants from Excel.** A backdated lease (`startDate` months ago) is billed from the current month only at activation, and the earlier months are generated from the lease page (`POST /invoices/generate`, piece 21; the `BACKDATED_START` warning says which). Do we need a bulk import?
@@ -2135,7 +2189,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 3. **Deposit share for a departing roommate.** On renewal the whole deposit is transferred. A partial refund to the person leaving would need a REFUND allowed while HELD.
 4. **Per-person rent split.** Currently joint liability only. A split would need per-member invoice lines or allocations.
 5. **Utility billing.** The `UTILITY` line kind exists, but meter readings and the rate setup are not designed.
-6. **Breached-password check.** NIST SP 800-63B recommends rejecting known-breached passwords when one is set (invite accept, and later reset and change). Done with the HaveIBeenPwned range API (k-anonymity: only the first 5 hex characters of the SHA-1 are sent). It's an external call, so it needs approval; until then the only rule is 12–128 characters.
+6. **Breached-password check.** *Built in group E* (§5 "Passwords"), as NIST SP 800-63B recommends.
 7. **A draft whose `endDate` is already past.** *Resolved in piece 22:* activation refuses it (409 `TERM_ENDED` at `endDate`, with the Owner's today); ending today is allowed. Creating one is still allowed.
 8. **A reason when cancelling a draft.** Cancel takes no body for now (there is no cancel-reason column, and reusing `endNote` would blur its meaning). Consider an optional reason in Phase 4, when activate makes owners cancel competing drafts for one flat.
 9. **Changing the move-out date in one call.** For now a NOTICE lease refuses a second notice (409); the Owner withdraws, then records the new date (two calls, both guarded). A one-call "change move-out date" is a later UX item.
@@ -2354,6 +2408,16 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 166. You move a billing rule into a shared file. How do you show that billing didn't change?
 167. The dashboard's request fails. Why is showing 0 worse than showing nothing?
 168. Why are late payments left off the dashboard?
+169. A payment commits and the server dies before its receipt email is sent. How does the tenant still get it, and why isn't sending inside the transaction the answer?
+170. Resend's answer gets lost. How do you avoid both a missing and a second email?
+171. Writing the email row fails inside a payment's transaction. Why isn't try/catch enough in Postgres, and what is?
+172. A payment has to lock the payer's User row. Why before the receipt number, and who would wait otherwise?
+173. "Forgot password" says the same for every email. How could it still give away who has an account, and what stops that?
+174. Somebody logs in with the old password at the very moment it's reset. How do you make sure they don't stay in?
+175. How can you check a password against a list of breached ones without telling anybody the password?
+176. Why does an email change wait for a link for some tenants and happen at once for others?
+177. Ten wrong passwords used to lock the Owner out. How do you stop guessing without giving strangers that power?
+178. Why count IPv6 addresses by their /64?
 
 ## 8. Frontend (the Owner UI track, from piece 39a)
 
@@ -2460,7 +2524,7 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
 - **The search is sent when submitted,** not on every key: each one is a table scan on the server, and one request per search needs no debounce.
 - **The refresh rule is shared:** `useAreaWrite(areaKey, write)` in `api/common.ts` (invalidate the area on settle), used by `api/property.ts` and `api/tenants.ts`. Reads go stale at once, so another area's pages read again when opened.
 - **Adding a tenant** succeeds even when the invite email fails (201, `emailSent: false`). The notice says so and points to "Send a new invite"; it never suggests adding them again, which would only hit `EMAIL_TAKEN`.
-- **`EMAIL_TAKEN`** goes under the email with a link to the list searched for that address, archived tenants included, so an archived one can be found and unarchived. A direct "Unarchive" button would need the tenant's id in the refusal; the link needs no API change.
+- **`EMAIL_TAKEN`** goes under the email with a link to the list searched for that address, archived tenants included, so an archived one can be found and unarchived. A direct "Unarchive" button is possible since group E (`error.tenant`) and still to be built.
 - **Which actions show** follows the server's own rules: an invite only while the login is on and there's no password; for an archived tenant, only Unarchive. Every refusal (`ARCHIVE_BLOCKED` with its reasons, `EMAIL_SEND_FAILED`, 429) stays in the dialog.
 - **`sessionsRevoked: false`** after turning a login off or archiving: "a page they already have open may work for up to 15 minutes". Unarchiving says the login is still off; turning on a login with no password says to send an invite.
 - **Times** (last login, invite expiry) are in the Owner's zone from Settings (`DateTime`), a dash until that's known: the browser's zone could show another day.

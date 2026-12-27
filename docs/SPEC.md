@@ -48,6 +48,7 @@ Tenant can:
 | Floor | Real entity |
 | Roles | Owner, Tenant only |
 | Tenant onboarding | Owner-invited |
+| Passwords | At least 12 characters and in no known data breach (Have I Been Pwned; if it doesn't answer, the password is accepted). Forgotten ones are reset by an emailed link |
 | Sessions | Redis refresh tokens, rotation, current-device logout, logout-all |
 | Billing | Fixed-day monthly invoicing, proration, no late fees — grace-period reminder engine instead |
 | Payments | Multiple partial payments per invoice, idempotent webhook handling, reconciliation polling. Online payments capped at the remaining balance; offline excess becomes lease credit |
@@ -93,8 +94,10 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
    - **The final month is settled to the actual last day.** Days billed after it come back as a credit note, days lived but not billed become a charge or the month's invoice, and an issued invoice is never edited. If a notice is withdrawn after the month was billed only to the noticed day, the Owner is told to raise a charge for the rest.
    - A partial month is shown as two lines: the full `RENT` line, plus a negative `PRORATION_ADJUSTMENT` line equal to `prorated − rent`.
    - **Backing out before the start:** tenants who never moved in owe no rent. Up to and including the start day, the lease ends with no day lived (its last day is the day before the start): every rent invoice is credited in full, and the deposit is settled as at move-out (refunded, or a cancellation charge deducted). A renewal that went live before its start can be backed out of the same way; the lease it renewed stays ended. Refunds can be dated from the day they backed out, except after backing out of a renewal: the tenants still live there until the old lease's last day, so its refunds wait for that day.
-3. **Reminder schedule (bounded, then manual).** Tenant emails go out at 09:00 IST: when the invoice is issued, on D0 (the due date), D+3, and D+7 (marked final).
-   - On D+7 the Owner also gets an overdue digest.
+3. **Reminder schedule (bounded, then manual).** Tenant emails go out at 09:00 in the Owner's time zone: the morning after the invoice is issued (the same morning if it was issued before 09:00), on D0 (the due date), D+3, and D+7 (marked final). An invoice due the morning it's announced gets one email, not two.
+   - On D+7 the Owner also gets an overdue digest, listing every overdue invoice.
+   - The Owner also hears about a lease ending within 30 days that isn't being renewed, a move-out date that has passed, and an online payment that needs a look.
+   - Whoever pays gets the receipt number by email right away.
    - After that, automatic reminders stop. The Owner can send a manual reminder, limited to 1 per invoice per day.
    - Reminders go only while `balance > 0`.
    - An invoice shows as overdue from D+1. Overdue is derived from the due date, not a stored status, and there's no fee.
@@ -131,7 +134,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
    - **Lease credit:** every ledger transaction, recorded in the entry of the action that caused it (a credit note's entry and an invoice issue's entry list the credit they applied)
    - **Expense:** create, edit, void
    - **Archival:** archive, unarchive, hard delete (one row per entity changed, including each child a cascade touches). Archiving a tenant whose login is on also writes a login-disable row.
-   - **Tenant and security:** tenant invite, login disable/enable, password reset, logout-all. Disabling also expires any pending invite and ends every session; enabling sends no invite. Tenant profile edits are not audited.
+   - **Tenant and security:** tenant invite, login disable/enable, password reset and change, a tenant's email change (asked for, and done), logout-all. Disabling also expires any pending invite and ends every session; enabling sends no invite. Tenant profile edits are not audited.
    - **Settings:** changes
 9. **Roommates.** A lease has one **primary** tenant and any number of **co-tenants**.
    - The roster is editable in DRAFT and frozen once ACTIVE. A roommate change mid-term is a renewal.
@@ -151,3 +154,7 @@ Details, state machines and schema: [ARCHITECTURE.md](ARCHITECTURE.md).
     - A reduction is a **credit note** (lease credit linked to the invoice). An increase is a supplementary `CHARGE` invoice.
     - An invoice can be voided only when nothing has been paid on it, no payment is in progress and no credit note has been issued on it. Voiding a rent invoice waives that month; a wrong amount needs a credit note.
 12. **Documents** belong to exactly one parent: building, flat, tenant, lease, maintenance request or expense. This is enforced by a database CHECK.
+13. **A tenant's email address** is changed by the Owner; the tenant sees it but can't edit it.
+    - A tenant who can log in confirms the new address by a link sent to it (valid 24 hours) and keeps using the old one until then. One who can't (no password yet, login off, archived) gets the new address at once, which also frees an address stuck on an archived account.
+    - The old address is told that it's no longer used, without the new one. Invites and reset links sent earlier stop working.
+    - Only the Owner is told that an address belongs to somebody else, and to whom. A tenant never learns that another account exists.
