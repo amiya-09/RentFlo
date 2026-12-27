@@ -2131,7 +2131,8 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - **Leases active before group G** have no text from their activation. `freezeLate` writes one at the first download, with `atActivation: false` and the sentence "Prepared on …, from the records of that day. It is not the text from the day the lease was activated (…)." Two first downloads at once: `ON CONFLICT DO NOTHING`, then both read the one that stands.
 - **A draft** is written new each time, stamped DRAFT on every page and never stored. **A cancelled lease** has none: 409 `INVALID_STATUS`.
 - **On it:** names, the flat and its address, dates, amounts, the clauses, the Owner's own terms, and lines to sign on. No phone numbers, emails or ids. The clauses were drafted by a programmer, not a lawyer.
-- **The clauses say what the app does** (due day, billing by the day with both end days counted, no late fee, carrying a deposit over to a renewal). A change to those rules has to change them too.
+- **The clauses say what the app does** (due day, billing by the day with both end days counted, no late fee, carrying a deposit over to a renewal, no rent for tenants who back out before the start). A change to those rules has to change them too.
+- **Two things only the Owner can keep:** the rest of the deposit goes back within 30 days of the flat being handed back, and a cancellation charge exists only if the further terms name one. The app neither counts the days nor checks the terms.
 
 **Hindi in PDFs** (`lib/pdfText.ts`). pdfkit draws a text in one font, Noto Sans has no Devanagari and Noto Sans Devanagari has no Latin letters. So `writeText` cuts a text into runs of one script, breaks the lines itself (between letters if a word is too long, never inside one), and stands every run on the same baseline. fontkit joins the letters (प् + र + ि = प्रि). A text without Devanagari takes the same path as before. A PDF carries the Hindi fonts only when it uses them.
 

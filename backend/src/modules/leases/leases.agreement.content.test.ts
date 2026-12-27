@@ -86,6 +86,24 @@ describe('what it says', () => {
     expect(agreementContentSchema.parse(JSON.parse(JSON.stringify(content)))).toEqual(content);
   });
 
+  it('withdrawing before the start: no rent, and the deposit back less a charge in the terms', () => {
+    const ending = 'Ending the lease';
+    expect(clause(contentOf(), ending)).toContain(
+      'If the Tenant withdraws before the lease starts, no rent is due and the deposit is returned, less any cancellation charge written in the further terms.',
+    );
+    // Nothing to return without a deposit.
+    const none = clause(contentOf({ depositPaise: 0 }), ending);
+    expect(none).toContain('If the Tenant withdraws before the lease starts, no rent is due.');
+    expect(none).toContain('only if the further terms name one');
+    expect(none).not.toContain('deposit');
+  });
+
+  it('the rest of the deposit is returned within 30 days of handing the flat back', () => {
+    expect(clause(contentOf(), 'Security deposit')).toContain(
+      'returns the rest within 30 days of the flat being handed back.',
+    );
+  });
+
   it('when it was prepared, in the Owner`s time zone, and what that means', () => {
     expect(contentOf().prepared).toBe(
       'Prepared on 27 December 2026, when the lease was activated.',

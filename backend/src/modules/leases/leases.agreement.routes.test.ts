@@ -125,6 +125,37 @@ describe('after activation', () => {
     ).toEqual(stored);
   });
 
+  it('prints the flat`s whole address, and keeps it when every part of it changes', async () => {
+    const lease = await draft();
+    const { id: buildingId } = await prisma.building.findFirstOrThrow();
+    const at = (address: object) => api(lease.owner).patch(`/buildings/${buildingId}`, address);
+    const address = {
+      addressLine1: '12 MG Road',
+      addressLine2: 'Near City Park',
+      city: 'Pune',
+      state: 'Maharashtra',
+      pincode: '411001',
+    };
+    expect((await at(address)).status).toBe(200);
+    expect((await api(lease.owner).post(`/leases/${lease.leaseId}/activate`, {})).status).toBe(200);
+    const elsewhere = {
+      addressLine1: '9 Hill Street',
+      addressLine2: 'Behind the mall',
+      city: 'Nashik',
+      state: 'Goa',
+      pincode: '422001',
+    };
+    expect((await at(elsewhere)).status).toBe(200);
+
+    // The PDF breaks long lines, so the words are compared without their spaces.
+    const { text } = await readAsOwner(lease.leaseId);
+    const words = text.replace(/\s+/g, '');
+    expect(words).toContain('12MGRoad,NearCityPark,Pune,Maharashtra411001');
+    for (const part of Object.values(elsewhere)) {
+      expect(words).not.toContain(part.replace(/\s+/g, ''));
+    }
+  });
+
   it('it is one insert, inside the transaction, and no request to anybody', async () => {
     const lease = await draft();
     const outside = vi.spyOn(globalThis, 'fetch');

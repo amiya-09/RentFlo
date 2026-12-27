@@ -179,7 +179,7 @@ export function agreementContent(
           ? ['No security deposit is payable.']
           : [
               `The Tenant pays a security deposit of ${deposit}. The Owner keeps it while the lease runs, and it earns no interest. The Tenant may not treat it as rent.`,
-              'When the lease ends and the flat has been handed back, the Owner may take from the deposit any unpaid rent and charges, and the cost of repairing damage beyond normal wear. The Owner tells the Tenant what was taken and why, and returns the rest.',
+              'When the lease ends and the flat has been handed back, the Owner may take from the deposit any unpaid rent and charges, and the cost of repairing damage beyond normal wear. The Owner tells the Tenant what was taken and why, and returns the rest within 30 days of the flat being handed back.',
             ],
     },
     {
@@ -189,6 +189,9 @@ export function agreementContent(
           ? 'Either side may end the lease by telling the other in writing. No notice period applies.'
           : `Either side may end the lease by giving the other at least ${notice === 1 ? "1 day's" : `${notice} days'`} notice in writing.`,
         'Rent is payable up to and including the last day of the lease.',
+        lease.depositPaise === 0
+          ? 'If the Tenant withdraws before the lease starts, no rent is due. A cancellation charge is payable only if the further terms name one.'
+          : 'If the Tenant withdraws before the lease starts, no rent is due and the deposit is returned, less any cancellation charge written in the further terms.',
       ],
     },
     {
