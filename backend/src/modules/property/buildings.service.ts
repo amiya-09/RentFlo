@@ -1,4 +1,5 @@
 import type { Building } from '../../../generated/prisma/client.js';
+import { clearAnalyticsCache } from '../../lib/analyticsCache.js';
 import { notFound } from '../../lib/AppError.js';
 import { pageWhere, toPage, type Page, type PageQuery } from '../../lib/pagination.js';
 import { prisma } from '../../lib/prisma.js';
@@ -51,7 +52,9 @@ export async function listBuildings(
 }
 
 export async function createBuilding(body: CreateBuildingBody): Promise<BuildingView> {
-  return toBuildingView(await prisma.building.create({ data: body }));
+  const building = await prisma.building.create({ data: body });
+  await clearAnalyticsCache(); // no transaction here, which would have done it (lib/prisma.ts)
+  return toBuildingView(building);
 }
 
 // An archived building is still readable (200 with archivedAt set); only edits are refused.
