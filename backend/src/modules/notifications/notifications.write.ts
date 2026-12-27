@@ -31,6 +31,7 @@ interface Context {
 const paymentData = z.object({ paymentId: z.uuid(), kind: z.enum(['PROBLEM', 'LATE']).optional() });
 const leaseData = z.object({ leaseId: z.uuid() });
 const eventData = z.object({ eventId: z.uuid() });
+const announcementData = z.object({ announcementId: z.uuid() });
 
 function letter(name: string, paragraphs: (string | null)[], from: string): string {
   return [`Hello ${name},`, ...paragraphs.filter((p) => p !== null), from].join('\n\n');
@@ -342,7 +343,7 @@ async function writeLeaseEmail(row: Row, ctx: Context): Promise<WrittenEmail> {
   };
 }
 
-// ── Maintenance requests ──
+// ── Maintenance requests and announcements ──
 
 async function writeMaintenanceEmail(row: Row, ctx: Context): Promise<WrittenEmail> {
   const { eventId } = eventData.parse(row.data);
@@ -446,6 +447,23 @@ function maintenanceNews(
     case null:
       throw new Error('Comments are never emailed');
   }
+}
+
+async function writeAnnouncementEmail(row: Row, ctx: Context): Promise<WrittenEmail> {
+  const { announcementId } = announcementData.parse(row.data);
+  const { title, body, archivedAt, expiresAt } = await prisma.announcement.findUniqueOrThrow({
+    where: { id: announcementId },
+    select: { title: true, body: true, archivedAt: true, expiresAt: true },
+  });
+  if (archivedAt !== null) {
+    return { skip: 'The announcement was archived.' };
+  }
+  if (expiresAt !== null && expiresAt <= ctx.now) {
+    return { skip: 'The announcement has expired.' };
+  }
+  return {
+    send: { to: ctx.to, subject: title, text: letter(ctx.name, [body], ctx.businessName) },
+  };
 }
 
 // ── Accounts ──
@@ -579,7 +597,7 @@ export async function writeEmail(row: Row, now: Date): Promise<WrittenEmail> {
     case 'MAINTENANCE_UPDATE':
       return writeMaintenanceEmail(row, ctx);
     case 'ANNOUNCEMENT':
-      throw new Error(`Nothing writes ${row.type} emails yet`);
+      return writeAnnouncementEmail(row, ctx);
     // Sent while the Owner waits (tenantInvites.ts), so never queued.
     case 'TENANT_INVITE':
       throw new Error(`${row.type} emails are never queued`);

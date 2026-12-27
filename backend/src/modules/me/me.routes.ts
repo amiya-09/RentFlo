@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { requireActiveTenant } from '../../middleware/requireActiveTenant.js';
 import { requireAuth, requireRole } from '../../middleware/requireAuth.js';
+import { listMyAnnouncementsHandler } from '../announcements/announcements.controller.js';
 import { getMyCreditHandler } from '../credit/credit.controller.js';
 import { getMyDepositHandler } from '../deposits/deposits.controller.js';
 import { getMyInvoiceHandler, listMyInvoicesHandler } from '../invoices/invoices.controller.js';
@@ -52,3 +53,4 @@ meRouter.post('/maintenance/:id/cancel', withdrawMyRequestHandler);
 meRouter.post('/maintenance/:id/confirm', confirmMyRequestHandler);
 meRouter.post('/maintenance/:id/reopen', reopenMyRequestHandler);
 meRouter.post('/maintenance/:id/comments', commentOnMyRequestHandler);
+meRouter.get('/announcements', listMyAnnouncementsHandler);

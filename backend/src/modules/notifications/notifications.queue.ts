@@ -125,7 +125,7 @@ export async function queuePaymentNeedsAttention(
   });
 }
 
-// ── Maintenance (group F) ──
+// ── Maintenance and announcements (group F) ──
 // Not money, so no `attempt`: if the email can't be queued, the change is refused and tried again,
 // and nobody waits for a Counter meanwhile.
 
@@ -151,6 +151,23 @@ export async function queueMaintenanceUpdate(
       type: 'MAINTENANCE_UPDATE',
       dedupeKey: `MAINTENANCE:${eventId}:${userId}`,
       data: { eventId },
+    })),
+  );
+}
+
+// Returns how many were queued. One per tenant and announcement, for ever: the key says so.
+export async function queueAnnouncement(
+  tx: Prisma.TransactionClient,
+  announcementId: string,
+  userIds: string[],
+): Promise<number> {
+  return queueEmails(
+    tx,
+    userIds.map((userId) => ({
+      userId,
+      type: 'ANNOUNCEMENT',
+      dedupeKey: `ANNOUNCEMENT:${announcementId}:${userId}`,
+      data: { announcementId },
     })),
   );
 }

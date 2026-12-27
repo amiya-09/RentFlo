@@ -13,6 +13,7 @@ export type WarningCode =
   | 'UNPAID_INVOICES' // a deposit settled while the tenants still owe what it couldn't pay (piece 27b)
   | 'RAZORPAY_REFUSED' // a refund through Razorpay was refused when asked, and undone at once (piece 38c)
   | 'RAZORPAY_NO_ANSWER' // a refund through Razorpay is recorded, but Razorpay didn't answer: the poll asks again (piece 38c)
+  | 'NO_RECIPIENTS' // an announcement published where nobody lives, so no email went out (group F)
   | 'RAZORPAY_BUSY'; // a refund through Razorpay is recorded, but Razorpay is rate-limiting us: the poll sends it (piece 38d)
 
 export interface Warning {

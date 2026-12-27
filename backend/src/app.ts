@@ -2,6 +2,7 @@ import cors from 'cors';
 import express, { Router } from 'express';
 import { env } from './config/env.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { announcementsRouter } from './modules/announcements/announcements.routes.js';
 import { authRouter } from './modules/auth/auth.routes.js';
 import { dashboardRouter } from './modules/dashboard/dashboard.routes.js';
 import { depositsRouter } from './modules/deposits/deposits.routes.js';
@@ -53,6 +54,7 @@ apiV1.use('/razorpay-refunds', razorpayRefundsRouter);
 apiV1.use('/dashboard', dashboardRouter);
 apiV1.use('/maintenance', maintenanceRouter);
 apiV1.use('/expenses', expensesRouter);
+apiV1.use('/announcements', announcementsRouter);
 apiV1.use('/me', meRouter); // the tenant portal
 app.use('/api/v1', apiV1);
 
