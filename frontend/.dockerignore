@@ -1,0 +1,11 @@
+# An allowlist, as in backend/.dockerignore.
+*
+!package.json
+!package-lock.json
+!components.json
+!index.html
+!vite.config.ts
+!tsconfig*.json
+!public
+!src
+**/.env*

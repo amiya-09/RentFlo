@@ -1,0 +1,12 @@
+{
+  // What the image runs (npm run build): the API, the worker and the seed as JavaScript, in dist/.
+  // Tests, the smoke scripts and the demo data stay out: production never needs them.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    // Prisma's generated client imports './enums.ts'; in dist/ that file is enums.js.
+    "rewriteRelativeImportExtensions": true,
+    "sourceMap": true
+  },
+  "include": ["src/server.ts", "src/worker.ts", "src/types", "prisma/seed.ts"]
+}

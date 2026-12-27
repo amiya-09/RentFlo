@@ -1,0 +1,13 @@
+# An allowlist: nothing goes into the image unless it's named here, so a .env, a key or a dump
+# lying around in this folder can't end up in one.
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!tsconfig.build.json
+!prisma.config.ts
+!prisma
+!src
+!assets
+**/.env*
+**/*.test.ts
