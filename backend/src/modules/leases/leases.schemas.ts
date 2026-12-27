@@ -133,6 +133,11 @@ export const recordNoticeBodySchema = z.strictObject({ moveOutDate: dateOnlySche
 
 export type RecordNoticeBody = z.infer<typeof recordNoticeBodySchema>;
 
+// POST /leases/:id/cancel. The reason is optional, and so is the body.
+export const cancelLeaseBodySchema = z.strictObject({ reason: reasonSchema.optional() });
+
+export type CancelLeaseBody = z.infer<typeof cancelLeaseBodySchema>;
+
 // POST /leases/:id/end. `moveOutDate` is the actual last day, always sent, even under notice:
 // the form fills in the notice's date, and the Owner confirms it. Strict: this issues
 // documents that can't be taken back.

@@ -47,6 +47,7 @@ import type {
   CreateLeaseBody,
   ListLeasesQuery,
   RecordNoticeBody,
+  CancelLeaseBody,
   ReplaceLeaseTenantsBody,
   UpdateLeaseBody,
 } from './leases.schemas.js';
@@ -124,6 +125,7 @@ export interface LeaseDetail extends Omit<LeaseView, 'tenants'>, LeaseMoney {
   activatedAt: Date | null;
   endedAt: Date | null;
   cancelledAt: Date | null;
+  cancelReason: string | null;
   updatedAt: Date;
   // Both links carry what the page shows beside them, so neither needs another call.
   previousLease: {
@@ -286,6 +288,7 @@ function toLeaseDetail(
     activatedAt: row.activatedAt,
     endedAt: row.endedAt,
     cancelledAt: row.cancelledAt,
+    cancelReason: row.cancelReason,
     updatedAt: row.updatedAt,
     previousLease: previousLeaseOf(row),
     renewedBy: renewedByOf(row),
@@ -700,9 +703,10 @@ export async function replaceLeaseTenants(
 
 // POST /leases/:id/cancel. DRAFT → CANCELLED, no money involved. Only the Lease lock: the
 // status is the only change, and the roster stays for history. A cancelled draft no
-// longer blocks a tenant or flat archive.
+// longer blocks a tenant or flat archive. The Owner can say why.
 export async function cancelLease(
   leaseId: string,
+  { reason }: CancelLeaseBody,
   claims: AccessTokenClaims,
   ip: string,
 ): Promise<{ lease: LeaseDetail }> {
@@ -715,7 +719,7 @@ export async function cancelLease(
     const now = new Date(); // read after the lock (§1)
     await tx.lease.update({
       where: { id: leaseId },
-      data: { status: 'CANCELLED', cancelledAt: now },
+      data: { status: 'CANCELLED', cancelledAt: now, cancelReason: reason ?? null },
     });
     await recordAudit(tx, {
       actorType: claims.role,
@@ -725,6 +729,7 @@ export async function cancelLease(
       entityId: leaseId,
       before: { status: 'DRAFT' },
       after: { status: 'CANCELLED', cancelledAt: now.toISOString() },
+      reason: reason ?? null,
       ip,
     });
   });
@@ -874,16 +879,89 @@ export async function withdrawNotice(
       after: { status: 'ACTIVE', moveOutDate: null },
       ip,
     });
-    return billedShortWarnings(tx, leaseId, today);
+    return billedShortWarnings(tx, leaseId, { today, lastDay: null });
   });
   return { lease: await getLease(leaseId), warnings };
 }
 
-// This month's rent invoice, if it stops before the month does.
+// POST /leases/:id/move-out-date (group H): the tenant leaves on another day than the notice
+// says. The lease stays in NOTICE. Before this, the Owner had to withdraw the notice and record
+// a new one, and between the two the lease looked as if nobody was leaving.
+//
+// Up to and including the noticed day, as for withdrawing. After it, the tenants have left (end
+// the lease with the actual day) or stayed on (the same, once they leave), and moving the date
+// back into the future would start billing days again that nobody billed.
+export async function changeMoveOutDate(
+  leaseId: string,
+  { moveOutDate }: RecordNoticeBody,
+  claims: AccessTokenClaims,
+  ip: string,
+): Promise<{ lease: LeaseDetail; warnings: Warning[] }> {
+  const warnings = await prisma.$transaction(async (tx) => {
+    const locked = await lockLeaseForUpdate(tx, leaseId);
+    if (!locked) {
+      throw notFound('Lease');
+    }
+    const stored = await tx.lease.findUniqueOrThrow({
+      where: { id: leaseId },
+      select: { startDate: true, noticePeriodDays: true, moveOutDate: true },
+    });
+    const before = stored.moveOutDate;
+    if (locked.status !== 'NOTICE' || before === null) {
+      throw new AppError(
+        409,
+        `This lease is ${locked.status}. Only a lease under notice has a move-out date to change.`,
+        'INVALID_STATUS',
+      );
+    }
+    const today = await ownerToday(tx); // read after the lock (§1)
+    if (today > before) {
+      throw new AppError(
+        409,
+        `The move-out date (${toDateOnly(before)}) has passed, so it can't be changed. If the tenants have left, end the lease. If they stayed on, end it with their actual last day once they leave.`,
+        'MOVE_OUT_PASSED',
+      );
+    }
+    const refuse = (message: string) => validationFailed([{ path: ['moveOutDate'], message }]);
+    if (moveOutDate < today) {
+      throw refuse(`Move-out date can't be before today (${toDateOnly(today)})`);
+    }
+    if (moveOutDate < stored.startDate) {
+      throw refuse(
+        `Move-out date must be on or after the start date (${toDateOnly(stored.startDate)})`,
+      );
+    }
+    if (moveOutDate.getTime() === before.getTime()) {
+      throw refuse(`The move-out date is already ${toDateOnly(before)}`);
+    }
+
+    await tx.lease.update({ where: { id: leaseId }, data: { moveOutDate } });
+    // The notice's own action: it's the notice, recorded again with another day.
+    await recordAudit(tx, {
+      actorType: claims.role,
+      actorUserId: claims.userId,
+      action: 'LEASE_NOTICE_RECORDED',
+      entityType: 'LEASE',
+      entityId: leaseId,
+      before: { status: 'NOTICE', moveOutDate: toDateOnly(before) },
+      after: { status: 'NOTICE', moveOutDate: toDateOnly(moveOutDate) },
+      ip,
+    });
+    // Earlier: less notice than the first time, so the advice may apply now. Later: this month
+    // may be billed only to the old day.
+    return moveOutDate < before
+      ? shorterNoticeWarning(moveOutDate, today, stored.noticePeriodDays)
+      : billedShortWarnings(tx, leaseId, { today, lastDay: moveOutDate });
+  });
+  return { lease: await getLease(leaseId), warnings };
+}
+
+// This month's rent invoice, if it stops before the days now owed do: to `lastDay`, or to the
+// month's end when there's no last day.
 async function billedShortWarnings(
   tx: Prisma.TransactionClient,
   leaseId: string,
-  today: Date,
+  { today, lastDay }: { today: Date; lastDay: Date | null },
 ): Promise<Warning[]> {
   const lease = await readMoveOut(tx, leaseId);
   const month = firstDayOfMonth(today);
@@ -893,7 +971,7 @@ async function billedShortWarnings(
   if (!lease || !invoice) {
     return [];
   }
-  const short = shortfallOf(lease, null, invoice);
+  const short = shortfallOf(lease, lastDay, invoice);
   return short === null ? [] : [billedShortWarning(invoice, short)];
 }
 

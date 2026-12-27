@@ -10,6 +10,7 @@ import {
   endLeaseBodySchema,
   endPreviewQuerySchema,
   listLeasesQuerySchema,
+  cancelLeaseBodySchema,
   recordNoticeBodySchema,
   renewLeaseBodySchema,
   replaceLeaseTenantsBodySchema,
@@ -17,6 +18,7 @@ import {
 } from './leases.schemas.js';
 import {
   cancelLease,
+  changeMoveOutDate,
   createLease,
   getLease,
   listLeases,
@@ -96,10 +98,11 @@ export async function activateLeaseHandler(req: Request, res: Response): Promise
   res.status(200).json(await activateLease(leaseId, getAuth(req), clientIp(req)));
 }
 
-// 200 { lease }. No body.
+// 200 { lease }. Body { reason? }, or none at all.
 export async function cancelLeaseHandler(req: Request, res: Response): Promise<void> {
   const leaseId = parseIdParam(req.params, 'Lease');
-  res.status(200).json(await cancelLease(leaseId, getAuth(req), clientIp(req)));
+  const body = cancelLeaseBodySchema.parse(req.body ?? {});
+  res.status(200).json(await cancelLease(leaseId, body, getAuth(req), clientIp(req)));
 }
 
 // 200 { lease, warnings }
@@ -107,6 +110,13 @@ export async function recordNoticeHandler(req: Request, res: Response): Promise<
   const leaseId = parseIdParam(req.params, 'Lease');
   const body = recordNoticeBodySchema.parse(req.body);
   res.status(200).json(await recordNotice(leaseId, body, getAuth(req), clientIp(req)));
+}
+
+// 200 { lease, warnings }. The same body as the notice itself.
+export async function changeMoveOutDateHandler(req: Request, res: Response): Promise<void> {
+  const leaseId = parseIdParam(req.params, 'Lease');
+  const body = recordNoticeBodySchema.parse(req.body);
+  res.status(200).json(await changeMoveOutDate(leaseId, body, getAuth(req), clientIp(req)));
 }
 
 // 200 { lease, warnings }. No body.
