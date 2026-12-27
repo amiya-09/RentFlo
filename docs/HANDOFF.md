@@ -678,7 +678,7 @@ Taken from this section and ARCHITECTURE §6, plus a comparison of the documente
 | "Leave without saving?", "Unarchive" beside `EMAIL_TAKEN`, logging out in every tab (§8) | Waiting for screens |
 | An invoice as a PDF (§6 item 22) | **Done**, 72. Waiting for screens |
 | Old test files' own copies of `track` and `pauseAfter` | **Done**, in a commit of its own |
-| A race test that fails some runs (`maintenance.races.test.ts`, "a request waits for the archive of its flat") | **Needs your OK**, because it edits an existing test. The app is right: the refusal can overtake the archive's answer since group H clears the cache after the commit, and the test expects the opposite order |
+| A race test that failed some runs (`maintenance.races.test.ts`) | **Done**, group I. It expected the archive's answer before the refusal's; since group H clears the cache after the commit, either can come first. Now it checks that the request waits |
 | Excel import, GST, a departing roommate's deposit share, rent per person, utility billing (§6 items 1–5) | Product questions, not planned |
 | SMS and WhatsApp (SPEC "Future") | Product question, not planned |
 | The known risks (§6, and "Smaller accepted risks" below) | Accepted, still true |

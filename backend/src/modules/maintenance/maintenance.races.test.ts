@@ -143,11 +143,13 @@ describe('at the same moment', () => {
     const locked = pauseAfter(vi.mocked(lockFlatForUpdate), realProperty.lockFlatForUpdate);
     const archive = track(api(world.owner).post(`/flats/${world.f103}/archive`, {}));
     await locked;
-    const raise = await api(world.owner).post('/maintenance', requestBody({ flatId: world.f103 }));
-    expect(archive.isDone()).toBe(true);
+    const raise = track(api(world.owner).post('/maintenance', requestBody({ flatId: world.f103 })));
+    await wait(200);
+    expect(raise.isDone()).toBe(false);
     expect((await archive.promise).status).toBe(200);
-    expect(raise.status).toBe(409);
-    expect(raise.body.error.code).toBe('ARCHIVED');
+    const refused = await raise.promise;
+    expect(refused.status).toBe(409);
+    expect(refused.body.error.code).toBe('ARCHIVED');
   });
 
   it('race: a request waits for the end of the lease, then is refused', async () => {
