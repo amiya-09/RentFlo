@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { z } from 'zod';
@@ -52,6 +52,9 @@ export async function startOutside() {
         const hash = createHash('sha1').update(BREACHED_PASSWORD).digest('hex').toUpperCase();
         const known = path === `/range/${hash.slice(0, 5)}`;
         return answer(200, known ? `${hash.slice(5)}:1000` : `${'0'.repeat(35)}:0`);
+      }
+      if (host === 'api.razorpay.com' && req.method === 'POST' && path === '/v1/orders') {
+        return answer(200, JSON.stringify({ id: `order_${randomUUID()}` }));
       }
       if (host === 'api.cloudinary.com') {
         const said = await cloudinary({
