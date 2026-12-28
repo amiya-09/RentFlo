@@ -10,6 +10,15 @@ import './index.css';
 // Reads retry on no answer or a 5xx; writes never retry (lib/queryClient.ts).
 const queryClient = createQueryClient();
 
+// "Back" from another site can bring this page back exactly as it was left, from the browser's
+// memory: with the cache and the token of whoever used it then, though they may have logged out
+// since. `persisted` says that happened; a real page load asks who is logged in now.
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) {
+    window.location.reload();
+  }
+});
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>

@@ -1,14 +1,24 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { AuthContext, type AuthContextValue, type AuthState, type LoginOutcome } from '@/lib/auth';
+import { useNavigate } from 'react-router-dom';
+import {
+  AuthContext,
+  homeOf,
+  type AuthContextValue,
+  type AuthState,
+  type SignedOutWhy,
+} from '@/lib/auth';
+import { reloadPage } from '@/lib/reloadPage';
+import type { NoticeState } from '@/lib/routeNotice';
 import {
   acceptInvite as acceptInviteRequest,
-  forgetSession,
   login as loginRequest,
   logout as logoutRequest,
   logoutEverywhere as logoutEverywhereRequest,
+  onOtherUser,
   onSessionEnded,
   refreshSession,
+  resetPassword as resetPasswordRequest,
   type AuthUser,
 } from '@/lib/session';
 
@@ -22,6 +32,7 @@ interface AuthProviderProps {
 // the refresh cookie; until that answers, nothing that needs a login renders.
 export function AuthProvider({ children, initialUser }: AuthProviderProps) {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const [state, setState] = useState<AuthState>(
     initialUser === undefined ? { status: 'checking' } : { status: 'signedIn', user: initialUser },
   );
@@ -41,7 +52,7 @@ export function AuthProvider({ children, initialUser }: AuthProviderProps) {
         if (active) {
           setState(
             user === null
-              ? { status: 'signedOut', sessionEnded: false }
+              ? { status: 'signedOut', why: 'noSession' }
               : { status: 'signedIn', user },
           );
         }
@@ -57,47 +68,57 @@ export function AuthProvider({ children, initialUser }: AuthProviderProps) {
     };
   }, [attempt]);
 
-  // A refresh in the middle of using the app was refused (apiFetch → endSession): the cache
-  // holds the last user's data, so it goes before the login page shows.
-  useEffect(
-    () =>
-      onSessionEnded(() => {
-        queryClient.clear();
-        setState({ status: 'signedOut', sessionEnded: true });
-      }),
-    [queryClient],
-  );
-
-  const login = useCallback(
-    async (email: string, password: string): Promise<LoginOutcome> => {
-      const user = await loginRequest(email, password);
-      if (user.role !== 'OWNER') {
-        // End the tenant's new session again. If the server can't, the token goes anyway:
-        // nothing here will use it.
-        await logoutRequest().catch(forgetSession);
-        return 'NOT_OWNER';
-      }
+  // Whoever comes or goes, the cache goes: it holds what the last person was allowed to read.
+  // It's emptied before the state changes, so nothing renders for the next one with it.
+  const signedIn = useCallback(
+    (user: AuthUser) => {
       queryClient.clear();
       setState({ status: 'signedIn', user });
-      return 'SIGNED_IN';
+    },
+    [queryClient],
+  );
+  const signedOut = useCallback(
+    (why: SignedOutWhy) => {
+      queryClient.clear();
+      setState({ status: 'signedOut', why });
     },
     [queryClient],
   );
 
-  const signedOut = useCallback(() => {
-    queryClient.clear();
-    setState({ status: 'signedOut', sessionEnded: false });
-  }, [queryClient]);
+  // A refresh in the middle of using the app was refused (apiFetch → endSession).
+  useEffect(() => onSessionEnded(() => signedOut('sessionEnded')), [signedOut]);
 
-  // Accepting an invite logs the tenant in, and this is the Owner's app, so that session is
-  // ended again, as in login. It has already replaced the one this browser had: if the Owner
-  // was logged in here, they no longer are, and the app must not go on as if they were.
+  // A refresh came back as somebody else: they logged in in another tab. This tab starts again at
+  // their home with a real page load, so that nothing of the first person's is left in it: not on
+  // the screen, in the cache, or in what a form was holding.
+  useEffect(
+    () =>
+      onOtherUser((user) => {
+        queryClient.clear();
+        setState({ status: 'checking' });
+        const notice = `You're now logged in as ${user.name}, from another tab.`;
+        navigate(homeOf(user.role), { replace: true, state: { notice } satisfies NoticeState });
+        reloadPage();
+      }),
+    [queryClient, navigate],
+  );
+
+  const login = useCallback(
+    async (email: string, password: string) => signedIn(await loginRequest(email, password)),
+    [signedIn],
+  );
+
+  // Accepting an invite logs the tenant in, and replaces the session this browser had: if the
+  // Owner was logged in here, they no longer are.
   const acceptInvite = useCallback(
+    async (token: string, password: string) => signedIn(await acceptInviteRequest(token, password)),
+    [signedIn],
+  );
+
+  const resetPassword = useCallback(
     async (token: string, password: string) => {
-      const user = await acceptInviteRequest(token, password);
-      await logoutRequest().catch(forgetSession);
-      signedOut();
-      return user;
+      await resetPasswordRequest(token, password);
+      signedOut('loggedOut');
     },
     [signedOut],
   );
@@ -105,12 +126,12 @@ export function AuthProvider({ children, initialUser }: AuthProviderProps) {
   // Both throw when the server couldn't end the session; the screen says so and stays.
   const logout = useCallback(async () => {
     await logoutRequest();
-    signedOut();
+    signedOut('loggedOut');
   }, [signedOut]);
 
   const logoutEverywhere = useCallback(async () => {
     await logoutEverywhereRequest();
-    signedOut();
+    signedOut('loggedOut');
   }, [signedOut]);
 
   const retry = useCallback(() => {
@@ -121,8 +142,8 @@ export function AuthProvider({ children, initialUser }: AuthProviderProps) {
   // useMemo: a new object every render would re-render every component that reads the
   // context, even when nothing in it changed.
   const value = useMemo<AuthContextValue>(
-    () => ({ state, login, acceptInvite, logout, logoutEverywhere, retry }),
-    [state, login, acceptInvite, logout, logoutEverywhere, retry],
+    () => ({ state, login, acceptInvite, resetPassword, logout, logoutEverywhere, retry }),
+    [state, login, acceptInvite, resetPassword, logout, logoutEverywhere, retry],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

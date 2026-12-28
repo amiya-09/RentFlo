@@ -22,7 +22,7 @@ beforeEach(() => {
   forgetSession();
 });
 
-describe('RequireOwner and the session on page load', () => {
+describe('RequireRole and the session on page load', () => {
   it('checks the session first, then shows the Owner screen', async () => {
     mockApi({ 'POST /api/v1/auth/refresh': sessionReply(TEST_OWNER) });
 
@@ -67,19 +67,29 @@ describe('RequireOwner and the session on page load', () => {
     expect(refreshes).toHaveLength(2);
   });
 
-  it("a tenant's session sees that this is the Owner's app, and can log out", async () => {
-    const api = mockApi({
-      'POST /api/v1/auth/refresh': sessionReply(TEST_TENANT),
-      'POST /api/v1/auth/logout': { status: 204 },
-    });
-    const { user } = renderApp('/');
+  it.each(['/', '/leases/l1', '/settings', '/nowhere'])(
+    "a tenant who opens an Owner's address (%s) lands on their own home",
+    async (route) => {
+      const api = mockApi({ 'POST /api/v1/auth/refresh': sessionReply(TEST_TENANT) });
+      renderApp(route);
 
-    expect(await screen.findByText("This is the Owner's app")).toBeVisible();
-    await user.click(screen.getByRole('button', { name: 'Log out' }));
+      expect(await screen.findByRole('heading', { name: 'Welcome, Priya Sharma' })).toBeVisible();
+      expect(screen.getByTestId('location')).toHaveTextContent(/^\/my$/);
+      // Nothing of the Owner's was even asked for.
+      expect(api.requests.filter((r) => !r.path.startsWith('/api/v1/me'))).toHaveLength(1);
+    },
+  );
 
-    expect(await screen.findByRole('heading', { name: 'Log in to RentFlo' })).toBeVisible();
-    expect(api.requests.map((r) => r.path)).toContain('/api/v1/auth/logout');
-  });
+  it.each(['/my', '/my/anything'])(
+    "the Owner who opens a tenant's address (%s) lands on their own home",
+    async (route) => {
+      mockApi({ 'POST /api/v1/auth/refresh': sessionReply(TEST_OWNER) });
+      renderApp(route);
+
+      expect(await screen.findByRole('heading', { name: 'Welcome, Asha Owner' })).toBeVisible();
+      expect(screen.getByTestId('location')).toHaveTextContent(/^\/$/);
+    },
+  );
 
   it('a session that ends while in use: the login page says so, and the cache is emptied', async () => {
     // Installed before rendering: the status page asks GET /health as soon as it shows.

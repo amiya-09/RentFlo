@@ -8,7 +8,7 @@ import App from '@/App';
 import { AuthProvider } from '@/components/AuthProvider';
 import { forgetSession, getAccessToken } from '@/lib/session';
 import { mockApi, type Reply } from '@/test/mockApi';
-import { fieldOf } from '@/test/queries';
+import { expectNotice, fieldOf } from '@/test/queries';
 import { TEST_OWNER, TEST_TENANT, renderWithApp } from '@/test/renderWithApp';
 import { refusal, sessionReply } from '@/test/replies';
 
@@ -44,56 +44,31 @@ const accepts = (api: ReturnType<typeof mockApi>) =>
 beforeEach(() => forgetSession());
 
 describe('Accept an invite', () => {
-  it('sets the password, then ends the session that came with it', async () => {
-    const { api, user } = await open({ [ACCEPT]: sessionReply(TEST_TENANT) });
+  it('sets the password and is logged in, in the portal', async () => {
+    const { api, user } = await open({ [ACCEPT]: sessionReply(TEST_TENANT, 'token-new') });
     await setPassword(user);
 
-    expect(await screen.findByRole('heading', { name: 'Your password is set' })).toBeVisible();
-    expect(screen.getByText('priya@example.com')).toBeVisible();
-    expect(api.requests.map((r) => r.path)).toEqual([
-      '/api/v1/auth/refresh',
-      '/api/v1/auth/invite/accept',
-      '/api/v1/auth/logout',
-    ]);
+    expect(await screen.findByRole('heading', { name: 'Welcome, Priya Sharma' })).toBeVisible();
+    expectNotice('Your password is set, and you are logged in.');
+    const auth = api.requests.map((r) => r.path).filter((path) => path.includes('/auth/'));
+    expect(auth).toEqual(['/api/v1/auth/refresh', '/api/v1/auth/invite/accept']);
     // The repeat is only this page's check: it isn't sent.
     expect(accepts(api)).toEqual([{ token: 'tok-1', password: PASSWORD }]);
-    expect(getAccessToken()).toBeNull();
-  });
-
-  it('still says it worked when that session could not be ended', async () => {
-    const { user } = await open({
-      [ACCEPT]: sessionReply(TEST_TENANT),
-      [LOGOUT]: { networkError: true },
-    });
-    await setPassword(user);
-    expect(await screen.findByRole('heading', { name: 'Your password is set' })).toBeVisible();
-    expect(getAccessToken()).toBeNull();
+    expect(getAccessToken()).toBe('token-new');
   });
 
   it("warns a logged-in Owner, whose session and cached data don't survive it", async () => {
     const { user, queryClient } = await open({
-      [REFRESH]: sessionReply(TEST_OWNER),
-      [ACCEPT]: sessionReply(TEST_TENANT),
+      [REFRESH]: sessionReply(TEST_OWNER, 'token-owner'),
+      [ACCEPT]: sessionReply(TEST_TENANT, 'token-new'),
     });
     expect(screen.getByText(/You're logged in here as Asha Owner/)).toBeVisible();
     queryClient.setQueryData(['tenants'], 'the Owner’s data');
 
     await setPassword(user);
-    await screen.findByRole('heading', { name: 'Your password is set' });
+    await screen.findByRole('heading', { name: 'Welcome, Priya Sharma' });
     expect(queryClient.getQueryData(['tenants'])).toBeUndefined();
-    expect(getAccessToken()).toBeNull();
-  });
-
-  it("drops the Owner's token even when the new session could not be ended", async () => {
-    const { user } = await open({
-      [REFRESH]: sessionReply(TEST_OWNER),
-      [ACCEPT]: sessionReply(TEST_TENANT),
-      [LOGOUT]: { networkError: true },
-    });
-    expect(getAccessToken()).not.toBeNull();
-    await setPassword(user);
-    await screen.findByRole('heading', { name: 'Your password is set' });
-    expect(getAccessToken()).toBeNull();
+    expect(getAccessToken()).toBe('token-new');
   });
 
   it('waits for the session check, which uses the cookie this request replaces', async () => {

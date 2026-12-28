@@ -1,17 +1,16 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { Navigate, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { z } from 'zod';
 import { FormErrorBanner } from '@/components/FormErrorBanner';
 import { FullPageMessage } from '@/components/FullPageMessage';
-import { NotOwnerNotice } from '@/components/NotOwnerNotice';
 import { SubmitButton } from '@/components/SubmitButton';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
-import { safeFrom, useAuth } from '@/lib/auth';
+import { landingFor, useAuth } from '@/lib/auth';
 import { applyApiError, emailSchema } from '@/lib/forms';
 import { useRetryAfter } from '@/lib/useRetryAfter';
 
@@ -24,9 +23,7 @@ const loginSchema = z.object({
 
 type LoginForm = z.infer<typeof loginSchema>;
 
-const NOT_OWNER_MESSAGE =
-  "That's a tenant account. This is the Owner's app; the tenant portal will be at its own address.";
-
+// One login page for both sides of the app: the account decides which side it leads to.
 export default function LoginPage() {
   const { state, login } = useAuth();
   const [params] = useSearchParams();
@@ -44,11 +41,7 @@ export default function LoginPage() {
     return <FullPageMessage title="Checking your session…" />;
   }
   if (state.status === 'signedIn') {
-    return state.user.role === 'OWNER' ? (
-      <Navigate to={safeFrom(params.get('from'))} replace />
-    ) : (
-      <NotOwnerNotice />
-    );
+    return <Navigate to={landingFor(state.user.role, params.get('from'))} replace />;
   }
 
   const onSubmit = form.handleSubmit(async ({ email, password }) => {
@@ -56,9 +49,7 @@ export default function LoginPage() {
     setBanner(null);
     try {
       // On success AuthProvider's state becomes signedIn and the <Navigate> above runs.
-      if ((await login(email, password)) === 'NOT_OWNER') {
-        setBanner(NOT_OWNER_MESSAGE);
-      }
+      await login(email, password);
     } catch (err) {
       setSubmitError(err);
       setBanner(applyApiError(err, form.setError, ['email', 'password']));
@@ -77,7 +68,7 @@ export default function LoginPage() {
         <CardContent>
           <form onSubmit={(e) => void onSubmit(e)} noValidate>
             <FieldGroup>
-              {state.status === 'signedOut' && state.sessionEnded && banner === null && (
+              {state.status === 'signedOut' && state.why === 'sessionEnded' && banner === null && (
                 <Alert>
                   <AlertDescription>Your session has ended. Please log in again.</AlertDescription>
                 </Alert>
@@ -112,6 +103,11 @@ export default function LoginPage() {
               >
                 Log in
               </SubmitButton>
+              <p className="text-center text-sm">
+                <Link to="/forgot-password" className="underline">
+                  Forgot your password?
+                </Link>
+              </p>
             </FieldGroup>
           </form>
         </CardContent>

@@ -21,7 +21,7 @@ export const TEST_TENANT: AuthUser = {
 };
 
 interface RenderOptions {
-  route?: string;
+  route?: string | { pathname: string; state: unknown };
   // { user }: start signed in as that user (no refresh call). 'refresh': start the way a
   // real page load does, asking POST /auth/refresh, which the test answers with mockApi.
   auth?: { user: AuthUser } | 'refresh';

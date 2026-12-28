@@ -1,17 +1,7 @@
 import { useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
+import { LogOutButtons } from '@/components/LogOutButtons';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
-import { Button } from '@/components/ui/button';
 import { useAuth } from '@/lib/auth';
 import { cn } from '@/lib/utils';
 
@@ -35,25 +25,11 @@ const NAV = [
 // The frame around every Owner screen: navigation, who is logged in, and logging out. The
 // screen itself renders in the <Outlet />.
 export function AppShell() {
-  const { state, logout, logoutEverywhere } = useAuth();
-  const [busy, setBusy] = useState(false);
+  const { state } = useAuth();
   const [error, setError] = useState<string | null>(null);
-  const [confirmOpen, setConfirmOpen] = useState(false);
 
-  // Only rendered under RequireOwner, so the user is there; the check satisfies the type.
+  // Only rendered under RequireRole, so the user is there; the check satisfies the type.
   const name = state.status === 'signedIn' ? state.user.name : '';
-
-  async function run(action: () => Promise<void>, failure: string) {
-    setBusy(true);
-    setError(null);
-    try {
-      await action(); // on success AuthProvider signs out, and RequireOwner leaves this page
-    } catch {
-      setError(failure);
-      setBusy(false);
-      setConfirmOpen(false);
-    }
-  }
 
   return (
     <div className="min-h-screen">
@@ -78,40 +54,9 @@ export function AppShell() {
         </nav>
         <div className="ml-auto flex items-center gap-2">
           <span className="text-sm text-muted-foreground">{name}</span>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={() => void run(logout, "Couldn't log out. Try again.")}
-          >
-            Log out
-          </Button>
-          <Button variant="ghost" size="sm" disabled={busy} onClick={() => setConfirmOpen(true)}>
-            Log out everywhere
-          </Button>
+          <LogOutButtons onError={setError} />
         </div>
       </header>
-
-      <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Log out on every device?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Every browser where you're logged in will have to log in again, this one too. Pages
-              already open elsewhere keep working for up to 15 minutes.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              disabled={busy}
-              onClick={() => void run(logoutEverywhere, "Couldn't log out everywhere. Try again.")}
-            >
-              Log out everywhere
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
 
       <main className="p-4">
         {error !== null && (

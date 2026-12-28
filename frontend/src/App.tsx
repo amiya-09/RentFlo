@@ -1,6 +1,7 @@
 import { Route, Routes } from 'react-router-dom';
 import { AppShell } from '@/components/AppShell';
-import { RequireOwner } from '@/components/RequireOwner';
+import { RequireRole } from '@/components/RequireRole';
+import { TenantShell } from '@/components/TenantShell';
 import BuildingPage from '@/pages/buildings/BuildingPage';
 import BuildingsPage from '@/pages/buildings/BuildingsPage';
 import EditBuildingPage from '@/pages/buildings/EditBuildingPage';
@@ -10,6 +11,8 @@ import FlatPage from '@/pages/flats/FlatPage';
 import FlatsPage from '@/pages/flats/FlatsPage';
 import NewFlatPage from '@/pages/flats/NewFlatPage';
 import AcceptInvitePage from '@/pages/AcceptInvitePage';
+import ConfirmEmailPage from '@/pages/ConfirmEmailPage';
+import ForgotPasswordPage from '@/pages/ForgotPasswordPage';
 import HealthPage from '@/pages/HealthPage';
 import HomePage from '@/pages/HomePage';
 import LeaseCreditPage from '@/pages/credit/LeaseCreditPage';
@@ -36,7 +39,9 @@ import LeasesPage from '@/pages/leases/LeasesPage';
 import NewLeasePage from '@/pages/leases/NewLeasePage';
 import PaymentsPage from '@/pages/payments/PaymentsPage';
 import RecordPaymentPage from '@/pages/payments/RecordPaymentPage';
+import MyHomePage from '@/pages/portal/MyHomePage';
 import RefundsPage from '@/pages/refunds/RefundsPage';
+import ResetPasswordPage from '@/pages/ResetPasswordPage';
 import SettingsPage from '@/pages/SettingsPage';
 import EditTenantPage from '@/pages/tenants/EditTenantPage';
 import NewTenantPage from '@/pages/tenants/NewTenantPage';
@@ -44,15 +49,26 @@ import TenantPage from '@/pages/tenants/TenantPage';
 import TenantsPage from '@/pages/tenants/TenantsPage';
 
 // Routes without a `path` are layout routes: they render around their children (through an
-// <Outlet />) without adding to the URL. RequireOwner guards everything inside it, and
-// AppShell draws the frame. Outside: /login, and /accept-invite, which a tenant opens from
-// their invite email.
+// <Outlet />) without adding to the URL. RequireRole guards everything inside it, and the shell
+// draws the frame.
+//
+// Three groups: the pages anybody can open (logging in, and the links in our emails), the tenant
+// portal under /my, and everything else, which is the Owner's.
 export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/accept-invite" element={<AcceptInvitePage />} />
-      <Route element={<RequireOwner />}>
+      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/reset-password" element={<ResetPasswordPage />} />
+      <Route path="/confirm-email" element={<ConfirmEmailPage />} />
+      <Route element={<RequireRole role="TENANT" />}>
+        <Route path="my" element={<TenantShell />}>
+          <Route index element={<MyHomePage />} />
+          <Route path="*" element={<NotFoundPage />} />
+        </Route>
+      </Route>
+      <Route element={<RequireRole role="OWNER" />}>
         <Route element={<AppShell />}>
           <Route index element={<HomePage />} />
           {/* "new" is matched before ":id": React Router ranks a fixed segment first. */}

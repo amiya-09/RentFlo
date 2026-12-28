@@ -198,20 +198,42 @@ describe('LoginPage', () => {
     ).toBeInTheDocument();
   });
 
-  it("a tenant's password logs them out again, with a message, and stays on the form", async () => {
+  it.each([
+    ['/login', '/my'],
+    ['/login?from=%2Fmy%3Fx%3D1', '/my?x=1'],
+    ['/login?from=%2Fleases%2Fl1', '/my'], // the Owner's side
+  ])('a tenant is taken to the portal (%s → %s)', async (route, lands) => {
     const api = mockApi({
       'POST /api/v1/auth/refresh': NO_SESSION,
       'POST /api/v1/auth/login': sessionReply(TEST_TENANT),
-      'POST /api/v1/auth/logout': { status: 204 },
     });
-    const { user } = renderLogin();
+    const { user } = renderLogin(route);
     await screen.findByLabelText('Email');
 
     await fillAndSubmit(user, 'priya@example.com');
 
-    expect(await screen.findByText(/That's a tenant account\./)).toBeInTheDocument();
-    expect(api.requests.map((r) => r.path)).toContain('/api/v1/auth/logout');
-    expect(screen.getByRole('heading', { name: 'Log in to RentFlo' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Welcome, Priya Sharma' })).toBeVisible();
+    expect(screen.getByTestId('location').textContent).toBe(lands);
+    expect(api.requests.map((r) => r.path)).not.toContain('/api/v1/auth/logout');
+  });
+
+  it("the Owner isn't taken to a tenant's address", async () => {
+    mockApi({
+      'POST /api/v1/auth/refresh': NO_SESSION,
+      'POST /api/v1/auth/login': sessionReply(TEST_OWNER),
+    });
+    const { user } = renderLogin('/login?from=%2Fmy%2Finvoices');
+    await screen.findByLabelText('Email');
+    await fillAndSubmit(user);
+    expect(await screen.findByRole('heading', { name: 'Welcome, Asha Owner' })).toBeVisible();
+    expect(screen.getByTestId('location').textContent).toBe('/');
+  });
+
+  it('leads to the page for a forgotten password', async () => {
+    mockApi({ 'POST /api/v1/auth/refresh': NO_SESSION });
+    const { user } = renderLogin();
+    await user.click(await screen.findByRole('link', { name: 'Forgot your password?' }));
+    expect(await screen.findByRole('heading', { name: 'Forgot your password?' })).toBeVisible();
   });
 
   it('an Owner who is already logged in is sent on at once', async () => {

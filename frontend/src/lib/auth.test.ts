@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { safeFrom } from './auth';
+import { landingFor, safeFrom } from './auth';
 
 describe('safeFrom: where to go after logging in', () => {
   it.each([
@@ -22,5 +22,24 @@ describe('safeFrom: where to go after logging in', () => {
     ['/login?from=/x'],
   ])('%j → "/"', (from) => {
     expect(safeFrom(from)).toBe('/');
+  });
+});
+
+describe('landingFor: only within your own side of the app', () => {
+  it.each([
+    ['OWNER', '/leases/l1', '/leases/l1'],
+    ['OWNER', null, '/'],
+    ['OWNER', '/my', '/'],
+    ['OWNER', '/my/invoices/i1?x=1', '/'],
+    ['OWNER', '/MY/invoices', '/'], // the router would match it
+    ['OWNER', '/mystery', '/mystery'], // not the portal, only begins like it
+    ['TENANT', '/my/invoices/i1?x=1', '/my/invoices/i1?x=1'],
+    ['TENANT', '/my?x=1', '/my?x=1'],
+    ['TENANT', null, '/my'],
+    ['TENANT', '/', '/my'],
+    ['TENANT', '/leases/l1', '/my'],
+    ['TENANT', '//evil.example/my', '/my'],
+  ] as const)('%s from %j → %s', (role, from, to) => {
+    expect(landingFor(role, from)).toBe(to);
   });
 });

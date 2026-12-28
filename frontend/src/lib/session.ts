@@ -25,15 +25,38 @@ interface SessionResponse {
 }
 
 let accessToken: string | null = null;
+// Whose token it is. The refresh cookie belongs to the browser, not to this tab: when somebody
+// else logs in in another tab, this tab's next refresh comes back as them.
+let userId: string | null = null;
 
 export function getAccessToken(): string | null {
   return accessToken;
+}
+
+export function getSessionUserId(): string | null {
+  return userId;
+}
+
+function keepSession(session: SessionResponse): AuthUser {
+  accessToken = session.accessToken;
+  userId = session.user.id;
+  return session.user;
 }
 
 // Drops the token from memory. Used after logout, when the session is found to have ended,
 // and by tests between cases. It doesn't call the server: see logout() for that.
 export function forgetSession(): void {
   accessToken = null;
+  userId = null;
+}
+
+// A request was sent as one person, and by the time it was answered the app had logged out or
+// belonged to another. Its answer is thrown away: it must not reach the next person's screen.
+export class SessionChangedError extends Error {
+  constructor() {
+    super('Somebody else is logged in now.');
+    this.name = 'SessionChangedError';
+  }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -59,6 +82,18 @@ export function endSession(): void {
   }
 }
 
+// A refresh came back as another person (see `userId`). AuthProvider subscribes, to empty the
+// cache and start again as them.
+type OtherUserListener = (user: AuthUser) => void;
+const otherUserListeners = new Set<OtherUserListener>();
+
+export function onOtherUser(listener: OtherUserListener): () => void {
+  otherUserListeners.add(listener);
+  return () => {
+    otherUserListeners.delete(listener);
+  };
+}
+
 // ---------------------------------------------------------------------------------------
 // Refresh: one at a time
 // ---------------------------------------------------------------------------------------
@@ -80,10 +115,23 @@ let refreshInFlight: Promise<AuthUser | null> | null = null;
 // A second request with the same cookie would be answered 409 (the cookie was just rotated)
 // or, after the server's 10-second grace, treated as a stolen cookie and the session revoked.
 export function refreshSession(): Promise<AuthUser | null> {
+  if (leaving) {
+    return new Promise(() => undefined); // never: this page is going, and the next one asks itself
+  }
   refreshInFlight ??= refreshOnce().finally(() => {
     refreshInFlight = null;
   });
   return refreshInFlight;
+}
+
+// Before a page load of our own (reloadPage.ts). A load cuts off what's on its way, and a refresh cut
+// off loses its answer: the server has changed the cookie, the browser still has the old one, and
+// that counts as a stolen one soon after. So one that's out may finish, and no new one starts.
+let leaving = false;
+
+export async function finishRefresh(): Promise<void> {
+  leaving = true;
+  await refreshInFlight?.catch(() => undefined);
 }
 
 async function refreshOnce(): Promise<AuthUser | null> {
@@ -101,8 +149,14 @@ async function refreshOnce(): Promise<AuthUser | null> {
 async function postRefresh(): Promise<AuthUser | null> {
   try {
     const session = await sendRequest<SessionResponse>('/auth/refresh', { method: 'POST' });
-    accessToken = session.accessToken;
-    return session.user;
+    const before = userId;
+    const user = keepSession(session);
+    if (before !== null && before !== user.id) {
+      for (const listener of otherUserListeners) {
+        listener(user);
+      }
+    }
+    return user;
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
       forgetSession();
@@ -124,19 +178,40 @@ export async function login(email: string, password: string): Promise<AuthUser> 
     method: 'POST',
     body: { email, password },
   });
-  accessToken = session.accessToken;
-  return session.user;
+  return keepSession(session);
 }
 
 // A tenant's first password, set with the token from their invite email. The server answers
 // like a login: it sets the refresh cookie, replacing whatever session this browser had.
-// The access token isn't kept here: AuthProvider ends the new session at once (below).
 export async function acceptInvite(token: string, password: string): Promise<AuthUser> {
   const session = await sendRequest<SessionResponse>('/auth/invite/accept', {
     method: 'POST',
     body: { token, password },
   });
-  return session.user;
+  return keepSession(session);
+}
+
+// A new password, with the token from a "forgot password" email. The server ends every session
+// of that account and clears this browser's cookie, whoever's it was (204), so the token here
+// goes too.
+export async function resetPassword(token: string, password: string): Promise<void> {
+  await sendRequest<void>('/auth/password/reset', { method: 'POST', body: { token, password } });
+  forgetSession();
+}
+
+// Asks for a "choose a new password" email. The answer is a sentence to show, the same whether the
+// address has an account or not.
+export async function requestPasswordReset(email: string): Promise<string> {
+  const { message } = await sendRequest<{ message: string }>('/auth/password/forgot', {
+    method: 'POST',
+    body: { email },
+  });
+  return message;
+}
+
+// The link sent to a tenant's new address, with their current password. Their sessions carry on.
+export async function confirmEmail(token: string, password: string): Promise<void> {
+  await sendRequest<void>('/auth/email/confirm', { method: 'POST', body: { token, password } });
 }
 
 // Ends this browser's session: the server deletes it and clears the cookie (204). Only then
@@ -151,9 +226,13 @@ export async function logout(): Promise<void> {
 // Ends every session of this user, on every device. The route needs a valid access token,
 // and after a quiet quarter of an hour this one has expired, so it refreshes first, on
 // purpose rather than by apiFetch's retry. No session left (null): nothing to end elsewhere
-// from here, so it only forgets this one.
+// from here, so it only forgets this one. Somebody else by now: their sessions aren't ours to end.
 export async function logoutEverywhere(): Promise<void> {
+  const askedBy = userId;
   const user = await refreshSession();
+  if (user !== null && askedBy !== null && user.id !== askedBy) {
+    throw new SessionChangedError();
+  }
   if (user !== null) {
     await sendRequest<void>('/auth/logout-all', {
       method: 'POST',

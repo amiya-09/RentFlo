@@ -1,5 +1,11 @@
 import { API_BASE_URL, ApiError, sendForFile, sendRequest, type ApiRequestOptions } from './http';
-import { endSession, getAccessToken, refreshSession } from './session';
+import {
+  SessionChangedError,
+  endSession,
+  getAccessToken,
+  getSessionUserId,
+  refreshSession,
+} from './session';
 
 // What screens use. One import for the call and the errors they catch.
 export { ApiError, NetworkError, type ErrorDetail, type QueryValue } from './http';
@@ -29,6 +35,10 @@ function withToken(options: ApiRequestOptions, token: string | null): ApiRequest
 // so nothing was written. If the token changed while this request was out (another request
 // already refreshed), it's simply sent again with the new one. If the session is over, the
 // app goes to the login page (endSession) and the 401 is thrown.
+//
+// A request belongs to the person who was logged in when it was sent. If that has changed by the
+// time it's answered (a logout, or another tab's login), it's neither sent again nor answered:
+// SessionChangedError.
 export function apiFetch<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
   return asUser((withAuth) => sendRequest<T>(path, withAuth), path, options);
 }
@@ -45,8 +55,16 @@ async function asUser<T>(
   options: ApiRequestOptions,
 ): Promise<T> {
   const sentToken = getAccessToken();
+  const sentAs = getSessionUserId();
+  const checkStillThem = () => {
+    if (sentAs !== null && getSessionUserId() !== sentAs) {
+      throw new SessionChangedError();
+    }
+  };
   try {
-    return await send(withToken(options, sentToken));
+    const answer = await send(withToken(options, sentToken));
+    checkStillThem();
+    return answer;
   } catch (err) {
     const refreshable =
       err instanceof ApiError &&
@@ -67,8 +85,11 @@ async function asUser<T>(
         throw err;
       }
     }
+    checkStillThem();
     // The second answer is final, whatever it is: no loop.
-    return send(withToken(options, getAccessToken()));
+    const answer = await send(withToken(options, getAccessToken()));
+    checkStillThem();
+    return answer;
   }
 }
 

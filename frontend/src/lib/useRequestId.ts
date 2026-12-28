@@ -1,13 +1,14 @@
 import { useCallback, useState } from 'react';
+import { getSessionUserId } from './session';
 
 // The `requestId` a money write carries (payments, deposit deductions, refunds), which makes
 // sending it twice harmless: the API records one row per id. The same id with the same body
 // gets the first answer back; with a different body, a 400 at `requestId`, which tells the
 // Owner the first attempt was recorded after all (ARCHITECTURE §5 Payments, Refunds).
 //
-// `key` says what is being recorded ("payment:<invoice id>"). The id belongs to the key, not to
-// the open form, and is kept in the tab's sessionStorage until the write is known to have been
-// recorded. So a double click, "try again" after no answer, and also closing the form or
+// `key` says what is being recorded ("payment:<invoice id>"). The id belongs to the key and to the
+// person logged in, not to the open form, and is kept in the tab's sessionStorage until the write
+// is known to have been recorded. So a double click, "try again" after no answer, and also closing the form or
 // reloading the page and typing the payment again, all send the same id. After a refusal too:
 // nothing was recorded under it, so the corrected entry can use it.
 //
@@ -21,7 +22,7 @@ export function useRequestId(key: string): [id: string, release: () => void] {
   return [id, release];
 }
 
-const storageKey = (key: string) => `rentflo:request-id:${key}`;
+const storageKey = (key: string) => `rentflo:request-id:${getSessionUserId() ?? ''}:${key}`;
 
 function idFor(key: string): string {
   const id = sessionStorage.getItem(storageKey(key)) ?? crypto.randomUUID();

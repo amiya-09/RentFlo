@@ -115,6 +115,20 @@ export function emailSchema(emptyMessage: string) {
     .pipe(z.email('Enter a valid email address.'));
 }
 
+// A new password, typed twice. Length only, as the backend: rules such as "one digit, one symbol"
+// push people to predictable passwords. Not trimmed: a space is a character like any other.
+export const newPasswordSchema = z
+  .object({
+    password: z.string().min(12, 'Use at least 12 characters.').max(128, 'At most 128 characters.'),
+    repeat: z.string(),
+  })
+  .refine((values) => values.repeat === values.password, {
+    path: ['repeat'],
+    error: "The two passwords don't match.",
+  });
+
+export type NewPassword = z.infer<typeof newPasswordSchema>;
+
 // Text that may be left blank: trimmed, and "" becomes null.
 export function optionalTextSchema(max: number) {
   return z

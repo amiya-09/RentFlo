@@ -1,19 +1,23 @@
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { useDashboard, type Dashboard } from '@/api/dashboard';
+import { DoneNotice } from '@/components/DoneNotice';
 import { LoadError } from '@/components/LoadError';
 import { useAuth } from '@/lib/auth';
+import { noticeFrom } from '@/lib/routeNotice';
 import { HOME_COUNTS, unbilledText, type HomeCount } from './home/homeCounts';
 import { EXPIRING_DAYS } from './leases/leaseViews';
 
 // "Needs attention" (piece 51): what waits for the Owner, each count a link to the list it counts.
 export default function HomePage() {
   const { state } = useAuth();
+  const location = useLocation();
   const name = state.status === 'signedIn' ? state.user.name : '';
   const dashboard = useDashboard(EXPIRING_DAYS);
 
   return (
     <section className="space-y-6">
       <h1 className="text-xl font-semibold">Welcome, {name}</h1>
+      <DoneNotice message={noticeFrom(location.state)} />
       {/* The error comes first: after a failed read there may still be an older answer, and an
           old count, like a 0 for one we couldn't read, would say something we don't know. */}
       {dashboard.isError ? (
