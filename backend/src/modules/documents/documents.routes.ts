@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { limitOwnerUploads } from '../../middleware/limitPerUser.js';
 import { requireAuth, requireRole } from '../../middleware/requireAuth.js';
 import {
   archiveDocumentHandler,
@@ -15,7 +16,7 @@ export const documentsRouter = Router();
 documentsRouter.use(requireAuth, requireRole('OWNER'));
 
 documentsRouter.get('/', listDocumentsHandler);
-documentsRouter.post('/', createDocumentHandler);
+documentsRouter.post('/', limitOwnerUploads, createDocumentHandler);
 documentsRouter.post('/upload-signature', signUploadHandler);
 documentsRouter.get('/:id/url', getDocumentLinkHandler);
 documentsRouter.patch('/:id', updateDocumentHandler);

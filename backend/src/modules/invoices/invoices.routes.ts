@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { limitPdfs } from '../../middleware/limitPerUser.js';
 import { requireAuth, requireRole } from '../../middleware/requireAuth.js';
 import { recordPaymentHandler } from '../payments/payments.controller.js';
 import {
@@ -23,7 +24,7 @@ invoicesRouter.post('/', createChargeInvoiceHandler); // CHARGE only
 // RENT for one month (piece 21). A POST, so it can't clash with GET /:id; listed first anyway.
 invoicesRouter.post('/generate', generateRentInvoiceHandler);
 invoicesRouter.get('/:id', getInvoiceHandler);
-invoicesRouter.get('/:id/pdf', getInvoicePdfHandler);
+invoicesRouter.get('/:id/pdf', limitPdfs, getInvoicePdfHandler);
 invoicesRouter.post('/:id/credit-notes', createCreditNoteHandler);
 invoicesRouter.post('/:id/void', voidInvoiceHandler);
 invoicesRouter.post('/:id/remind', remindInvoiceHandler);

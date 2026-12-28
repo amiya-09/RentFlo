@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { limitGatewayChecks, limitPdfs } from '../../middleware/limitPerUser.js';
 import { requireAuth, requireRole } from '../../middleware/requireAuth.js';
 import { refundCaptureProblemHandler } from '../refunds/razorpayRefunds.controller.js';
 import {
@@ -17,8 +18,8 @@ export const paymentsRouter = Router();
 paymentsRouter.use(requireAuth, requireRole('OWNER'));
 
 paymentsRouter.get('/', listPaymentsHandler);
-paymentsRouter.get('/:id/receipt', getReceiptHandler);
-paymentsRouter.post('/:id/check', checkPaymentHandler);
+paymentsRouter.get('/:id/receipt', limitPdfs, getReceiptHandler);
+paymentsRouter.post('/:id/check', limitGatewayChecks, checkPaymentHandler);
 paymentsRouter.post('/:id/reverse', reversePaymentHandler);
 paymentsRouter.post('/:id/resolve-capture-problem', resolveCaptureProblemHandler);
 paymentsRouter.post('/:id/refund-capture-problem', refundCaptureProblemHandler); // piece 38c

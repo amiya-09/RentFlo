@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { limitReports } from '../../middleware/limitPerUser.js';
 import { requireAuth, requireRole } from '../../middleware/requireAuth.js';
 import { getReportHandler } from './reports.controller.js';
 
@@ -7,4 +8,4 @@ export const reportsRouter = Router();
 
 reportsRouter.use(requireAuth, requireRole('OWNER'));
 
-reportsRouter.get('/:type', getReportHandler);
+reportsRouter.get('/:type', limitReports, getReportHandler);

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { limitPdfs } from '../../middleware/limitPerUser.js';
 import { requireAuth, requireRole } from '../../middleware/requireAuth.js';
 import {
   getLeaseCreditHandler,
@@ -35,7 +36,7 @@ leasesRouter.use(requireAuth, requireRole('OWNER'));
 leasesRouter.get('/', listLeasesHandler);
 leasesRouter.post('/', createLeaseHandler);
 leasesRouter.get('/:id', getLeaseHandler);
-leasesRouter.get('/:id/agreement', getAgreementHandler); // the PDF
+leasesRouter.get('/:id/agreement', limitPdfs, getAgreementHandler); // the PDF
 leasesRouter.get('/:id/credit', getLeaseCreditHandler); // balance and statement (piece 24)
 leasesRouter.post('/:id/credit/refunds', refundCreditHandler); // piece 27c
 leasesRouter.post('/:id/credit/refunds/:refundId/reverse', reverseCreditRefundHandler);
