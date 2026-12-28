@@ -15,3 +15,6 @@ coverage/
 
 # Temporary Vitest config Claude Code uses to run tests without the reset step; never commit it
 backend/vitest.noreset.config.ts
+
+# Pictures of the screens, written by `npm run smoke:j`
+backend/smoke-j/

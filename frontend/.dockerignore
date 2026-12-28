@@ -5,6 +5,7 @@
 !components.json
 !index.html
 !vite.config.ts
+!csp.ts
 !tsconfig*.json
 !public
 !src

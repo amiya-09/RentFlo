@@ -1706,7 +1706,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - **Sent again, it's answered, not repeated:** 200 instead of 201, with the same invoice or credit note. The body has no `created`: the status says it. A repeated credit note has `credit: null`, because nothing moved this time.
 - **The same id with anything different is refused:** 400 at `requestId`, "This request was already used for something else. Reload the form and try again." A charge compares the lease and every line (kind, text, amount, how many); a credit note the invoice, the amount and the reason, and an id used by a refund of credit is refused too. Answering with the first one would look as if the new one had been made.
 - **Looked up under the Lease lock and before every other check,** so a retry gets its answer even when a new one would be refused by now (an archived member, an invoice credited in full).
-- **Optional,** so a caller that sends none gets no protection. **The two forms must send it** (HANDOFF §9).
+- **Optional,** so a caller that sends none gets no protection. Both forms send it since piece 86 (§8 "Sent once").
 - **Races** (10/10 on the real code, each mutant fails 10/10): **R-reqcharge** and **R-reqnote**, one form sent twice at the same moment: `[200, 201]`, one record (mutant: no Lease lock). **R-reqleases**, one id for two leases at once: they hold different locks, so the unique index decides, and the loser gets the 400 (mutant: the violation not translated, a 500).
 
 **Race tests (piece 24)** (`invoices.corrections.races.test.ts`), each 10× on the real code (all pass) and 10× on a mutant:
@@ -2673,10 +2673,21 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 236. Every single request is fast, and ten reports at once fail. What's the bottleneck, and why doesn't an index help?
 237. Why does making reports one at a time not make the last person wait longer than before? Why must the wait come before the transaction?
 238. Node waits for a database without blocking. Why does drawing a PDF block everybody, and what are three ways out?
+239. A third party's script runs in your page. What can it do, and why doesn't removing its `<script>` tag help?
+240. Why load Razorpay's script before creating the order, and not after?
+241. The browser says "paid". Why isn't that enough, and what do you show until you know?
+242. Why is "failed" the most dangerous word on a payment screen?
+243. Why is it safe to send `verify` again and again, and `pay` not in the same way?
+244. What does a Content-Security-Policy stop, and what not? How do you find out that it's blocking your own payment provider?
+245. One app, two roles. What keeps a tenant away from the Owner's data, and why isn't it the router?
+246. Two people use one browser. Name three places where the first one's data could show up for the second.
+247. A page reload cut off a token refresh, and the login was gone. Why, and why did no unit test find it?
+248. Why does a reset link carry its token after the `#`? What else could leak it?
+249. After a lost answer, why lock the form instead of only disabling the button?
 
-## 8. Frontend (the Owner UI track, from piece 39a)
+## 8. Frontend (from piece 39a)
 
-The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, React Hook Form + Zod, Tailwind and shadcn/ui (Base UI). Pieces 39–51 (HANDOFF §3). This section grows with each piece; it's the technical record, as §5 is for the API.
+One React app with two sides, the Owner's and the tenant's: React 19, Vite, React Router, TanStack Query, React Hook Form + Zod, Tailwind and shadcn/ui (Base UI). Pieces 39–51 (the Owner) and 85–90 (the tenant portal, paying; HANDOFF §3). This section grows with each piece; it's the technical record, as §5 is for the API.
 
 **Layout** (`frontend/src/`): `lib/` (the API client in three layers, `http.ts` → `session.ts` → `api.ts`; the auth context, form helpers, money, dates), `api/` (one file per area: types and TanStack Query hooks; `common.ts` for `Page<T>`, `Warning` and `usePagedList`, `statuses.ts` for the status lists), `pages/` (a folder per area from piece 41, `pages/buildings/`; the first screens, login and settings, stay single files), `components/` (shared; `components/ui/` is shadcn's generated code, left as generated and outside Prettier), `test/` (helpers).
 
@@ -2697,7 +2708,7 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
 
 - Screens never call it directly: they call `apiFetch` (below), which adds the access token. Only `session.ts` calls it, for the `/auth` requests that work by password or cookie. Three files so imports run one way: `http.ts` ← `session.ts` ← `api.ts`.
 
-**Auth in the browser** (`lib/session.ts`, `lib/api.ts`, `lib/auth.ts`, `components/AuthProvider.tsx`, `RequireOwner.tsx`, `AppShell.tsx`, `pages/LoginPage.tsx`; piece 39b)
+**Auth in the browser** (`lib/session.ts`, `lib/api.ts`, `lib/auth.ts`, `components/AuthProvider.tsx`, `RequireRole.tsx`, `AppShell.tsx`, `pages/LoginPage.tsx`; piece 39b)
 - **The access token lives in `session.ts`'s memory only** (§5 Auth). The refresh cookie `rf_rt` is HttpOnly with Path `/api/v1/auth`: page JavaScript never sees it, and the browser sends it only there.
 - **Page load:** `AuthProvider` calls `POST /auth/refresh` before anything needs a login, and the app shows "Checking your session…" (never the login form, so it doesn't flash) until it answers: 200 → signed in, with the token and `user`; 401 → signed out; no answer or a 5xx → "Couldn't reach the server" with Try again, because "couldn't check" isn't "logged out".
 - **Single-flight refresh** (`refreshSession`): one shared promise while a refresh is running. StrictMode's double effect, or several queries getting 401 at once, send one request. A second request with the same cookie would get 409 `REFRESH_CONFLICT` (rotated a moment ago) or, after the server's 10-second grace, look like a stolen cookie and revoke the session.
@@ -2709,8 +2720,8 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
   - The token changed while the request was out (another request refreshed): sent again with the new one, no second refresh.
   - The refresh says there is no session: `endSession()` → `AuthProvider` empties the query cache and shows the login page with "Your session has ended. Please log in again.", remembering the page. The refresh got no answer: that error is thrown and the session is left alone.
   - The second answer is final, whatever it is: no loop.
-- **`RequireOwner`** is a layout route around every Owner screen: checking → the spinner; unreachable → Try again; signed out → `/login?from=<this page>` (`replace`, so Back doesn't return to it); a TENANT session → "This is the Owner's app" with Log out (not logged out automatically: it's their session, and the portal will use it); the Owner → the screen. A `never` check makes a new state a compile error until handled.
-- **Login** (`LoginPage`, React Hook Form + Zod with the backend's rules: email trimmed, ≤ 254, valid; password 1–128). Errors through `applyApiError` (`lib/forms.ts`): field details under their inputs, anything else in the banner as the server wrote it (`INVALID_CREDENTIALS`, `LOGIN_DISABLED`, `RATE_LIMITED`). 429 disables the button with "Try again in N s" (`useRetryAfter`). A tenant's correct password is logged out again at once, with "That's a tenant account…". After login the app goes to `from` if it is a page of this app (`safeFrom`): `//host`, `/\host`, `https://…` and `/login…` go to Home instead, so a crafted link can't send the freshly logged-in Owner to another site (an open redirect).
+- **`RequireRole`** is a layout route around each side of the app: checking → the spinner; unreachable → Try again; signed out → `/login?from=<this page>` (`replace`, so Back doesn't return to it); the wrong role → their own home; the right one → the screen. A `never` check makes a new state a compile error until handled. More under "Two sides of one app".
+- **Login** (`LoginPage`, React Hook Form + Zod with the backend's rules: email trimmed, ≤ 254, valid; password 1–128). Errors through `applyApiError` (`lib/forms.ts`): field details under their inputs, anything else in the banner as the server wrote it (`INVALID_CREDENTIALS`, `LOGIN_DISABLED`, `RATE_LIMITED`). 429 disables the button with "Try again in N s" (`useRetryAfter`). After login the app goes to `from` if it is a page of this app (`safeFrom`) and on this person's side (`landingFor`), otherwise to their home: `//host`, `/\host`, `https://…` and `/login…` go to Home instead, so a crafted link can't send somebody freshly logged in to another site (an open redirect).
 - **`useRetryAfter`** counts against a deadline on the clock, re-read every 250 ms, rather than subtracting one per tick: browsers slow timers in background tabs, and a tab that comes back must show the real time left.
 - **Logout** (`AppShell`): `POST /auth/logout`, and only when the server has ended the session is the token dropped and the query cache emptied (a failed logout leaves the cookie working, so it says "Couldn't log out" and stays). **Log out everywhere** asks first (an alert dialog), then refresh → `POST /auth/logout-all` → the login page. Pages already open on other devices keep working until their access token expires (up to 15 minutes; §6).
 - **TanStack Query retries** (`lib/queryClient.ts`, `createQueryClient`, used by `main.tsx`):
@@ -2719,7 +2730,7 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
   - The one automatic resend of a write is `apiFetch`'s after a 401 `TOKEN_EXPIRED` or `INVALID_TOKEN` (above): `requireAuth` refused it before any handler ran.
   - `queryClient.test.ts` checks these with the app's real client, through `apiFetch` and the fake API, on fake timers. Screen tests (`renderWithApp`) turn retries off.
 - **Navigation** lists only screens that exist; each piece adds its own, as `allowedActions` never offers an action whose endpoint isn't built.
-- **Another tab logs out:** this tab finds out at its next refresh. No BroadcastChannel for now.
+- **Another tab logs out:** this tab finds out at its next refresh. **Another tab logs in as somebody else:** the next refresh comes back as them, and this tab starts again at their home (below). No BroadcastChannel for now.
 
 **Money** (`lib/money.ts`, piece 39a)
 - `formatPaise`: "₹1,50,000", "₹1,500.50", "-₹500". Exactly the backend's `formatRupees` (hand-written Indian grouping, no Intl), so an amount on a page and inside a server message read the same. It throws on anything that isn't whole paise: a rounded guess would hide a bug.
@@ -2786,9 +2797,9 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
 - **Phones** are checked with the backend's rule, sent as `+91…` and shown as "+91 98765 43210" (`lib/phone.ts`).
 - **`ButtonLink`**: a link that looks like a button. `buttonVariants()` alone keeps two conflicting border classes, so "outline" links had no border; `cn` keeps the last, as `<Button>` does. Only a real browser showed it: jsdom applies no Tailwind.
 
-**Accepting an invite** (piece 43; `pages/AcceptInvitePage.tsx`; public, outside `RequireOwner`)
-- **The token** is read from the `#` once, kept in the page's state, then taken out of the address with `navigate(…, { replace: true })`, which is the router's `history.replaceState`: no new history entry, no reload, nothing left for a screenshot or the Back button. Calling `replaceState` directly would leave the router thinking the hash is still there. A newer link opened in the same tab changes only the `#`, so the page watches for one.
-- **The tenant's new session is ended at once** (`acceptInvite` in `AuthProvider`: accept, then `POST /auth/logout`), as a tenant's login is: this is the Owner's app. If the logout gets no answer the access token is dropped anyway, and the page still says the password is set, because it is.
+**Accepting an invite** (piece 43; `pages/AcceptInvitePage.tsx`; public, outside `RequireRole`)
+- **The token** (`useLinkToken` since piece 85) is read from the `#` once, kept in the page's state, then taken out of the address with `navigate(…, { replace: true })`, which is the router's `history.replaceState`: no new history entry, no reload, nothing left for a screenshot or the Back button. Calling `replaceState` directly would leave the router thinking the hash is still there. A newer link opened in the same tab changes only the `#`, so the page watches for one.
+- **It leads straight into the portal** (piece 85): accepting logs the tenant in. Until then their session was ended at once, because there was nowhere to go.
 - **An Owner logged in in this browser is warned first:** accepting replaces the refresh cookie, so their session here ends. Afterwards the cache is emptied and the app shows them logged out.
 - **No answer or a 5xx is "we couldn't tell":** the server commits the password before it creates the session, so the link may be used up with the password set. The page says to try logging in before asking for a new invite, and keeps saying it if a second try gets `INVALID_INVITE`. (The Owner couldn't send one: `INVITE_NOT_ALLOWED` once there's a password.)
 - **The button waits for the page-load refresh,** which uses the same cookie.
@@ -2829,7 +2840,7 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
 **Invoices** (piece 47; `src/pages/invoices/`, `api/invoices.ts`, `api/money.ts`)
 - **One refresh rule for money** (`useMoneyWrite`): a payment on one invoice can change the lease's credit, other invoices and the deposit, so after any money write nothing read before it is trusted. The records in the answer go on screen at once, answers that aren't on screen are forgotten (no page opens on an old amount), and those on screen are read again behind the "done" message. After a refusal, or no answer, they're read again too. Lease writes use the same `forgetMoney`.
 - **The three ways a write can fail look different** (`WriteRefusal`): a refusal in the server's words, red; no answer or a 500, "we couldn't tell" (`isUnsure`); `GATEWAY_BUSY` and `GATEWAY_ERROR`, amber "Try again later" (`isGatewayTrouble`), because nothing changed.
-- **A charge and a credit note have no `requestId`**, so a second one would be a real second one. After no answer the button stays off until the Owner has looked (a link in a new tab, so the form keeps what was typed) and says "It isn't there". Generating rent and voiding need none of that: a month is billed once, and a second void is refused.
+- **A charge and a credit note are sent once** (`useSentOnce`, piece 86; below). Until then they had no `requestId`, so after no answer the button stayed off until the Owner had looked. Generating rent and voiding need none of that: a month is billed once, and a second void is refused.
 - **A double click sends one request.** Disabling the button isn't enough: it takes a render, and a fast answer can arrive between the two clicks, just before the page changes. `useFormError`'s `submit` ignores a call while one is out, and with `once: true` after a success too. A test with `dblClick` found it.
 - **`ActionDialog`** is for an action that takes at most a reason (void; reverse, settle and resolve later). The result stays in the dialog, because the row it was about may have changed or left the list.
 - **Voiding rent says before the click** that the month is waived for good, which the server only says afterwards (`RENT_MONTH_WAIVED`).
@@ -2868,13 +2879,92 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
 - **`/leases?view=unbilled`** shows which months are missing, with a link to "Generate rent". **`/leases?view=renewals`** lists the renewals to activate.
 - **`/refunds`:** Not finished (first), Finished, Everything. The Check dialog belongs to the page, not the row: a refund that has just finished leaves the list, and its answer must stay. `refunds` is one of the areas a money write refreshes.
 
+**Two sides of one app** (piece 85; `App.tsx`, `lib/auth.ts`, `components/RequireRole.tsx`, `TenantShell.tsx`)
+- **The portal is everything under `/my`;** every other screen is the Owner's. The same address means the same thing to everybody, and one look at it says whose side it is.
+- **The router decides what's shown, never what's allowed.** Whoever changes the app's code in their browser gets the other side's empty screens: the API checks the role on every request.
+- **The other side's address leads home,** typed, from an old link, or as `from` after logging in (`landingFor`). Somebody who logged out themselves gets a plain `/login`: the next person here may be another one.
+- **Whoever comes or goes, the query cache is emptied before the screen changes:** login, invite, logout, a session that ends. So nothing of the first person's can be drawn for the second, not even for one frame.
+- **An answer that comes too late is thrown away.** A request notes whose it is; if somebody else is logged in when it's answered, it ends in `SessionChangedError` and never reaches the new person's cache.
+- **The refresh cookie belongs to the browser, not to the tab.** If somebody else logs in in another tab, this tab's next refresh comes back as them. The tab then loads itself again at their home and says "You're now logged in as …, from another tab."
+- **A page load of our own waits for a refresh that's out** (`reloadPage`, `finishRefresh`). A load cuts requests off. A refresh cut off has changed the cookie on the server and not in the browser, and the old one soon counts as stolen. The browser check of piece 90 found this; no jsdom test could.
+
+**The pages behind our emails** (piece 85; `ResetPasswordPage`, `ConfirmEmailPage`, `ForgotPasswordPage`, `lib/useLinkToken.ts`)
+- **The token comes after the `#`,** which browsers send to no server: not into an access log, not into another site's Referer. `useLinkToken` takes it out of the address before the first paint and before the first request, and keeps it only in the page's state. It's sent once, in the body of a POST.
+- **Nothing is spent by opening a link.** Mail programs open links to look at them. The token is only used when somebody presses the button.
+- **A new password logs everybody out** on that account, this browser too. **A new email address** asks for the current password as well, and logs nobody out.
+- **"Forgot password?" says the same for every address.** Otherwise the form would tell strangers who lives here.
+
+**Sent once** (piece 86; `lib/useSentOnce.ts`, `components/UnsureNotice.tsx`; the charge and credit note forms)
+- **After an unknown answer the details are locked,** and there are two ways on: send the same again, or look and say "It isn't there: let me change it". Only the second one starts a new request id.
+- **What's sent again is what was sent before,** not what the form holds now. If the first try was saved, the API answers with that record; if not, it's saved now. Never two.
+- **A clear refusal unlocks too** (400, 404, 409): nothing was saved. "Log in again", "too many tries" and "busy" don't: they say nothing about the first try.
+- **`SERVER_BUSY` is no unknown answer.** It means that nothing was saved, so the form says so and counts down.
+
+**The tenant portal** (pieces 87 and 88; `pages/portal/`, `api/my….ts`)
+- **Home** is what's due now, over all leases, each bill with its Pay link, and the lease they live on: the first ACTIVE or NOTICE one of `/me/leases`.
+- **The API decides what a tenant sees;** the screens add only words. `portalText.ts` holds them, with tests: "Not completed" and never "Failed", because a payment we gave up on may still arrive; "You" for oneself and the name for a roommate.
+- **`NEEDS_CHECK`** says "don't pay again; the Owner will contact you", to a roommate with the payer's name.
+- **The deposit's and the credit's statements stay in the order they were recorded.** By date, the running balance wouldn't add up. A row without an id is plain text, not a link.
+- **Made for a phone:** cards instead of tables, one column, nothing wider than 360 px.
+
+**Paying** (piece 89; `PayInvoicePage`, `payText.ts`, `lib/razorpayScript.ts`, `lib/confirmPayment.ts`, `components/PaymentConfirmation.tsx`)
+
+*The order of things.* Pay → Razorpay's script is loaded → our server makes the order (`POST /me/invoices/:id/pay`) → their window → `verify` → our server is asked until it's certain. **The script comes first:** if it can't be loaded, no order exists and no amount is reserved. The window opens only with a key that starts with `rzp_test_`; the API refuses others too.
+
+*Razorpay's script runs with our page's rights.* While it's in memory it can read the page and send requests as the tenant. So:
+- It's never in `index.html`: only pressing Pay adds it, and only on that screen.
+- **Leaving the payment screen loads the page from the server again.** In a single-page app a script stays in memory when its page goes; taking the `<script>` tag away changes nothing. The router's state survives, so a message for the next page does too.
+- **Not while a payment is being confirmed:** a load would drop the proof that Razorpay's window handed us. It happens as soon as that's done.
+
+*The security header.* If the Content-Security-Policy blocks anything of Razorpay's, nobody pays: a window that works by half could take money and not tell us. A `securitypolicyviolation` before the window opens means that no order is made; one while it's open closes it. The page says so, and names what was blocked.
+
+*"Paid" in the window isn't "paid".* The browser can be told anything, so only our server's answer counts, checked by signature and amount (§3.3).
+- **`verify` is sent again until it's answered,** after 3, 5, 10, 20 and then every 30 seconds. That's safe: it only makes our server look. Afterwards the payment is looked at every 4 seconds, later every 20.
+- **It's kept above the pages,** in a provider around the routes, so it carries on while the tenant reads something else. A line at the top of the portal says so.
+- **If the tab is closed, nothing is lost:** the webhook or the worker's poll finishes the payment without the browser (§4.4, §4.6).
+- **`paid` still counts after `closed`:** a payment approved in the last second.
+
+*What the page says.* Every sentence is in `payText.ts`. Three rules: never "failed" unless it's certain; never "you haven't been charged" unless it's certain; every unclear state says whether paying again is safe.
+
+| What happened | What it says | Charged? |
+|---|---|---|
+| The script didn't load | Couldn't be loaded, nothing was started | No |
+| Our header blocked it before the window | Our security settings blocked it. Tell the Owner | No |
+| Our header blocked part of the open window | We closed it. If you had approved a payment, don't pay again | Maybe |
+| No answer to "start a payment" | We couldn't tell whether it was started. Pay again continues the same one | No, no window opened |
+| Razorpay or our server is busy | Try again later | No |
+| The window was closed, or a card was declined | No payment has reached us. If you did pay, don't pay again | Probably not |
+| An earlier payment has just arrived | Your earlier payment has arrived | Yes, that one |
+| A payment on this bill needs the Owner's check | Its amount and payer, and "Pay anyway" | Not by this |
+| Paid, and our server is looking | We're confirming. Don't pay again | Yes |
+| Paid, and our server doesn't answer | We couldn't confirm it yet. Don't pay again. We keep asking | Yes |
+| Confirmed | ₹… received, the receipt's number | Yes |
+| Captured, but not what we asked for | Needs a check by the Owner. Don't pay again | Yes |
+| Not completed after all | Not completed. If you were charged, don't pay again | Probably not |
+
+*Keyboard and screen reader.* Razorpay's window leaves the focus nowhere when it goes, so what came of paying takes it, and a screen reader reads it out from there. On other pages of the portal the result is announced politely (`role="status"`), without moving anybody.
+
+**The Content-Security-Policy** (piece 90; `frontend/csp.ts`, `deploy/Caddyfile`)
+- **What it stops:** a script or frame from anywhere but us and Razorpay, inline scripts, sending data to another address, our pages inside somebody's frame. **What it doesn't:** anything Razorpay's own script does on the payment screen. That's why the script is thrown out afterwards.
+- **`*.razorpay.com`** for frames, requests and pictures: their documentation names no list. Scripts only from `checkout.razorpay.com`.
+- **`style-src 'unsafe-inline'`** stays: Razorpay's script and our components set styles on elements. Inline scripts aren't allowed.
+- **Written down twice, tested to be equal:** Caddy sends it in production, `npm run preview` on one's own machine (`csp.test.ts`). The dev server has none, because Vite's reload code is an inline script.
+- **Cloudinary isn't in it yet.** The first screen that shows or uploads a file (group K) has to add its addresses.
+
+**The browser check, `npm run smoke:j`** (piece 90; `backend/src/smoke/groupJ.ts`, about a minute)
+- The demo data, the real API and worker, and the built app behind the real Caddyfile, in headless Chrome. It's driven over Chrome's own protocol with Node's WebSocket (`chrome.ts`), so there's no library.
+- **Razorpay is a stand-in at both ends:** a fake API (`razorpay.ts`) and a fake window (`desk.ts`). Its real window is checked by the real run (HANDOFF §11).
+- **Every row of the table above,** the header blocking things, the script gone after leaving, two people in one browser, link tokens in no address, log or Referer, lost answers, a payment with the keyboard only, names for a screen reader, 360 px.
+- **Pictures only after checks:** the expected text is there, the console is quiet, nothing is wider than the screen, every field has a name. They land in `backend/smoke-j/index.html`, which git ignores.
+- It needs Docker and Chrome. `CHROME_PATH` says where Chrome is, if it isn't in the usual place.
+
 **Testing** (piece 39a)
 - Vitest in jsdom (`vite.config.ts`'s `test` block), Testing Library and user-event, jest-dom's matchers (`src/test/setup.ts`).
 - **No test reaches a server.** `mockApi` (`src/test/mockApi.ts`) replaces `fetch` with a table of `"METHOD /path"` → reply (one reply for every call, or a list answered in order; `{ networkError: true }` rejects as a browser does offline). It records every request, so tests check what was sent: body, headers, query, credentials. An unexpected call fails the test with its name. Vitest restores the real `fetch` after each test (`unstubGlobals`).
 - `mockApi` also takes a function as a reply, called with the request, which may wait before answering (to hold a request in flight while the test does something else).
 - `renderWithApp` renders a screen with a fresh QueryClient (retries off), a MemoryRouter and the `AuthProvider`: signed in as a test Owner by default (no refresh call), or `auth: 'refresh'` to start as a page load does. `LocationProbe` shows the router's address, so tests check where a redirect went.
 - **Headings are real headings:** shadcn's `CardTitle` is a `<div>`, so pages put an `<h1>` inside it; the tests find pages by role and name, as a screen reader would.
-- No MSW and no Playwright for now (decided with the plan, 2026-12-23): the fake is 80 lines, and the end-to-end check is the Owner's demo run.
+- No MSW and no Playwright (decided with the plan, 2026-12-23): the fake is 80 lines. What only a browser can show is `npm run smoke:j` (piece 90, below), without a library.
 - **Mutants (39a):** 20 of 20 caught. *Money:* rupees × 100 in floating point; commas kept; the Int32 limit off by one; three decimals accepted; western grouping; paise not padded; fractions formatted. *Dates:* every hundredth year a leap year; 0 instead of 12 o'clock; today in UTC; month 13 accepted; 31 days in April. *Client:* every error called a NetworkError; cookies not sent cross-origin; details dropped; any Retry-After accepted; Retry-After ignored; null sent in the query; a 204 read as JSON; a Content-Type without a body.
 - **Mutants (39b):** 26 of 26 caught, plus the backend's (Retry-After not exposed: caught). *apiFetch:* `/auth/*` refreshed; `/authors` counted as an auth route; `UNAUTHENTICATED` refreshed; no retry after the refresh; retrying in a loop; the session not ended; the retry sent with the old token; a refresh although the token was already replaced. *Session:* not single-flight; no retry on `REFRESH_CONFLICT`; the retry without waiting; 401 thrown instead of "no session"; the token dropped before the server ended the session; logout-all without refreshing first. *Provider and guard:* the cache kept on logout, and when the session ends; a tenant's login kept; "unreachable" shown as logged out; the page we were going to forgotten; a tenant let in. *Login and shell:* `//host` accepted as `from`; the button usable during Retry-After; field details not placed; unknown paths dropped; a new error keeping the old countdown; log out everywhere without asking. The loop mutant first hung the run (a chain of promises never yields to the timers, so even the test timeout can't fire); its test now lets the fake refresh answer only once, so a second refresh fails at once (4.5 s). *Retries (after the click-through):* 9 of 9 caught: mutations retried twice, or by the query rule; queries tried 3 or 1 more times; 4xx retried; no answer not retried; `>` for `>=` on the count; the old rule (anything but a 4xx, so app bugs too); query retries off. Removing `mutations: { retry: 0 }` alone survives, as expected: 0 is the library's default, and the line is there so a later version can't change it.
 - **Mutants (41):** 33 of 33 caught, each run's unmutated control passing first. *List and detail:* the archived flag never sent; `?archived=true` in the address ignored; archived floors not asked for; the screen not refreshed after a write; the deleted building asked for again; a 404 shown as "Try again"; the notice from the previous page dropped. *Archive and delete:* the cascade counts mixed up; deleting staying on the page; "Archive instead" offered for something archived, or never; `errorAction` ignored. *Building form:* a blank second line sent; a cleared one sent as `""`; every field sent; Save enabled with nothing changed; PIN spaces kept; a server detail on the PIN not placed; the name not trimmed; an archived building offered for editing. *Floors:* archived floors always shown, or hidden in an archived building; actions on an archived building; the suggested number not one above; `FLOOR_NUMBER_TAKEN` in the banner; a blank name sent; a cleared one sent as `""`; the number sent though unchanged, or as text; the range not checked; the dialog closing while saving. *Helpers:* anything accepted as a route notice; "0 flat". The first run had five copies going at once and the control itself failed on a timed-out `waitFor`; three copies, each checking its control first, ran clean in 55 s.
@@ -2882,6 +2972,7 @@ The Owner UI for the MVP demo: React 19, Vite, React Router, TanStack Query, Rea
 - **Mutants (44–46, lease money and dates only):** 42 of 42 caught, in three lanes, each checking its unmutated control first (75 s). *Dates:* a term one day long; 31 Jan + 1 month not clamped; the last day not counted; the notice period from UTC's today, or off by one; the last day before the first accepted, or equal to it refused. *Amounts:* ₹0 rent accepted; ₹0 deposit refused; a flat with no usual deposit giving ₹0; rent and deposit swapped; a typed amount overwritten, or never refilled; a filled-in amount counted as typed; every term sent on an edit. *Previews:* confirming with none, with a refused one, or while it's read again; another day's shown; asked again after success; not read again after a refusal; an active lease's day filled in; a half-typed year asked about; the date's refusal shown nowhere. *Deposit:* new − old billed; "exactly held" called a release; the same amount accepted; VOID and CLOSED mixed up. *Refusals and checks:* no answer shown as an ordinary error; the older error shown; the check on the wrong lease, on rent payments too, not reading again, or leaving the refusal. *Afterwards:* credit notes not added up; the settlement not mentioned; the backdated months not mentioned; the answer not cached.
 - **Mutants (47–49, amounts, balances, limits, request ids, refund states and refresh rules only):** 134 of 135 caught, in three lanes, each checking its unmutated control first, plus 4 of 4 for the backend's `captureRefund`. *Invoices:* what comes off an invoice taken from the wrong amount; the credit note's cap off by one or absent; a charge's total not capped, or its rupees read as paise; a month past the move-out offered; a double click on each form; a charge sent again after no answer; `GATEWAY_BUSY` counted as "may have happened"; old lists kept; the warnings' links mixed up. *Payments:* a new id on reopening, on every render, or never; the id let go after any refusal; "recorded" said for a repeat; "All of it" taken from the balance; a future day; ₹0; today in UTC; writes retried; busy shown as a failure; a failed refund called processed. *Deposits and refunds:* the limits off by one, or following what's read again after a lost answer; the source payment's limit ignored; the wrong body per method; no payee, UTR or source asked for; sources with nothing left, of someone else, or of the wrong leases; credit counted twice or forgotten in `deductLimit`; one id for every invoice; a deduction undone as a refund; the check sent the wrong id; Settle always offered; the shortfall not said. Fourteen survived at first; thirteen got a test. The last can't change anything: without `once` on the deduct dialog, the result replaces the form anyway.
 - **Mutants (40):** 31 of 31 caught. *Settings:* every field sent, not only the changed ones; the name not trimmed; the form not reset after saving; Save enabled with nothing changed; the time zone or the day order not checked; a server detail on a day not placed; the days sent as text; no re-check of the due day; Try again doing nothing. *ConfirmDialog:* Escape closing it while pending; Cancel usable while pending; staying open after success; closing on failure; the old error kept on reopening; no countdown on 429. *Paging:* filters dropped on later pages; the filter not in the cache key; only the last page shown; never a next page; a button on the last page. *Kit:* zero allowed everywhere; two messages for a blank date; `errorText` ignoring details; a new `requestId` on every render; `renew` doing nothing; offsets accepted as time zones; warnings announced as an alert; deposit PENDING read as a payment's; `SubmitButton` ignoring its own reason; the money field not marked invalid.
+- **Mutants (89, paying only):** 19 of 19 caught, and the 60 tests of paying ran 10 times without a failure. *Starting:* the order made before the script is loaded; no second look for a block; a window opened on another page; a live key accepted; `confirmNeedsCheck` always sent; "we couldn't tell" shown as a refusal. *Window:* a payment dropped because it came after `closed`; a block ignored; no reload after one in the open window; no time limit of our own. *Confirming:* Pay offered meanwhile; an unknown answer to `verify` taken as a refusal; given up after nine tries; "not completed" shown as paid; Retry-After ignored; the asking dropped with the message; carried on for the next person. *Leaving:* no page load; a page load while confirming. Two survived at first and got stronger tests.
 
 ## 9. Production, CI and demo data
 
@@ -2890,7 +2981,7 @@ Group I. How to do things is in [deploy/README.md](../deploy/README.md); this is
 ### The build and the images
 - **`npm run build`** compiles to `dist/` with `tsconfig.build.json`, without tests, smoke scripts and demo data. `rewriteRelativeImportExtensions` is on because Prisma's generated client imports `./enums.ts`, which Node wouldn't find next to the compiled files.
 - **One backend image, four uses:** the API, the worker, the migrations and the first Owner. They share their code, so they can't be of different versions. *Trade-off:* it holds the Prisma CLI, most of its 930 MB, which only the migrations need.
-- **`frontend/`'s image** is Caddy with the built app in it.
+- **`frontend/`'s image** is Caddy with the built app in it. Caddy also sends the Content-Security-Policy (§8).
 - **What goes in is a list.** Each `.dockerignore` shuts everything out and names what may enter, so a forgotten `.env`, key or dump can't slip in. The other way round, a list of what to leave out, fails the day somebody makes a file it doesn't know. Smoke I puts a canary `.env` beside the code and looks for it in every layer.
 - **Code belongs to root, the app runs as `node`:** it can read its code and not change it.
 

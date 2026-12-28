@@ -24,6 +24,9 @@
 		# be asked for each time, or nobody would get a new version.
 		header Cache-Control no-cache
 		header /assets/* Cache-Control "public, max-age=31536000, immutable"
+		# What the browser may load and run on our pages. Explained in frontend/csp.ts; a test there
+		# checks that the two are the same.
+		header Content-Security-Policy "default-src 'self'; script-src 'self' https://checkout.razorpay.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.razorpay.com; font-src 'self' data: https://*.razorpay.com; connect-src 'self' https://*.razorpay.com; frame-src https://*.razorpay.com; form-action 'self' https://*.razorpay.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 		# Any other address is a screen of the app, which finds its own way.
 		try_files {path} /index.html
 		file_server

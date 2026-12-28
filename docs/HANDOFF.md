@@ -71,7 +71,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 
 **The rest of the backend (decided 2026-12-27) is built in five groups, E to I, before any more frontend.** The plan was approved once; each group ends with a report and one commit command per piece, and a **smoke script** takes the place of a click-through. **Group E is done** (emails, passwords, email change, login limits). **Group F is done** too (maintenance, expenses, announcements), after a fix: confirming a new email also asks for the current password. Tests with it: 1563 (139 files), `npm run smoke:e` (61 checks) and `npm run smoke:f` (70). **Group G is done** (documents and maintenance photos, the rental agreement, Hindi names on receipts and agreements), everything against a fake Cloudinary. Tests with it: 1660 (149 files), and `npm run smoke:g` (63 checks). **Group H is done** (analytics, reports, the two logs, Razorpay messages with a problem, request ids for charges and credit notes, the move-out date in one call), after a change to the agreement's text. Tests with it: 1777 (159 files), and `npm run smoke:h` (61 checks). **Group I is done** (an invoice as a PDF, demo data, the build and its images, the production setup with backups, GitHub Actions, README). Tests with it: 1804 (161 files), and `npm run smoke:i` (53 checks). **The backend is complete. Nothing has been deployed.** What's left is one list, in section 11. Prisma stays on 7: version 8 is a rewrite with a different client.
 
-**The Owner UI track (frontend) is complete: 39a, 39b, 40, 41, group A (42 and 43), group B (44 to 46, leases), group C (47 to 49, money) and group D (50 and 51, the home page's counts). The whole Owner path can be shown, from login to refund (the demo script below).** Frontend tests: 750 (55 files).
+**The Owner UI track (frontend) is complete: 39a, 39b, 40, 41, group A (42 and 43), group B (44 to 46, leases), group C (47 to 49, money) and group D (50 and 51, the home page's counts). The whole Owner path can be shown, from login to refund (the demo script below).** **Group J is done** (85 to 90, 2026-12-28): the tenant portal with paying online, the pages behind our emails, and the two forms that can be sent again. Frontend tests: 927 (65 files). What's left on the screens is group K (section 11).
 
 **Phase 1:**
 
@@ -285,19 +285,32 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 84 | One report at a time, the others wait their turn. Ten yearly PDFs at once no longer fail | `feat(reports): make one at a time, the others wait` |
 | 84b | A report's PDF is drawn with pauses, so Home and payments go on meanwhile (Home's p95 beside a yearly PDF: 509 → 75 ms) | `perf(reports): draw a pdf with pauses, so other requests go on` |
 
+**The last must-have screens, group J (frontend tests: 927):** ARCHITECTURE §8. No change to the API, no migration, no new library.
+
+| Piece | What | Commit | Frontend tests after |
+|---|---|---|---|
+| 85 | One app with two sides, `/my` for tenants. Choosing a new password, confirming a new email address, "Forgot password?" | `feat(ui): one app with two sides, and the pages behind our emails` | 798 |
+| 86 | The charge and credit note forms can be sent again after a lost answer, without making two | `feat(ui): send a charge or credit note again without making two` | 807 |
+| 87 | A tenant's home, lease with the agreement, invoices with PDFs | `feat(ui): a tenant's home, lease and invoices` | 834 |
+| 88 | A tenant's payments with receipts, deposit and credit | `feat(ui): a tenant's payments, deposit and credit` | 864 |
+| 89 | Paying online with Razorpay's window | `feat(ui): a tenant pays an invoice online` | 924 |
+| 90 | The Content-Security-Policy, and every screen checked in a real browser | `feat(ui): a security header, and every screen checked in a real browser` | 927 |
+
 **The measurements** are in ARCHITECTURE §10, "Speed". No other speed fix is justified by them.
 
-**Smoke scripts** (`backend/src/smoke/`): `npm run smoke:e`, `smoke:f`, `smoke:g` and `smoke:h` each start the real API and worker on a new database, its own Redis container and a fake Resend, Have I Been Pwned, Razorpay and Cloudinary, walk the group's main flows over HTTP and print pass or fail (about a minute). They need Docker with `docker compose up`, read no `.env`, and clean up after themselves. `harness.ts` is shared by them. **`npm run smoke:i`** is different: it builds the real images and starts `deploy/compose.yml` under a name of its own, then checks what's in the images, the start order, users, restarts, and a restore (about a minute; the first build takes longer). **`npm run smoke:r`** freezes its own Postgres and Redis and silences the fake Razorpay while the real API and worker run (a minute and a half).
+**Smoke scripts** (`backend/src/smoke/`): `npm run smoke:e`, `smoke:f`, `smoke:g` and `smoke:h` each start the real API and worker on a new database, its own Redis container and a fake Resend, Have I Been Pwned, Razorpay and Cloudinary, walk the group's main flows over HTTP and print pass or fail (about a minute). They need Docker with `docker compose up`, read no `.env`, and clean up after themselves. `harness.ts` is shared by them. **`npm run smoke:i`** is different: it builds the real images and starts `deploy/compose.yml` under a name of its own, then checks what's in the images, the start order, users, restarts, and a restore (about a minute; the first build takes longer). **`npm run smoke:r`** freezes its own Postgres and Redis and silences the fake Razorpay while the real API and worker run (a minute and a half). **`npm run smoke:j`** opens the built app in headless Chrome, behind the real Caddyfile and with the demo data, and takes a picture of every screen it has checked: `backend/smoke-j/index.html` (a minute; it needs Chrome).
 
 **Two more scripts, both with containers of their own:** `npm run test:frozen` (half a minute, also on GitHub) and `npm run bench` (minutes; run it with nothing else running, or the numbers mean nothing).
 
 **Demo script (the Owner's path):** log in → add a building, a floor and a flat → add a tenant with an invite → new lease for the flat → activate (deposit and first rent are billed) → open the rent invoice, record a payment, download the receipt → raise a charge → end the lease → settle the deposit: deduct the charge, refund the rest by hand, settle.
 
+**Demo script (a tenant's path):** open the invite's link, choose a password → my home shows what's due → pay the deposit with a test card → download the receipt → my lease and its agreement → my deposit. In the demo data everybody has the same password, and `npm run db:demo` prints it.
+
 **Next:**
 - **Phase 5 is complete with 38d,** and the real refund run is done (2026-12-23, §9). Its one finding, Razorpay's HTTP 429, is fixed in 38d.
 - **Owner UI track (decided 2026-12-09, planned 2026-12-23):** the Owner UI for the MVP demo, driven by `allowedActions`, `warnings` and `error.details`. The design is in ARCHITECTURE §8.
 - **How the UI is built since 42 (fast mode, decided 2026-12-24):** one plan per area, approved once, then the whole group is built. Claude runs the frontend tests, typecheck, lint, format:check and build, and never commits: the report at the end of a group has the test counts, the decisions needed, one click-through list and one commit command per piece. Mutants and race tests only for logic and money. HANDOFF is updated once per group. Claude stops early only for a new library, a backend change, an API gap or anything that could cost money.
-- **UI groups:** A = 42–43 (done); B = 44–46, leases (done); C = 47–49, invoices, payments, deposits and refunds (done); D = 50–51, dashboard counts (done). **The tenant portal's screens come next, after the backend groups E to I** (order in section 11) (the real Razorpay runs in §9 wait for them). Nothing moves to "future work": Phases 6–10 and every open item will be built.
+- **UI groups:** A = 42–43 (done); B = 44–46, leases (done); C = 47–49, invoices, payments, deposits and refunds (done); D = 50–51, dashboard counts (done). J = 85–90, the tenant portal (done). **K comes next** (order in section 11). Nothing moves to "future work": Phases 6–10 and every open item will be built.
 
 ## 4. Auth design, pieces 1–7 (short)
 
@@ -671,7 +684,7 @@ Taken from this section and ARCHITECTURE §6, plus a comparison of the documente
 | Item | Status |
 |---|---|
 | Analytics and reports (old Phase 6) | **Done**, 65 and 69. Waiting for screens |
-| Request ids for charges and credit notes | **Done** in the API, 66. **The two forms must send them** |
+| Request ids for charges and credit notes | **Done**, 66 in the API and 86 in the two forms |
 | Razorpay messages that failed, where the Owner can see them | **Done** in the API, 68, with the dashboard's count. Waiting for screens |
 | Changing the move-out date in one call (§6 item 9) | **Done**, 67. Waiting for screens |
 | A reason when cancelling a draft (§6 item 8) | **Done**, 67. Waiting for screens |
@@ -688,14 +701,15 @@ Taken from this section and ARCHITECTURE §6, plus a comparison of the documente
 | Demo data (Phase 10) | **Done**, 73 |
 | Resend's verified domain; Cloudinary's account and its PDF switch | **Yours**, before the first deploy (section 11) |
 | Reading the agreement's clauses | **Yours**, before the first real lease |
-| All screens of groups E to H, and the tenant portal | Waiting for screens |
-| `/reset-password` and `/confirm-email`: emails already link there | Waiting for screens, **first** |
-| Real run: "Check payment" while ending a lease | Waiting for screens (the portal must be able to pay) |
-| Real run: group C's Razorpay refund screens | Waiting for screens, together with the one above |
+| The tenant portal: home, lease, invoices, paying, payments, deposit, credit | **Done**, 87 to 89 |
+| All other screens of groups E to H | Waiting for screens, group K |
+| `/reset-password` and `/confirm-email`: emails already link there | **Done**, 85 |
+| Real run: "Check payment" while ending a lease | **Yours**, ready to do (section 11) |
+| Real run: group C's Razorpay refund screens | **Yours**, together with the one above |
 | First real run with Cloudinary | Waiting for the account |
 | Two failed tries on one order, one `payment.failed` row | Looked into, group I: nothing of ours lost it, as far as the data shows. One question to Razorpay settles it (ARCHITECTURE §4.4, section 11) |
 | "Leave without saving?", "Unarchive" beside `EMAIL_TAKEN`, logging out in every tab (§8) | Waiting for screens |
-| An invoice as a PDF (§6 item 22) | **Done**, 72. Waiting for screens |
+| An invoice as a PDF (§6 item 22) | **Done**, 72, and in the portal 87. The Owner's button waits for group K |
 | Old test files' own copies of `track` and `pauseAfter` | **Done**, in a commit of its own |
 | A race test that failed some runs (`maintenance.races.test.ts`) | **Done**, group I. It expected the archive's answer before the refusal's; since group H clears the cache after the commit, either can come first. Now it checks that the request waits |
 | Excel import, GST, a departing roommate's deposit share, rent per person, utility billing (§6 items 1–5) | Product questions, not planned |
@@ -706,18 +720,16 @@ Taken from this section and ARCHITECTURE §6, plus a comparison of the documente
 | The known risks (§6, and "Smaller accepted risks" below) | Accepted, still true |
 
 **Screens still to be built (the backend is ready):**
-- *Group E, public:* `/reset-password` and `/confirm-email` (read the token from the fragment, remove it from the address, post it, as `/accept-invite` does; `/confirm-email` also asks for the current password, sent as `password`, and shows `WRONG_PASSWORD` beside it), and "Forgot password?" on the login page. Show the server's message as it is: it also tells invited tenants to ask for a new invite. **Emails already link to the first two pages, so until they exist those links lead nowhere.**
 - *Group E, Owner:* change my password; change a tenant's email (`pendingEmail` on the tenant page, "Send a new invite" when `cancelledInvites` > 0); "Send a reminder" on an unpaid invoice (409 `ALREADY_REMINDED`); "Unarchive" or a link beside `EMAIL_TAKEN`, from `error.tenant`.
 - *Group E, tenant portal:* my profile (phone and emergency contact), change my password.
 - *Group F, Owner:* maintenance (list with filters, detail with timeline, raise, start, resolve, reject, close, comment, vendor and visit), "Record what it cost" from a request; expenses (list, new, edit, void); announcements (list, draft, edit, publish, archive; show `emailed` and the `NO_RECIPIENTS` warning).
-- *Group F, tenant portal:* my requests (list, detail, raise, withdraw, confirm, reopen, comment) and the announcements.
+- *Group F, tenant portal:* my requests (list, detail, raise, withdraw, confirm, reopen, comment) and the announcements. **First in group K.**
 - **The new-request and new-expense forms must send a `requestId`** made when the form opens (`useRequestId`), as payments do. The API refuses them without one.
 - *Group G, Owner:* documents (a list with filters, and a "Documents" part on the building, flat, tenant, lease, request and expense pages; upload, rename, show to the tenant, archive); photos on a request; "Agreement" on a lease (a file, `apiFile` and `saveFile` as for receipts).
-- *Group G, tenant portal:* my documents, "Agreement" on my lease, photos on my requests (add and look at).
+- *Group G, tenant portal:* my documents, photos on my requests (add and look at).
 - *Group H, Owner:* analytics (the month's summary with `heldChange`, the trend, occupancy, expenses by category); reports (type, days, PDF or Excel, with `apiFile` and `saveFile` as for receipts); the audit log (also as "History" on a record's page, by `entityType` and `entityId`) and the email log (on a tenant's and an invoice's page); Razorpay messages with a problem (list, "Dealt with" with a note); two more cards on Home (`openMaintenance`, `webhookProblems`).
 - *Group H, on a lease:* "Change the move-out date" wherever `WITHDRAW_NOTICE` is offered, showing its `warnings`; an optional reason in the cancel dialog, and `cancelReason` on a cancelled lease.
-- *Group I:* "Download invoice" on an invoice, for the Owner (`GET /invoices/:id/pdf`) and in the portal (`GET /me/invoices/:id/pdf`), with `apiFile` and `saveFile` as for receipts.
-- **The charge form and the credit-note form must send a `requestId`** (`useRequestId`), kept across retries. **Until they do, the API's protection does nothing,** and the forms keep their button off after a lost answer, as today. A repeat answers 200 instead of 201 (a credit note then has `credit: null`); a 400 at `requestId` means that the earlier try was recorded.
+- *Group I:* "Download invoice" on an invoice, for the Owner (`GET /invoices/:id/pdf`; the portal has its own since 87), with `apiFile` and `saveFile` as for receipts.
 - **How a screen uploads a file:** ask for a signature; post a form with every one of `upload.fields` and then the file as `file` to `upload.url` (plain `fetch`, no access token, no cookies); then register `publicId`. Check the size against `maxBytes` first. 409 `ALREADY_REGISTERED` after a lost answer means it worked.
 - **Never keep a file's link:** it lasts five minutes. An image that no longer loads gets a new one from `/documents/:id/url`. `link` is null when the file storage is switched off.
 - Buttons come from `allowedActions`; `closesAt` is the day a resolved request closes by itself.
@@ -764,7 +776,7 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
   - **Confirm the dashboard webhook has its secret set,** the same as `RAZORPAY_WEBHOOK_SECRET`. Without it, every event is refused with 400 and nothing is stored.
   - **Data:** a test tenant with a password on an active lease made for this, with a few unpaid invoices. The payments stay in the database.
   - **Running:** `docker compose up -d`, then `npm run dev` and `npm run worker` in `backend/`.
-  - **The page** was one `index.html` outside the repo, never committed, served at `http://localhost:5173`, the only address CORS allows. It held no secret. **It isn't in `~/Developer/rentflo-checkout-page/` any more (checked 2026-12-26), so there's no way to start a new online payment until the tenant portal can pay.**
+  - **The page** was one `index.html` of its own, and it's gone. **Since piece 89 the tenant portal does this.** Run the built app behind the deploy config, not the dev server, so that the security header is on (section 11, with the commands).
   - **Six scenarios:** pay; fail, then pay in the same window; close the window and pay the same amount; close it and leave; pay with the webhook disabled, so the poll finishes it; two tabs with two amounts, both paid.
   - **Our account must pay Razorpay's fee.** If customers pay it, the captured amount differs and every payment becomes `NEEDS_CHECK`. The first scenario shows it.
   - Razorpay needs a public address, so a tunnel (its docs suggest zrok; it blocks ngrok.io). The path is `/api/v1/webhooks/razorpay`. `razorpay` is refused only in the *domain*.
@@ -782,9 +794,8 @@ Sources: ARCHITECTURE §6 items 16, 19 and 20.
 Both done in group H (67): a reason when cancelling a draft, and the move-out date in one call.
 
 ### Other open items
-- **To be checked: a real run of "Check payment" while ending a lease** (piece 46), once the tenant portal can pay. A tenant leaves an online payment of the deposit unfinished in test mode; the Owner starts to end the lease, sees `PAYMENT_IN_PROGRESS`, presses "Check payment", and the preview appears once the way is clear. So far only the tests, with a fake Razorpay, have done this.
-- **To be checked: a real run of group C's Razorpay refund screens**, together with the "Check payment" run above, once the tenant portal can pay. A refund of a deposit through Razorpay, more than the payment has left refused, and Requested, Pending or Processed on the statement; "Check refund"; the worker finishing a Pending refund by itself; and the webhook doing the same through the tunnel. So far only the tests, with a fake Razorpay, have done this.
-- **Request ids for charges and credit notes: done in the API** (group H, ARCHITECTURE §5). The two forms must send them (above). Until then the screens keep their button off after a lost answer (piece 47), because a repeat without an id is a second real charge or credit note.
+- **To be checked: a real run of "Check payment" while ending a lease** (piece 46) **and of group C's Razorpay refund screens** (pieces 47 to 49). The portal can pay now, so both are ready: the steps are in section 11. So far only the tests, with a fake Razorpay, have done them. What to see: `PAYMENT_IN_PROGRESS`, then the preview after "Check payment"; a refund above what the payment has left refused; Requested, Pending or Processed on the statement; the worker or the webhook finishing a Pending one.
+- **Request ids for charges and credit notes: done**, in the API (group H) and in the two forms (86, ARCHITECTURE §8 "Sent once").
 - **Razorpay messages that failed: done in the API** (group H, ARCHITECTURE §5 "Razorpay messages"), with "dealt with" and the dashboard's count. Suggested place for the screen: a "Razorpay messages with a problem" part of a System status page, and a card on Home.
 - **Owner UI track (decided 2026-12-09): the backend goes through Phase 5 (leases, billing, payments) first, then the Owner UI for the MVP demo in one pass.**
 - **The deployment ships `backend/assets/`: done** (74). The image has it beside `dist/`, where `lib/pdf.ts` finds the fonts; without it the API stops at startup. Keep `OFL.txt` and `OFL-Devanagari.txt` with the fonts: the licence asks for it.
@@ -805,29 +816,8 @@ Both done in group H (67): a reason when cancelling a draft, and the move-out da
 - **Before the first deploy, Resend needs a verified domain,** then `RESEND_API_KEY` and `EMAIL_FROM` in production. Without them neither process starts.
 - **Tenant search scans the table** (`ILIKE '%x%'`). Fine at this scale; a `pg_trgm` index if it ever matters.
 - **Test helpers:** `track` and `pauseAfter` are in `src/test/raceHelpers.ts` only (group I). A file that pauses one particular lock keeps a one-line wrapper with its own name and pause.
-- **For the future frontend** (what 39a–49 already do is removed from this list):
-  - in the portal, a 401 on `/me` means "log in again"; the first ACTIVE or NOTICE item of `/me/leases` is "my home";
-  - in the portal, a payment with status `NEEDS_CHECK` shows "Your payment reached the gateway but needs a manual check. Please don't pay again; the Owner will contact you." Only there: an ordinary `FAILED` payment gets no such warning. For a roommate (`payer.isMe` false), name the payer instead of "your";
-  - in the portal, on 409 `PAYMENT_NEEDS_CHECK` show its message with a "Pay anyway" button that sends the same request with `confirmNeedsCheck: true`. Never send it the first time;
-  - in the portal, "Pay" may take up to 20 seconds (two calls to Razorpay), so show a busy state. Give `timeoutSeconds` to Checkout's `timeout`. "Continue paying" is the same request with my PENDING payment's amount. Close an open window before starting another amount. On 409 `PAYMENT_ARRIVED` reload the invoice;
-  - in the portal, after Checkout calls its handler, send `verify` and switch on `outcome`: `PAID` shows the amount and receipt number; `CONFIRMING` shows "We're confirming your payment. Don't pay again." and polls `GET /me/payments/:id`; `NEEDS_CHECK` as above. On a 400 show its message, not "payment failed". If `verify` itself gets no response, send it again; on a 401, refresh the token first, then send it again (seen in the real run). Never show either as a failed payment;
-  - in the portal, show "Download receipt" when `receiptNumber` isn't null, with `apiFile` and `saveFile` as the Owner's screens do (48). For REVERSED and REFUNDED say "Download (reversed)": the PDF is stamped;
-  - in the portal, `canPay` false with a balance left means roommates are paying it: the invoice's `payments` say who. My own payment in progress never turns it off (35a), so roommates can see different amounts;
-  - in the portal, `deposit` null on a lease means no deposit page. Status: PENDING "₹20,000 still to pay" (`toCollectPaise`, with a Pay link per `unpaidInvoices` row), HELD "Held by the Owner", IN_SETTLEMENT "Being settled", SETTLED with its `outcome`;
-  - in the portal, **never sort a deposit or credit statement by date.** Rows are in the order they were recorded, and the running balance only adds up that way. A null `id` on an invoice, or a null `fromLease` / `toLease`, means plain text, not a link;
-  - in the portal, the words for each row type:
-
-    | Type | Deposit | Credit |
-    |---|---|---|
-    | `COLLECTION` / `OVERPAYMENT` | Paid by Priya (no payer: Paid from credit) | Paid more than the bill |
-    | `CREDIT_NOTE` / `APPLIED` | | Reduction on INV-…: its reason / Used on INV-… |
-    | `TRANSFER_IN` / `TRANSFER_OUT` | Carried over from the previous lease / Moved to the renewal | Its reason / Moved to the renewal |
-    | `CREDIT_TRANSFER` / `SETTLEMENT_TRANSFER` | Unused credit added | Moved to your deposit |
-    | `DEDUCTION` | Used for INV-…: Repainting the bedroom (no number: Used for rent on an earlier lease) | |
-    | `REFUND` | Paid back to Priya, RFD-… | The same |
-    | `RELEASE` / `DEPOSIT_RELEASE` | Deposit lowered, moved to credit | From your deposit |
-    | `REVERSAL`, `DEDUCTION_REVERSAL`, `APPLIED_REVERSAL`, `REFUND_REVERSAL` | … undone | … undone |
-    | `CREDIT_RETURN` / `SETTLEMENT_RETURN` | Credit moved back | Credit moved back |
+- **The notes for the portal's screens** that stood here are built (87 to 89): ARCHITECTURE §8, "The tenant portal" and "Paying".
+- **When a screen shows or uploads a file** (group K), Cloudinary's addresses have to go into the Content-Security-Policy, in both places (`frontend/csp.ts`, `deploy/Caddyfile`). Until then the browser refuses them.
 - **Smaller accepted risks:**
   - access tokens outlive logout or a ban by up to 15 minutes;
   - a lost refresh response forces a re-login;
@@ -866,14 +856,11 @@ Notion is up to date through piece 28d (`af720c8`), written from claude.ai. The 
 
 Everything still to do, in one list. The details of each screen are in section 9, "Screens still to be built"; the backend for all of them is ready.
 
-### The screens, in this order
-1. **`/reset-password`** and **`/confirm-email`**, and "Forgot password?" on the login page. Emails link to the first two already, and today those links lead nowhere.
-2. **`requestId` in the charge and the credit-note form.** Small, and until then a repeated click after a lost answer isn't protected.
-3. **The tenant portal, money first:** log in as a tenant, my home, my invoices with "Download invoice", paying online, my payments with receipts, deposit and credit. **The real Razorpay runs below wait for this.**
-4. **The rest of the portal:** repairs with photos, announcements, documents and the agreement, my profile, change my password.
-5. **The Owner's daily work:** maintenance, expenses, documents and photos, the agreement on a lease, "Download invoice", "Change the move-out date", "Send a reminder", a tenant's email change, change my password.
-6. **The Owner's overview:** announcements, analytics, reports, Razorpay messages with a problem, the audit and email logs, two more counts on Home.
-7. **Small ones:** "Leave without saving?", "Unarchive" beside `EMAIL_TAKEN`, a reason when cancelling a draft, logging out in every tab.
+### The screens, in this order (group K)
+1. **The rest of the portal, first:** repairs with photos, announcements, documents, my profile, change my password.
+2. **The Owner's daily work:** maintenance, expenses, documents and photos, the agreement on a lease, "Download invoice", "Change the move-out date", "Send a reminder", a tenant's email change, change my password.
+3. **The Owner's overview:** announcements, analytics, reports, Razorpay messages with a problem, the audit and email logs, two more counts on Home.
+4. **Small ones:** "Leave without saving?", "Unarchive" beside `EMAIL_TAKEN`, a reason when cancelling a draft, logging out in every tab.
 
 ### Real runs, with outside services
 All in test mode. So far only the tests have done these, with fakes (paying itself was seen for real in December 2026, on a page of its own).
@@ -886,12 +873,21 @@ All in test mode. So far only the tests have done these, with fakes (paying itse
      .then(({ items, error }) => console.table(items ? items.map((p) => ({ id: p.id, status: p.status, at: new Date(p.created_at * 1000).toISOString(), step: p.error_step, reason: p.error_reason })) : [error]))'
    ```
    Two failed payments: Razorpay sent no message for one. One: the checkout window counted a failure twice.
-2. **Paying from the portal** (screens 3), through the tunnel: pay, fail then pay, close the window.
-3. **"Check payment" while ending a lease,** with a tenant's deposit payment left open.
-4. **The Razorpay refund screens:** a refund, one too large, "Check refund", and one finished by the worker or the webhook alone.
-5. **Cloudinary's first run** (section 9 has the five things to look at): an upload, a renamed text file refused, a link that ends after five minutes, a PDF.
-6. **Resend's first run:** one invite to your own address, from a scratch database with `SEND_REAL_EMAILS=true`. Never with the dev database: its tenants' addresses are made up and may belong to somebody.
-7. **GitHub Actions,** at your first push. It could be checked here only for mistakes in the file.
+2. **Paying, "Check payment" while ending a lease, and the refund screens,** in one go of about 15 minutes. With the built app behind the deploy config, so that the security header is on:
+   1. **Start.** Stop the dev frontend; port 5173 must be free, because the API accepts logins only from that address. `docker compose up -d`, then `npm run dev` and `npm run worker` in `backend/`, and the tunnel for the webhook (section 9, "How the real run is set up"). Then from the repo root:
+      ```
+      docker build -t rentflo-web:try frontend && docker run --rm -p 127.0.0.1:5173:5173 -e DOMAIN=http://localhost:5173 --add-host api:host-gateway -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" rentflo-web:try
+      ```
+      Open http://localhost:5173. Ctrl+C stops it. `curl -sI http://localhost:5173 | grep -i content-security` shows the header.
+   2. **Prepare,** as the Owner: a new tenant with an invite, and a lease for them from today with ₹1,000 rent and ₹3,000 deposit; activate it. The invite's link is in the worker's terminal. Open it in a private window, so that both can be logged in: it leads into the portal.
+   3. **A declined card, then a good one.** Tenant: pay ₹1,000 of the deposit. Card 4100 2800 0006 0003 is declined, then 4100 2800 0000 1007 works (any later date, any CVV). Expect "₹1,000 received" and a receipt to download.
+   4. **A closed window.** Pay the rent, close the window without paying. Expect "No payment has reached us yet". Look at the invoice, then "Continue paying" with UPI `success@razorpay`.
+   5. **"Check payment".** Tenant: start paying ₹500 of the deposit and leave the window open. Owner: end the lease today. Expect a refusal, "Check payment", then the preview. End it. Close the tenant's window without paying: money paid now would become credit.
+   6. **Refunds.** Owner, on the deposit: a refund through Razorpay of more than the payment has left (refused), then ₹400, then "Check refund". The rest by hand, then settle.
+   7. **The browser's console,** in the tenant's window: no line about "Content Security Policy". If the header blocks something, the page says so and names it, and nothing is charged. Then the address it names is missing in `frontend/csp.ts` and `deploy/Caddyfile`.
+3. **Cloudinary's first run** (section 9 has the five things to look at): an upload, a renamed text file refused, a link that ends after five minutes, a PDF.
+4. **Resend's first run:** one invite to your own address, from a scratch database with `SEND_REAL_EMAILS=true`. Never with the dev database: its tenants' addresses are made up and may belong to somebody.
+5. **GitHub Actions,** at your first push. It could be checked here only for mistakes in the file.
 
 ### Before going live, yours
 1. **A server** with Docker, ports 80 and 443 open, and **a domain** pointing at it.

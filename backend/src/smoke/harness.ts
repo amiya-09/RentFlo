@@ -5,6 +5,7 @@ import { inspect, promisify } from 'node:util';
 import pg from 'pg';
 import { CLOUDINARY } from './cloudinary.js';
 import { startOutside, type SentEmail } from './outside.js';
+import { deliverCapture, RAZORPAY_KEYS, type FakeRazorpay } from './razorpay.js';
 
 // Runs the real API and the real worker, as two processes, and walks through them over HTTP.
 // Everything is made for the run and thrown away after it: a new database in the local Postgres
@@ -96,6 +97,12 @@ export interface Smoke {
   restartWorker: () => Promise<void>;
   // What the two processes have written so far.
   logs: () => { server: string; worker: string };
+  // Razorpay's side of a payment, and its message to us that one was captured.
+  razorpay: FakeRazorpay;
+  captured: (attempt: ReturnType<FakeRazorpay['attempt']>) => Promise<void>;
+  apiPort: number;
+  // Something to undo when the run is over, whatever happened.
+  atTheEnd: (undo: () => Promise<unknown>) => void;
   // From now on this company accepts requests and never answers, or answers again.
   silence: (host: string, silent: boolean) => void;
   // Freezes this run's own Redis where it is, as if its machine hung, or lets it go on.
@@ -145,7 +152,19 @@ export async function until<T>(what: string, find: () => Promise<T | undefined> 
   throw new Error(`Waited 45 seconds for ${what}`);
 }
 
-export async function smoke(group: string, script: (s: Smoke) => Promise<void>): Promise<void> {
+export interface SmokeOptions {
+  // Start with eight months of a landlord's life (npm run db:demo) instead of an empty app. The
+  // Owner's password is everybody's.
+  demo?: boolean;
+  // Where the app is, when the run opens it in a browser.
+  appUrl?: string;
+}
+
+export async function smoke(
+  group: string,
+  script: (s: Smoke) => Promise<void>,
+  { demo = false, appUrl = APP_URL }: SmokeOptions = {},
+): Promise<void> {
   const started = Date.now();
   const cleanups: (() => Promise<unknown> | unknown)[] = [];
   let cleaned: Promise<void> | null = null;
@@ -198,25 +217,27 @@ export async function smoke(group: string, script: (s: Smoke) => Promise<void>):
       DATABASE_URL: databaseUrl.href,
       REDIS_URL: `redis://localhost:${redisPort}`,
       SMOKE_OUTSIDE_URL: outside.url,
-      APP_URL,
+      APP_URL: appUrl,
       // Through the real Resend client, to the fake Resend.
       SEND_REAL_EMAILS: 'true',
       RESEND_API_KEY: 'smoke-not-a-key',
       EMAIL_FROM: 'RentFlo <smoke@example.com>',
-      RAZORPAY_KEY_ID: 'rzp_test_smoke',
-      RAZORPAY_KEY_SECRET: 'smoke-not-a-secret',
+      ...RAZORPAY_KEYS,
     };
+    const webhookSecret = randomBytes(32).toString('hex');
     const apiOnly = {
       TRUST_PROXY: '1',
-      CORS_ORIGIN: APP_URL,
+      CORS_ORIGIN: appUrl,
       JWT_ACCESS_SECRET: randomBytes(32).toString('hex'),
-      RAZORPAY_WEBHOOK_SECRET: randomBytes(32).toString('hex'),
+      RAZORPAY_WEBHOOK_SECRET: webhookSecret,
       ...CLOUDINARY,
     };
     await run('npx', ['--no-install', 'prisma', 'migrate', 'deploy'], { env: core });
-    await run(process.execPath, ['--import', 'tsx', 'prisma/seed.ts'], {
+    const first = demo ? 'src/demo/run.ts' : 'prisma/seed.ts';
+    await run(process.execPath, ['--import', 'tsx', first], {
       env: {
         ...core,
+        ...(demo && { ...apiOnly, DEMO_PASSWORD: OWNER.password }),
         OWNER_EMAIL: OWNER.email,
         OWNER_NAME: 'Smoke Owner',
         OWNER_PASSWORD: OWNER.password,
@@ -259,7 +280,7 @@ export async function smoke(group: string, script: (s: Smoke) => Promise<void>):
 
     const timezone = daytimeZone();
     await script({
-      person: (ip) => new Person(`http://localhost:${port}`, ip),
+      person: (ip) => new Person(`http://localhost:${port}`, ip, appUrl),
       check,
       must(what, answer, status) {
         check(what, answer.status === status, { status: answer.status, body: answer.body });
@@ -277,6 +298,10 @@ export async function smoke(group: string, script: (s: Smoke) => Promise<void>):
         check('the worker stops cleanly', (await stopWorker()) === 0);
         stopWorker = await start('worker', core, 'Worker started');
       },
+      razorpay: outside.razorpay,
+      captured: (attempt) => deliverCapture(`http://localhost:${port}`, webhookSecret, attempt),
+      apiPort: port,
+      atTheEnd: (undo) => cleanups.push(undo),
       logs: () => ({ server: logs['server'] ?? '', worker: logs['worker'] ?? '' }),
       silence: (host, silent) => {
         if (silent) outside.silent.add(host);

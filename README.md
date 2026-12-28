@@ -2,7 +2,7 @@
 
 Property management for a landlord with a few buildings, and their tenants. It replaces the spreadsheet, the WhatsApp reminders, the notebook and the paper agreement: rent is billed by itself every month, paid online or by hand, and every rupee can be traced from the bill to the deposit's last refund.
 
-A portfolio project. **The backend is complete. The Owner's core screens are built, the tenants' are not, and it has never been deployed** ([what isn't built](#what-isnt-built-yet)).
+A portfolio project. **The backend is complete. The Owner's core screens and the tenants' are built, some of the newer parts have no screens yet, and it has never been deployed** ([what isn't built](#what-isnt-built-yet)).
 
 ## What it does
 **For the Owner**
@@ -13,7 +13,7 @@ A portfolio project. **The backend is complete. The Owner's core screens are bui
 - **Deposits:** a ledger from collection to deductions and refunds, carried over when a lease is renewed.
 - **The rest:** repairs, expenses, documents and photos, announcements, email reminders, analytics, five reports as PDF and Excel, an audit log.
 
-**For tenants** (in the API; no screens yet): their lease, invoices, payments, deposit and receipts; paying online; reporting a repair with photos; announcements.
+**For tenants:** their lease and its agreement, invoices, payments with receipts, deposit and credit, and paying online. In the API, without screens yet: reporting a repair with photos, documents, announcements.
 
 ## How it's built
 ```mermaid
@@ -102,7 +102,7 @@ Create that database once: `docker exec rentflo-postgres createdb -U rentflo ren
 - **The backend's tests run against a real PostgreSQL and Redis,** through the HTTP API wherever they can. What matters most here is locks, constraints and transactions, and a fake database has none.
 - **Razorpay, Resend, Cloudinary and the password-breach check are faked.** Tests never leave the machine and need no secret.
 - **Races are forced, not hoped for:** a test stops one request while it holds its lock and starts the other. For money and logins it's then run against code without the lock, where it has to fail.
-- **Smoke scripts** (`npm run smoke:e` to `smoke:i` in `backend/`, about a minute each) start the real API and worker on a new database and walk through the main flows. The last one builds the Docker images and tests start order, restarts, and restoring a backup. `npm run smoke:r` freezes the database and Redis while the app runs.
+- **Smoke scripts** (`npm run smoke:e` to `smoke:i` in `backend/`, about a minute each) start the real API and worker on a new database and walk through the main flows. The last one builds the Docker images and tests start order, restarts, and restoring a backup. `npm run smoke:r` freezes the database and Redis while the app runs. `npm run smoke:j` opens the built app in headless Chrome and writes a page with a picture of every screen (it needs Chrome).
 - **`npm run test:frozen`** checks what the API answers when Postgres or Redis stops in the middle of a request, in containers of its own.
 - **`npm run bench`** fills a new database with five years of made-up data and measures the main routes. The results are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), section 10.
 - **GitHub Actions** is set up to run the checks, all tests, the smoke script for the Docker images and `npm audit` on every push, with no secrets.
@@ -111,8 +111,7 @@ Create that database once: `docker exec rentflo-postgres createdb -U rentflo ren
 [deploy/README.md](deploy/README.md): one machine, Docker Compose, HTTPS, migrations before the start, automatic restarts, a daily backup and how to restore it.
 
 ## What isn't built yet
-- **The tenants' screens,** all of them. Tenants can accept an invite in the app, and nothing more; paying online works in the API only.
-- **Two pages that emails link to:** choosing a new password and confirming a new email address.
+- **Some tenants' screens:** repairs, announcements, documents, their profile, changing the password.
 - **The Owner's screens for the newer parts:** repairs, expenses, documents, agreements, announcements, analytics, reports, logs. All are in the API.
 - **Never tried for real:** a deployment, sending an email through Resend, storing a file at Cloudinary. Razorpay was tried in test mode: payments, webhooks and refunds.
 - **No real money.** Live keys are refused on purpose.

@@ -4,6 +4,7 @@ import react from '@vitejs/plugin-react';
 // From vitest/config rather than vite: the same function, but its type also knows the `test`
 // block below, so a typo there is a type error.
 import { defineConfig } from 'vitest/config';
+import { CONTENT_SECURITY_POLICY } from './csp.ts';
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -21,6 +22,12 @@ export default defineConfig({
       '/api': 'http://localhost:4000',
       '/health': 'http://localhost:4000',
     },
+  },
+  // `npm run preview`: the built app, with the header it gets when deployed. Its proxy is the one above.
+  preview: {
+    port: 5173,
+    strictPort: true, // the API only accepts this address: another port would refuse every login
+    headers: { 'Content-Security-Policy': CONTENT_SECURITY_POLICY },
   },
   test: {
     // A browser-like DOM (document, window, fetch's Response) for component tests.

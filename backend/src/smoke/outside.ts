@@ -1,8 +1,9 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { z } from 'zod';
 import { fakeCloudinary } from './cloudinary.js';
+import { fakeRazorpay } from './razorpay.js';
 
 // The other companies, played by one small server on this machine (see preload.ts).
 
@@ -31,6 +32,7 @@ export async function startOutside() {
   const silent = new Set<string>();
   const unexpected: string[] = []; // requests nothing here answers: the run fails on any
   const cloudinary = fakeCloudinary();
+  const razorpay = fakeRazorpay();
 
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -59,8 +61,9 @@ export async function startOutside() {
         const known = path === `/range/${hash.slice(0, 5)}`;
         return answer(200, known ? `${hash.slice(5)}:1000` : `${'0'.repeat(35)}:0`);
       }
-      if (host === 'api.razorpay.com' && req.method === 'POST' && path === '/v1/orders') {
-        return answer(200, JSON.stringify({ id: `order_${randomUUID()}` }));
+      if (host === 'api.razorpay.com') {
+        const said = razorpay.answer(req.method ?? '', path, raw);
+        if (said !== null) return answer(said.status, JSON.stringify(said.body));
       }
       if (host === 'api.cloudinary.com') {
         const said = await cloudinary({
@@ -87,6 +90,7 @@ export async function startOutside() {
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     emails,
+    razorpay,
     silent,
     unexpected,
     close() {
