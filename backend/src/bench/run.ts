@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { cpus, totalmem } from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import pg from 'pg';
 import { addDays, firstDayOfMonth, toDateOnly } from '../lib/dates.js';
@@ -15,6 +16,7 @@ import type { Counted } from './preload.js';
 //   npm run bench          size A: 200 flats, 5 years
 //   npm run bench -- B     size B: a fifth of that. A query count that differs is one that grows
 //   npm run bench -- A webhooks     only the routes with that in their name
+//   npm run bench -- A beside       only what a report does to somebody else's click
 //
 // Everything runs on this machine, in containers of its own that are thrown away: Postgres and
 // Redis with the images' default settings, and the real API as one process. Other companies are
@@ -117,6 +119,51 @@ async function measure(route: Route): Promise<Result> {
       lockP95 === 0 ? '–' : lockP95.toFixed(1),
     ],
   };
+}
+
+// What one report does to everybody else (piece 84). A report is started, and a moment later one
+// person clicks. The moments are spread evenly over the time the report takes, so this is what a
+// click at any time meets, not only an unlucky one.
+const CLICKS = 60;
+
+async function clickBeside(click: Route, report: Route | null): Promise<string> {
+  const reportMs: number[] = [];
+  const one = async () => {
+    const started = performance.now();
+    const answer = await report!.call(0);
+    if (answer.status !== 200) throw new Error(`${report!.name} answered ${answer.status}`);
+    reportMs.push(performance.now() - started);
+  };
+  for (let i = 0; report !== null && i < 5; i += 1) {
+    await report.before?.(0);
+    await one();
+  }
+  const usual = report === null ? 0 : percentile(reportMs, 0.5);
+
+  const times: number[] = [];
+  const locks: number[] = [];
+  for (let i = 0; i < CLICKS; i += 1) {
+    await report?.before?.(0);
+    const making = report === null ? null : one();
+    await sleep((usual * i) / CLICKS);
+    const started = performance.now();
+    const answer = await click.call(i);
+    times.push(performance.now() - started);
+    if (answer.status !== (click.status ?? 200)) {
+      throw new Error(`${click.name} answered ${answer.status}`);
+    }
+    locks.push((JSON.parse(answer.headers.get('x-bench') ?? '{}') as Counted).longestLockMs);
+    await making;
+  }
+  const lock = percentile(locks, 0.95);
+  return [
+    `| ${click.name}`,
+    report === null ? 'nothing' : `${report.name} (${usual.toFixed(0)} ms)`,
+    percentile(times, 0.5).toFixed(1),
+    percentile(times, 0.95).toFixed(1),
+    Math.max(...times).toFixed(1),
+    `${lock === 0 ? '–' : lock.toFixed(1)} |`,
+  ].join(' | ');
 }
 
 const [sizeName = 'A', only = ''] = process.argv.slice(2);
@@ -452,6 +499,19 @@ try {
     console.error(`${route.name}: ${results.at(-1)!.cells.join(' | ')}`);
   }
 
+  const beside: string[] = [];
+  if (only === '' || only === 'beside') {
+    const named = (name: string) => routes.find((route) => route.name.startsWith(name))!;
+    const yearly = 'GET /reports/monthly-collections?format=';
+    for (const click of [named('GET /dashboard'), named('POST /invoices/:id/payments')]) {
+      for (const report of [null, named(`${yearly}pdf`), named(`${yearly}xlsx`)]) {
+        await logIn(owner, OWNER.email);
+        beside.push(await clickBeside(click, report));
+        console.error(beside.at(-1));
+      }
+    }
+  }
+
   const billing = await run(
     process.execPath,
     [...measured, '--import', './src/bench/preload.ts', 'src/bench/billing.ts'],
@@ -485,6 +545,12 @@ Speed, size ${sizeName}, ${toDateOnly(new Date())} (times in ms)
 | ${heads.join(' | ')} |
 |${heads.map(() => '---').join('|')}|
 ${results.map((r) => `| ${r.name} | ${r.cells.join(' | ')} | ${r.slow.join(', ')} |`).join('\n')}
+
+One click while a report is being made (${CLICKS} of each):
+
+| Click | Meanwhile | p50 | p95 | longest | lock p95 |
+|---|---|---|---|---|---|
+${beside.join('\n')}
 
 Billing every live lease for ${toDateOnly(firstDayOfMonth(addDays(today, 31))).slice(0, 7)}: ${billing.stdout.trim().replace(/\s+/g, ' ')}`);
 } catch (err) {

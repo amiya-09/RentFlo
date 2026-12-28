@@ -159,15 +159,14 @@ export class GatewayPausedError extends GatewayBusyError {
 // point: only the first may invite another try. errorHandler decides which.
 //
 // This one is for when it's certain nothing was saved: no connection, or no write was ever sent.
+// Also when too many reports are asked for at once (piece 84), with a message of its own.
 export class ServerBusyError extends AppError {
   readonly retryAfterSeconds = 5;
 
-  constructor() {
-    super(
-      503,
-      'The server is busy right now. Nothing was changed. Try again in a few seconds.',
-      'SERVER_BUSY',
-    );
+  constructor(
+    message = 'The server is busy right now. Nothing was changed. Try again in a few seconds.',
+  ) {
+    super(503, message, 'SERVER_BUSY');
     this.name = 'ServerBusyError';
   }
 }

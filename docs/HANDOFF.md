@@ -272,7 +272,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | Refactor | One copy of the race tests' helpers | `refactor(test): share the race helpers` |
 | (test) | A race test that failed some runs | `d81dac6` |
 
-**Hardening, group R (tests: 1894, and 27 with a frozen Postgres or Redis):** ARCHITECTURE §10.
+**Hardening, group R (tests: 1911, and 27 with a frozen Postgres or Redis):** ARCHITECTURE §10.
 
 | Piece | What | Commit |
 |---|---|---|
@@ -282,8 +282,9 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 81 | Circuit breakers for Razorpay, Cloudinary, Resend and the breached-password check | `feat(reliability): stop asking an outside service that doesn't answer` |
 | 82 | Limits per person on PDFs, reports, checks and uploads | `feat(limits): per person, for pdfs, reports, checks and uploads` |
 | 83 | The smoke script, docs, the measurements | `test(smoke): freeze postgres and redis, and silence razorpay` |
+| 84 | One report at a time, the others wait their turn. Ten yearly PDFs at once no longer fail | `feat(reports): make one at a time, the others wait` |
 
-**Speed fixes (84 and later) wait for a decision:** the measurements are in ARCHITECTURE §10, "Speed".
+**The measurements** are in ARCHITECTURE §10, "Speed". No other speed fix is justified by them.
 
 **Smoke scripts** (`backend/src/smoke/`): `npm run smoke:e`, `smoke:f`, `smoke:g` and `smoke:h` each start the real API and worker on a new database, its own Redis container and a fake Resend, Have I Been Pwned, Razorpay and Cloudinary, walk the group's main flows over HTTP and print pass or fail (about a minute). They need Docker with `docker compose up`, read no `.env`, and clean up after themselves. `harness.ts` is shared by them. **`npm run smoke:i`** is different: it builds the real images and starts `deploy/compose.yml` under a name of its own, then checks what's in the images, the start order, users, restarts, and a restore (about a minute; the first build takes longer). **`npm run smoke:r`** freezes its own Postgres and Redis and silences the fake Razorpay while the real API and worker run (a minute and a half).
 
@@ -699,7 +700,8 @@ Taken from this section and ARCHITECTURE §6, plus a comparison of the documente
 | Excel import, GST, a departing roommate's deposit share, rent per person, utility billing (§6 items 1–5) | Product questions, not planned |
 | SMS and WhatsApp (SPEC "Future") | Product question, not planned |
 | Our own Postgres, Redis or an outside service stops answering | **Done**, group R. The forms treat both new answers as "unsure" today, which is safe |
-| Ten yearly PDF reports at once | **Yours to decide**, with the measurements (ARCHITECTURE §10) |
+| Ten yearly PDF reports at once | **Done**, 84 |
+| While a yearly PDF is drawn (half a second), every other click waits | **Yours to decide**, with the measurements (ARCHITECTURE §10) |
 | The known risks (§6, and "Smaller accepted risks" below) | Accepted, still true |
 
 **Screens still to be built (the backend is ready):**

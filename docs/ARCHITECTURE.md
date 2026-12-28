@@ -1048,7 +1048,7 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 | `INVITE_NOT_ALLOWED` | 409 | Show the message: tenant archived, login disabled, or already set a password |
 | `GATEWAY_BUSY` | 503 | Razorpay is rate-limiting us (its HTTP 429, piece 38d), or Cloudinary is (its 420). Nothing changed. Sent with `Retry-After` (Razorpay's own, in seconds, when it sends one; else 60), so a button can wait that long. Whole form, no `details`. Checkout and verify keep their own wording (502 `GATEWAY_ERROR`, "you haven't been charged"), which is still true. **Also when Razorpay or Cloudinary hasn't been answering, so it isn't asked** (piece 81, §10): the message then says that it isn't answering |
 | `GATEWAY_ERROR` | 502 | Razorpay didn't answer, or is having trouble (piece 32a); offer "try again". It belongs to the whole form, so it has no `details`. A caller may say more, e.g. that nobody was charged |
-| `SERVER_BUSY` | 503 | Our own database or Redis didn't answer, and **it's certain that nothing was saved** (piece 79, §10). With `Retry-After: 5`; trying again is safe |
+| `SERVER_BUSY` | 503 | Our own database or Redis didn't answer, and **it's certain that nothing was saved** (piece 79, §10). Also when too many reports are asked for at once (piece 84), with a message of its own. With `Retry-After: 5`; trying again is safe |
 | `OUTCOME_UNKNOWN` | 500 | It didn't answer, and **the change may have been saved** (piece 79, §10): "We can't tell whether that was saved. Look first: it may have gone through." No `Retry-After`, and never an automatic retry. A form with a `requestId` may offer to send the same one again |
 | `EMAIL_SEND_FAILED` | 502 | The change was saved but the email failed; offer "try again" |
 | `INVALID_INVITE` | 400 | From `/auth/invite/accept`: the link is unknown, expired, used or replaced (deliberately not saying which). Show "ask the owner for a new invite" |
@@ -2671,6 +2671,8 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 234. How does an email sent an hour later still know which request caused it?
 235. What do p50 and p95 tell you, and why does "ten at once" say something else than "one at a time"?
 236. Every single request is fast, and ten reports at once fail. What's the bottleneck, and why doesn't an index help?
+237. Why does making reports one at a time not make the last person wait longer than before? Why must the wait come before the transaction?
+238. Node waits for a database without blocking. Why does drawing a PDF block everybody, and what are three ways out?
 
 ## 8. Frontend (the Owner UI track, from piece 39a)
 
@@ -3031,4 +3033,34 @@ In ms, the worse of the two runs after group R:
 - **Logging in** is the only one near its limit. In one of the four runs its p95 was over it (166 ms; 131 to 137 in the others). It's scrypt, which has to be slow: that's what makes guessing expensive.
 - **The monthly bills:** 188 leases in 1.2 to 1.3 seconds, 3,011 queries, the longest lock 35 ms.
 - **The number of queries doesn't grow with the data:** the same with a fifth of it. (The audit log asks once per *kind* of record on the page, so there it depends on the page.) The most is 95, for a report of twelve months.
-- **The one thing that fails: ten yearly PDF reports at once.** With 10 at once, 8 and 10 of 40 collections reports and 6 and 9 of 40 income reports were refused; before group R 6 and 10, and 4 and 7. Then it was a 500, now it's 503 `SERVER_BUSY`. One such PDF keeps the only thread busy for most of its 0.7 seconds. While others are drawn, a report's transaction can't go on, and its 5 seconds run out. No query is slow, so an index wouldn't help. Whether to fix it is open (HANDOFF §9).
+- **The one thing that failed: ten yearly PDF reports at once,** 3 to 13 of 40 in every run. One such PDF keeps the only thread busy for most of its 0.7 seconds. While others were drawn, a report's transaction couldn't go on, and its 5 seconds ran out. No query is slow, so an index wouldn't have helped. Fixed in piece 84, next.
+
+### One report at a time (piece 84)
+`src/lib/oneAtATime.ts`, a line in this process's memory; `reports.controller.ts` stands in it.
+- **The wait comes before everything:** no connection, no transaction and no query until it's your turn. Ten together were never faster than ten in a row, because they share one thread.
+- **At most 10 wait, for at most 20 seconds.** Otherwise 503 `SERVER_BUSY`: "Other reports are being made right now. Try again in a few seconds."
+- **Whoever hangs up leaves the line.** If it was already their turn, the report isn't drawn.
+- **The next one always gets its turn:** after an error, and after 15 seconds of a report that hangs ("This report is taking too long…"). 15 is less than 20, so whoever stands behind it still gets a turn. Work can't be stopped from outside, only left behind; its database time ends by itself (5 seconds for its transaction, 10 for a query).
+- **What it can't stop** is code that never gives the thread back: then no timer runs either. Nothing in a report loops without an end.
+- **Ten at once, before and after** (40 yearly PDFs, runs in the order before, after, after, before):
+
+| | Refused | p95 |
+|---|---|---|
+| Collections | 4 and 3 of 40 → **0 and 0** | 5.9 and 6.1 s → 6.6 and 6.6 s |
+| Income | 3 and 3 of 40 → **0 and 0** | 5.5 and 5.6 s → 6.7 and 6.2 s |
+
+One report alone takes as long as before. The refused ones used to end early, which made the old times look better.
+
+**What one yearly report does to somebody else's click** (60 clicks each, spread evenly over the time it takes, in ms):
+
+| Click | Meanwhile | p50 | p95 | Longest | Lock held, p95 |
+|---|---|---|---|---|---|
+| Home | nothing | 7.9 | 11 | 30 | – |
+| Home | a yearly PDF | 210 | 509 | 538 | – |
+| Home | a yearly Excel file | 21 | 98 | 115 | – |
+| Record a payment | nothing | 11 | 15 | 61 | 8 |
+| Record a payment | a yearly PDF | 254 | 560 | 1,305 | 25 |
+| Record a payment | a yearly Excel file | 36 | 114 | 128 | 98 |
+
+- **Why:** the PDF is drawn in one go of about 465 ms, and nothing else runs meanwhile. Reading its data never blocks for more than 33 ms, and finishing the file takes 26. Nobody gets an error; they wait.
+- **What to do about it is open** (HANDOFF §9).
