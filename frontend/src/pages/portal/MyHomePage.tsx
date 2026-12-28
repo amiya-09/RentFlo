@@ -2,6 +2,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { allItems } from '@/api/common';
 import { useMyInvoices } from '@/api/myInvoices';
 import { currentLease, useMyLeases, type MyLease } from '@/api/myLeases';
+import { useMyPayments } from '@/api/myPayments';
 import { ButtonLink } from '@/components/ButtonLink';
 import { DoneNotice } from '@/components/DoneNotice';
 import { LoadError } from '@/components/LoadError';
@@ -11,6 +12,8 @@ import { useAuth } from '@/lib/auth';
 import { formatPaise } from '@/lib/money';
 import { noticeFrom } from '@/lib/routeNotice';
 import { InvoiceCards } from './InvoiceCards';
+import { PaymentCards } from './PaymentCards';
+import { PaidInvoice } from './PaidInvoice';
 import { leaseDatesText, placeText } from './portalText';
 
 // A tenant's first screen: what's due, and the flat they live in.
@@ -25,6 +28,7 @@ export default function MyHomePage() {
       <DoneNotice message={noticeFrom(location.state)} />
       <ToPay />
       <MyLeases />
+      <LastPayments />
     </section>
   );
 }
@@ -112,6 +116,38 @@ function MyLeases() {
         </section>
       )}
     </>
+  );
+}
+
+function LastPayments() {
+  const payments = useMyPayments({ limit: 3 });
+  const items = allItems(payments.data);
+  return (
+    <section className="space-y-3">
+      <h2 className="font-medium">Last payments</h2>
+      {payments.isError ? (
+        <LoadError
+          what="the last payments"
+          error={payments.error}
+          onRetry={() => void payments.refetch()}
+          retrying={payments.isFetching}
+        />
+      ) : payments.data === undefined ? (
+        <p className="text-muted-foreground">Loading…</p>
+      ) : items.length === 0 ? (
+        <p className="text-muted-foreground">No payments yet.</p>
+      ) : (
+        <>
+          <PaymentCards
+            payments={items}
+            about={(payment) => <PaidInvoice invoice={payment.invoice} />}
+          />
+          <ButtonLink to="/my/payments" variant="outline" size="sm">
+            All payments
+          </ButtonLink>
+        </>
+      )}
+    </section>
   );
 }
 

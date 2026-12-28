@@ -49,7 +49,9 @@ export interface Warning {
 // `null as string | null`: the first page has no cursor. Written as plain `null`, TypeScript
 // would decide the page parameter can only ever be null, and refuse the string cursors of
 // later pages; `as` widens it to "a string, or null".
-export function usePagedList<T>(
+//
+// `P`: a list whose pages carry something besides the rows (a balance). Left out, a plain Page.
+export function usePagedList<T, P extends Page<T> = Page<T>>(
   queryKey: QueryKey,
   path: string,
   query: Record<string, QueryValue> = {},
@@ -57,7 +59,7 @@ export function usePagedList<T>(
   return useInfiniteQuery({
     queryKey: [...queryKey, query],
     queryFn: ({ pageParam, signal }) =>
-      apiFetch<Page<T>>(path, { query: { ...query, cursor: pageParam }, signal }),
+      apiFetch<P>(path, { query: { ...query, cursor: pageParam }, signal }),
     initialPageParam: null as string | null,
     // null means "no more pages", which is exactly what the API sends on the last one.
     getNextPageParam: (lastPage) => lastPage.nextCursor,

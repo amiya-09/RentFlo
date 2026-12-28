@@ -5,7 +5,7 @@ import { useSearchParams } from 'react-router-dom';
 export function useAddressFilters() {
   const [params, setParams] = useSearchParams();
 
-  function set(changes: Record<string, string | null>) {
+  function changed(changes: Record<string, string | null>): URLSearchParams {
     const next = new URLSearchParams(params);
     for (const [name, value] of Object.entries(changes)) {
       if (value === null) {
@@ -14,7 +14,16 @@ export function useAddressFilters() {
         next.set(name, value);
       }
     }
-    setParams(next);
+    return next;
+  }
+
+  function set(changes: Record<string, string | null>) {
+    setParams(changed(changes));
+  }
+
+  // The same change as an address, for a link. "?…" alone means this page.
+  function hrefWith(changes: Record<string, string | null>): string {
+    return `?${changed(changes).toString()}`;
   }
 
   // The filter's value if it's one of `allowed`. Anything else in the address is ignored
@@ -23,5 +32,5 @@ export function useAddressFilters() {
     return allowed.find((value) => value === params.get(name));
   }
 
-  return { params, set, oneOf };
+  return { params, set, hrefWith, oneOf };
 }

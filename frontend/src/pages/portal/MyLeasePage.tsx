@@ -1,4 +1,4 @@
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { fetchMyAgreement, useMyLease, type MyLeaseDetail } from '@/api/myLeases';
 import { ButtonLink } from '@/components/ButtonLink';
 import { DetailList } from '@/components/DetailList';
@@ -65,6 +65,30 @@ function LeaseView({ lease }: { lease: MyLeaseDetail }) {
             <p className="text-sm break-words whitespace-pre-line">{lease.terms}</p>
           </div>
         )}
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="font-medium">Deposit and credit</h2>
+        {lease.deposit === null ? (
+          <p className="text-muted-foreground">This lease has no deposit.</p>
+        ) : (
+          <p className="flex flex-wrap items-center gap-2">
+            <Link to={`/my/leases/${lease.id}/deposit`} className="underline">
+              Deposit
+            </Link>
+            <span className="tabular-nums">{formatPaise(lease.deposit.balancePaise)}</span>
+            <StatusBadge kind="deposit" status={lease.deposit.status} />
+          </p>
+        )}
+        <p>
+          <Link to={`/my/leases/${lease.id}/credit`} className="underline">
+            Credit
+          </Link>{' '}
+          <span className="tabular-nums">{formatPaise(lease.creditBalancePaise)}</span>
+          <span className="block text-sm text-muted-foreground">
+            Money you have paid ahead. It pays your next invoice by itself.
+          </span>
+        </p>
       </section>
 
       <section className="space-y-3">

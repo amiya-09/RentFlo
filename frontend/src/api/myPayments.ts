@@ -1,5 +1,9 @@
+import { apiFile } from '@/lib/api';
+import { usePagedList } from './common';
+import type { InvoiceType } from './invoices';
+import type { MyLeaseRef } from './myLeases';
 import type { PaymentMethod } from './payments';
-import type { PaymentStatus } from './statuses';
+import type { InvoiceStatus, PaymentStatus } from './statuses';
 
 // The tenant portal's payments (ARCHITECTURE §5 "Payments"), from the backend's
 // myPayments.service.ts. Everybody on a lease sees all of its payments.
@@ -22,4 +26,20 @@ export interface MyPayment {
   failureReason: string | null; // only for the person who paid
   reversedAt: string | null; // a timestamp
   createdAt: string;
+}
+
+// A payment in the list, which also says what it was for.
+export interface MyPaymentListItem extends MyPayment, MyLeaseRef {
+  invoice: { id: string; number: string; type: InvoiceType; status: InvoiceStatus };
+}
+
+// `mine`: only the ones they paid themselves, without their roommates'.
+export function useMyPayments(filters: { mine?: true; leaseId?: string; limit?: number }) {
+  return usePagedList<MyPaymentListItem>(['my', 'payments', 'list'], '/me/payments', {
+    ...filters,
+  });
+}
+
+export function fetchMyReceipt(paymentId: string): Promise<Blob> {
+  return apiFile(`/me/payments/${paymentId}/receipt`);
 }

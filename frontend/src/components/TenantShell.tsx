@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils';
 const NAV = [
   { to: '/my', label: 'Home', end: true },
   { to: '/my/invoices', label: 'Invoices', end: false },
+  { to: '/my/payments', label: 'Payments', end: false },
 ] as const;
 
 // The frame around every screen of the tenant portal. Made for a phone first: one column, links

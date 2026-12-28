@@ -9,6 +9,7 @@ import { formatDate } from '@/lib/dates';
 import { formatPaise } from '@/lib/money';
 import { invoiceFor } from '@/pages/invoices/invoiceText';
 import { PaymentCards } from './PaymentCards';
+import { ReceiptButton } from './ReceiptButton';
 import { daysText, invoiceNote, placeText } from './portalText';
 
 // GET /me/invoices/:id: what was billed, what was paid or taken off, and what's still due.
@@ -109,7 +110,10 @@ function InvoiceView({ invoice }: { invoice: MyInvoiceDetail }) {
         {payments.length === 0 ? (
           <p className="text-muted-foreground">Nothing has been paid yet.</p>
         ) : (
-          <PaymentCards payments={payments} />
+          <PaymentCards
+            payments={payments}
+            actions={(payment) => <ReceiptButton payment={payment} />}
+          />
         )}
       </section>
     </>

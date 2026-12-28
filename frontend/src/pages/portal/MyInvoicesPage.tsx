@@ -15,7 +15,7 @@ const VIEWS = [
 
 // GET /me/invoices: every invoice of every lease they're on, newest first.
 export default function MyInvoicesPage() {
-  const { params, oneOf } = useAddressFilters();
+  const { params, oneOf, hrefWith } = useAddressFilters();
   const view = oneOf('view', ['unpaid']) ?? 'all';
   const leaseId = params.get('leaseId') ?? undefined;
   const invoices = useMyInvoices({
@@ -23,21 +23,17 @@ export default function MyInvoicesPage() {
     ...(leaseId === undefined ? {} : { leaseId }),
   });
   const items = allItems(invoices.data);
-  const hrefOf = (name: string) => {
-    const next = new URLSearchParams(params);
-    if (name === 'all') {
-      next.delete('view');
-    } else {
-      next.set('view', name);
-    }
-    return `/my/invoices?${next.toString()}`;
-  };
 
   return (
     <section className="space-y-4">
       <PageHeading>Invoices</PageHeading>
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <ViewNav label="Which invoices" views={VIEWS} current={view} hrefOf={hrefOf} />
+        <ViewNav
+          label="Which invoices"
+          views={VIEWS}
+          current={view}
+          hrefOf={(name) => hrefWith({ view: name === 'all' ? null : name })}
+        />
         <LeaseFilter />
       </div>
       {invoices.data === undefined ? (
