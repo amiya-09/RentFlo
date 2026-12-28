@@ -1,11 +1,14 @@
+import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Queue, Worker } from 'bullmq';
+import { Queue, Worker, type Job } from 'bullmq';
 import { mailEnv } from './config/mailEnv.js';
 import { createJobRedis } from './lib/jobRedis.js';
 import { prisma } from './lib/prisma.js';
+import { withTraceId } from './lib/requestContext.js';
 import { errorMessage, safeError } from './lib/safeError.js';
+import { tagLogs } from './lib/tagLogs.js';
 import { runMonthlyBilling, type BillingRun } from './modules/billing/monthlyBilling.js';
 import {
   closeResolvedRequests,
@@ -35,6 +38,8 @@ import {
 //
 // Four queues, each with its own Worker: a slow Razorpay can hold up the payment jobs, and a slow
 // email provider the emails, but neither can hold up billing or maintenance.
+
+tagLogs();
 
 const TIME_ZONE = 'Asia/Kolkata';
 
@@ -129,10 +134,27 @@ await maintenanceQueue.upsertJobScheduler(AUTO_CLOSE_JOB, AUTO_CLOSE_SCHEDULE, {
 // And once now, for a worker that was down at 02:00.
 await maintenanceQueue.add(AUTO_CLOSE_JOB, undefined, JOB_OPTIONS);
 
+// Every run gets a trace id of its own (piece 80), as every request does: its log lines carry it, and
+// so do the emails it queues. A failure is logged here, where the id is known, and not again below.
+const reported = new WeakSet<object>();
+
+function traced<T>(work: (job: Job) => Promise<T>): (job: Job) => Promise<T> {
+  return (job) =>
+    withTraceId(randomUUID(), async () => {
+      try {
+        return await work(job);
+      } catch (err) {
+        console.error(`${job.name} failed:`, errorMessage(err));
+        if (err instanceof Error) reported.add(err);
+        throw err;
+      }
+    });
+}
+
 // Worker<DataType, ResultType>: the job carries no data, and its result is the run.
 const billingWorker = new Worker<undefined, BillingRun>(
   BILLING_QUEUE,
-  async () => {
+  traced(async () => {
     const run = await runMonthlyBilling(new Date());
     // Every lease was tried first. Failing the job now puts it in BullMQ's failed set, where
     // it can be seen; the failed leases are billed by the next hourly run.
@@ -140,7 +162,7 @@ const billingWorker = new Worker<undefined, BillingRun>(
       throw new Error(`Monthly billing for ${run.month}: ${run.failed} lease(s) failed`);
     }
     return run;
-  },
+  }),
   { connection: connections.billingWorker, concurrency: 1 },
 );
 
@@ -150,7 +172,7 @@ const refundPollState = newRefundPollState();
 
 const paymentsWorker = new Worker<undefined, ReconcileRun | RefundPollRun>(
   PAYMENTS_QUEUE,
-  async (job) => {
+  traced(async (job) => {
     // As for billing: everything was tried, and the next run tries again. Only an unexpected
     // error fails the job; Razorpay not answering or rate-limiting us doesn't (piece 38d).
     if (job.name === REFUNDS_JOB) {
@@ -170,27 +192,29 @@ const paymentsWorker = new Worker<undefined, ReconcileRun | RefundPollRun>(
       throw new Error(problem);
     }
     return run;
-  },
+  }),
   { connection: connections.paymentsWorker, concurrency: 1 },
 );
 
 // An email that didn't go out doesn't fail the job: its row says when it's tried again.
 const emailWorker = new Worker<undefined, SendRun | DailyRun>(
   EMAIL_QUEUE,
-  (job) => (job.name === DAILY_JOB ? runDailyEmails(new Date()) : sendWaitingEmails(new Date())),
+  traced<SendRun | DailyRun>((job) =>
+    job.name === DAILY_JOB ? runDailyEmails(new Date()) : sendWaitingEmails(new Date()),
+  ),
   { connection: connections.emailWorker, concurrency: 1 },
 );
 
 const maintenanceWorker = new Worker<undefined, AutoCloseRun>(
   MAINTENANCE_QUEUE,
-  async () => {
+  traced(async () => {
     const run = await closeResolvedRequests(new Date());
     // As for billing: every request was tried, and those that failed are tried again tomorrow.
     if (run.failed > 0) {
       throw new Error(`${run.failed} resolved request(s) couldn't be closed`);
     }
     return run;
-  },
+  }),
   { connection: connections.maintenanceWorker, concurrency: 1 },
 );
 
@@ -215,7 +239,9 @@ for (const [name, worker] of [
   ['Maintenance', maintenanceWorker],
 ] as const) {
   // Named after the job, not the queue: the payments queue runs the refund poll too.
+  // Here only what never got to run, or was cut off: a worker that died in the middle of a job.
   worker.on('failed', (job, err) => {
+    if (reported.has(err)) return;
     console.error(`${job?.name ?? `${name} job`} failed:`, errorMessage(err));
   });
   worker.on('error', (err) => {

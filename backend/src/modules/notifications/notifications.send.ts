@@ -2,6 +2,7 @@ import type { NotificationLog } from '../../../generated/prisma/client.js';
 import { MailError } from '../../lib/mailError.js';
 import { mailer } from '../../lib/mailer.js';
 import { prisma } from '../../lib/prisma.js';
+import { withTraceId } from '../../lib/requestContext.js';
 import { errorMessage } from '../../lib/safeError.js';
 import { writeEmail } from './notifications.write.js';
 
@@ -73,7 +74,8 @@ export async function sendWaitingEmails(now: Date): Promise<SendRun> {
     if (row === null) {
       break;
     }
-    await sendOne(row, now, run);
+    // Under the id of whatever queued it, so that request's lines and this email's are found together.
+    await withTraceId(row.traceId, () => sendOne(row, now, run));
   }
   if (run.sent + run.skipped + run.retrying + run.failed > 0) {
     console.log('Emails', run);
@@ -103,6 +105,7 @@ async function sendOne(row: NotificationLog, now: Date, run: SendRun): Promise<v
       error: null,
     });
     run.sent += 1;
+    console.log('Email sent', { id: row.id, type: row.type });
   } catch (err) {
     const error = safeMessage(err);
     const kind = err instanceof MailError ? err.kind : 'UNCLEAR';

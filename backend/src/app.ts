@@ -3,6 +3,7 @@ import express, { Router } from 'express';
 import { env } from './config/env.js';
 import { requestContext } from './lib/requestContext.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { requestLog } from './middleware/requestLog.js';
 import { analyticsRouter } from './modules/analytics/analytics.routes.js';
 import { announcementsRouter } from './modules/announcements/announcements.routes.js';
 import { authRouter } from './modules/auth/auth.routes.js';
@@ -34,6 +35,9 @@ app.set('trust proxy', env.TRUST_PROXY);
 
 // First, so that everything after it, errors included, belongs to a request.
 app.use(requestContext);
+if (env.NODE_ENV !== 'test') {
+  app.use(requestLog); // thousands of lines in the tests' output would hide what matters there
+}
 
 // credentials: true lets a frontend on another origin (in production) send and receive
 // the refresh cookie. In dev the Vite proxy makes everything same-origin anyway.

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { mailEnv, type MailEnv } from '../config/mailEnv.js';
 import { parseJson } from './json.js';
 import { MailError } from './mailError.js';
+import { currentTraceId } from './requestContext.js';
 
 // Sending email, behind an interface (Strategy pattern): callers know Mailer and never which
 // implementation is behind it. Development prints to the console, production sends through
@@ -94,6 +95,10 @@ export function createResendMailer({
   timeoutMs = 10_000,
 }: ResendConfig): Mailer {
   async function send({ to, subject, text, idempotencyKey }: EmailMessage) {
+    // Shown next to the email in Resend's own list. Always the same for one email, also when it's
+    // sent again: a changed text under the same idempotency key would be refused.
+    const traceId = currentTraceId();
+    const tags = traceId === null ? undefined : [{ name: 'trace_id', value: traceId }];
     let status: number;
     let body: unknown;
     let retryAfter: string | null;
@@ -105,7 +110,7 @@ export function createResendMailer({
           'Content-Type': 'application/json',
           'Idempotency-Key': idempotencyKey,
         },
-        body: JSON.stringify({ from, to: [to], subject, text }),
+        body: JSON.stringify({ from, to: [to], subject, text, tags }),
         signal: AbortSignal.timeout(timeoutMs),
       });
       status = res.status;

@@ -868,6 +868,7 @@ model NotificationLog {
   attempts          Int                 @default(0)
   nextAttemptAt     DateTime            @default(now()) // not before this; moved on after a failed try
   providerMessageId String? // Resend message id
+  traceId           String?             @db.Uuid // the request or background run that queued it, as in the log
   error             String? // set on FAILED and SKIPPED (CHECK); on QUEUED, why the last try failed
   createdAt         DateTime            @default(now())
   sentAt            DateTime?

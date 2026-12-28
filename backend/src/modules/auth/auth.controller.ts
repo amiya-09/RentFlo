@@ -124,6 +124,9 @@ export async function forgotPasswordHandler(req: Request, res: Response): Promis
   const { email } = forgotPasswordBodySchema.parse(req.body);
   await checkForgotEmailLimit(email);
   noStore(res);
+  // Not even the trace id differs, so this answer stays the same to the letter for every email. The
+  // log lines have it all the same.
+  res.removeHeader('X-Request-Id');
   res.status(200).json(FORGOT_ANSWER);
   try {
     await requestPasswordReset(email);

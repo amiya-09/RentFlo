@@ -6,6 +6,9 @@ import { app } from './app.js';
 import { prisma } from './lib/prisma.js';
 import { redis } from './lib/redis.js';
 import { safeError } from './lib/safeError.js';
+import { tagLogs } from './lib/tagLogs.js';
+
+tagLogs();
 
 const server = app.listen(env.PORT, () => {
   console.log(`API listening on http://localhost:${env.PORT} (${env.NODE_ENV})`);

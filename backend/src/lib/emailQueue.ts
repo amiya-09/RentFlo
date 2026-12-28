@@ -1,5 +1,6 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import type { NotificationType } from '../../generated/prisma/enums.js';
+import { currentTraceId } from './requestContext.js';
 
 // The email queue (ARCHITECTURE §4.3): a row in NotificationLog, written in the same transaction
 // as the change it's about. So an email exists exactly when the change does: a rolled-back
@@ -32,6 +33,7 @@ export async function queueEmails(
     data: emails.map(({ notBefore, ...email }) => ({
       ...email,
       nextAttemptAt: notBefore ?? new Date(),
+      traceId: currentTraceId(), // of the request or run that caused it
     })),
     skipDuplicates: true,
   });
