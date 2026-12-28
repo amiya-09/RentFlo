@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { cloudinaryEnv } from '../config/cloudinaryEnv.js';
-import { AppError, GatewayBusyError, GatewayError } from './AppError.js';
+import { AppError, GatewayBusyError, GatewayError, GatewayPausedError } from './AppError.js';
+import { BreakerOpenError, createCircuitBreaker } from './circuitBreaker.js';
 import { parseJson } from './json.js';
 
 // The only file that talks to Cloudinary (group G, ARCHITECTURE §5 "Documents"), behind an
@@ -82,6 +83,8 @@ export function createCloudinaryStore(config: CloudinaryConfig | null): FileStor
   }
   const { cloudName, apiKey, apiSecret, timeoutMs = 10_000 } = config;
   const account = `${config.baseUrl ?? 'https://api.cloudinary.com/v1_1'}/${cloudName}`;
+  // Making a signature or a link asks nobody, so only findUpload goes through it (piece 81).
+  const breaker = createCircuitBreaker({ service: 'Cloudinary', failures: 5, openMs: 30_000 });
   const nowInSeconds = () => String(Math.floor(Date.now() / 1000));
   // The key says whose signature it is; it isn't secret, and isn't part of what's signed.
   const signed = (params: Record<string, string>) => ({
@@ -113,16 +116,26 @@ export function createCloudinaryStore(config: CloudinaryConfig | null): FileStor
       let resetAt: string | null;
       try {
         const path = `resources/${RESOURCE_TYPE}/${DELIVERY_TYPE}/${encodeURI(publicId)}`;
-        const res = await fetch(`${account}/${path}`, {
-          headers: {
-            Authorization: `Basic ${Buffer.from(`${apiKey}:${apiSecret}`).toString('base64')}`,
-          },
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-        status = res.status;
-        resetAt = res.headers.get('x-featureratelimit-reset');
-        text = await res.text();
+        ({ status, resetAt, text } = await breaker.run(async () => {
+          const res = await fetch(`${account}/${path}`, {
+            headers: {
+              Authorization: `Basic ${Buffer.from(`${apiKey}:${apiSecret}`).toString('base64')}`,
+            },
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+          return {
+            status: res.status,
+            resetAt: res.headers.get('x-featureratelimit-reset'),
+            text: await res.text(),
+          };
+        }));
       } catch (err) {
+        if (err instanceof BreakerOpenError) {
+          throw new GatewayPausedError(
+            err.retryAfterSeconds,
+            "The file storage isn't answering right now. Nothing was saved. Try again in a minute.",
+          );
+        }
         // Logged here, because errorHandler doesn't log an AppError.
         console.error(`Cloudinary couldn't ${what}: ${err instanceof Error ? err.message : err}`);
         throw new GatewayError("The file storage didn't answer. Try again in a minute.");

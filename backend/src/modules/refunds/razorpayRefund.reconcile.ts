@@ -1,4 +1,4 @@
-import { GatewayBusyError, GatewayError } from '../../lib/AppError.js';
+import { GatewayBusyError, GatewayError, GatewayPausedError } from '../../lib/AppError.js';
 import { prisma } from '../../lib/prisma.js';
 import { errorMessage } from '../../lib/safeError.js';
 import { SYSTEM } from '../invoices/invoices.issue.js';
@@ -30,7 +30,7 @@ export interface RefundPollRun {
   failed: number; // Razorpay refused or failed it, and our books undid it
   unchanged: number;
   conflicts: number; // Razorpay's answer can't be true of our row: logged, nothing changed
-  noAnswer: number; // Razorpay didn't answer; the next run asks again (piece 38d)
+  noAnswer: number; // Razorpay didn't answer, or wasn't asked because it hasn't been answering (piece 81); the next run asks again (piece 38d)
   rateLimited: number; // not checked: Razorpay is rate-limiting us, so the run stopped or paused (38d)
   errors: number; // anything else: a bug. Only these fail the job
   pausedUntil: Date | null; // set when this run met a 429 or was skipped because of one
@@ -143,6 +143,21 @@ export async function reconcileRazorpayRefunds(
       run[COUNT_KEY[outcome]] += 1;
       state.noAnswerSince.delete(id);
     } catch (err) {
+      // First: a GatewayPausedError is a GatewayBusyError too, but it's our circuit breaker and not
+      // a 429, so there's nothing to back off from: the next run asks again (piece 81).
+      if (err instanceof GatewayPausedError) {
+        const waiting = refunds.slice(index);
+        run.noAnswer += waiting.length;
+        for (const refund of waiting) {
+          if (!state.noAnswerSince.has(refund.id)) {
+            state.noAnswerSince.set(refund.id, now);
+          }
+        }
+        console.warn(
+          `Refund poll: Razorpay isn't answering, so ${waiting.length} refund(s) weren't checked. The next run asks again.`,
+        );
+        break;
+      }
       if (err instanceof GatewayBusyError) {
         busy = err;
         run.rateLimited = refunds.length - index; // this one and the ones not asked

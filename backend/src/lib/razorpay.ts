@@ -1,7 +1,14 @@
 import { z } from 'zod';
 import { razorpayEnv } from '../config/razorpayEnv.js';
-import { GatewayBusyError, GatewayError, PaymentRefusedError } from './AppError.js';
+import {
+  GatewayBusyError,
+  GatewayError,
+  GatewayPausedError,
+  PaymentRefusedError,
+} from './AppError.js';
+import { BreakerOpenError, createCircuitBreaker, type CircuitBreaker } from './circuitBreaker.js';
 import { parseJson } from './json.js';
+import { razorpayBreaker } from './razorpayBreaker.js';
 
 // The only file that talks to Razorpay (piece 32a, ARCHITECTURE §5 "The Razorpay client"),
 // behind an interface (Strategy pattern, as the Mailer): callers know PaymentGateway, and
@@ -154,6 +161,7 @@ export interface RazorpayConfig {
   keySecret: string;
   baseUrl?: string; // the tests point these two at a local server
   timeoutMs?: number;
+  breaker?: CircuitBreaker; // its own, unless said
 }
 
 export function createRazorpayGateway({
@@ -161,6 +169,7 @@ export function createRazorpayGateway({
   keySecret,
   baseUrl = 'https://api.razorpay.com/v1',
   timeoutMs = 10_000,
+  breaker = createCircuitBreaker({ service: 'Razorpay', failures: 5, openMs: 30_000 }),
 }: RazorpayConfig): PaymentGateway {
   // HTTP Basic auth: "id:secret" in base64, which is an encoding and not encryption. Only
   // https keeps it private.
@@ -170,7 +179,8 @@ export function createRazorpayGateway({
   // POST. No retry here: whoever calls knows whether repeating is safe.
   //
   // GatewayError (502) means trying again may help; GatewayBusyError (503, a GatewayError too)
-  // means trying again after a while will. Anything else is our bug or our config, so it's a
+  // means trying again after a while will, and so does its GatewayPausedError, for which nothing
+  // was sent (the breaker is open). Anything else is our bug or our config, so it's a
   // plain Error: a 500, which errorHandler logs.
   async function call<S extends z.ZodType>(
     what: string,
@@ -183,16 +193,23 @@ export function createRazorpayGateway({
     let text: string;
     let retryAfter: string | null;
     try {
-      const res = await fetch(`${baseUrl}${path}`, {
-        method: body === undefined ? 'GET' : 'POST',
-        headers: { ...headers, Authorization: authorization, 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs), // runs until the whole body has arrived
-      });
-      status = res.status;
-      retryAfter = res.headers.get('retry-after');
-      text = await res.text();
+      ({ status, retryAfter, text } = await breaker.run(async () => {
+        const res = await fetch(`${baseUrl}${path}`, {
+          method: body === undefined ? 'GET' : 'POST',
+          headers: { ...headers, Authorization: authorization, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(timeoutMs), // runs until the whole body has arrived
+        });
+        return {
+          status: res.status,
+          retryAfter: res.headers.get('retry-after'),
+          text: await res.text(),
+        };
+      }));
     } catch (err) {
+      if (err instanceof BreakerOpenError) {
+        throw new GatewayPausedError(err.retryAfterSeconds);
+      }
       // Logged here, because errorHandler doesn't log an AppError.
       console.error(`Razorpay couldn't ${what}: ${whyNoAnswer(err, timeoutMs)}`);
       throw new GatewayError();
@@ -304,4 +321,5 @@ export function createRazorpayGateway({
 export const razorpay: PaymentGateway = createRazorpayGateway({
   keyId: razorpayEnv.RAZORPAY_KEY_ID,
   keySecret: razorpayEnv.RAZORPAY_KEY_SECRET,
+  breaker: razorpayBreaker,
 });

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { validationFailed } from './AppError.js';
+import { createCircuitBreaker, type CircuitBreaker } from './circuitBreaker.js';
 
 // Refuses a password that is in a known data breach, the first ones an attacker tries (NIST
 // SP 800-63B). Asked of Have I Been Pwned, which never learns the password: we send the first 5
@@ -9,29 +10,45 @@ import { validationFailed } from './AppError.js';
 export interface BreachCheckConfig {
   baseUrl?: string; // the tests point these two at a local server
   timeoutMs?: number;
+  breaker?: CircuitBreaker;
 }
+
+// Fewer failures than the others: here somebody waits 3 seconds each time, for a check that is
+// then skipped anyway (piece 81).
+const theirBreaker = createCircuitBreaker({
+  service: 'Have I Been Pwned',
+  failures: 3,
+  openMs: 60_000,
+});
 
 // If the service doesn't answer, the password is accepted: somebody mustn't be locked out of
 // their own account because another company's server is down. The length rule still applies.
 export async function isBreachedPassword(
   password: string,
-  { baseUrl = 'https://api.pwnedpasswords.com', timeoutMs = 3_000 }: BreachCheckConfig = {},
+  {
+    baseUrl = 'https://api.pwnedpasswords.com',
+    timeoutMs = 3_000,
+    breaker = theirBreaker,
+  }: BreachCheckConfig = {},
 ): Promise<boolean> {
   // SHA-1 is broken for signatures, but this is only their list's index.
   const hash = createHash('sha1').update(password).digest('hex').toUpperCase();
   const prefix = hash.slice(0, 5);
   const ending = hash.slice(5);
   try {
-    const res = await fetch(`${baseUrl}/range/${prefix}`, {
-      // Adds made-up endings, so the size of the answer doesn't hint at the prefix.
-      headers: { 'Add-Padding': 'true' },
-      signal: AbortSignal.timeout(timeoutMs),
+    const { status, text } = await breaker.run(async () => {
+      const res = await fetch(`${baseUrl}/range/${prefix}`, {
+        // Adds made-up endings, so the size of the answer doesn't hint at the prefix.
+        headers: { 'Add-Padding': 'true' },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      return { status: res.status, text: await res.text() };
     });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
+    if (status !== 200) {
+      throw new Error(`HTTP ${status}`);
     }
     // One "ENDING:COUNT" per line; the made-up ones have count 0.
-    const lines = (await res.text()).split(/\r?\n/);
+    const lines = text.split(/\r?\n/);
     return lines.some((line) => {
       const [found, count] = line.split(':');
       return found === ending && Number(count) > 0;

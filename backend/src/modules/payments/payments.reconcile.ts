@@ -1,5 +1,5 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
-import { GatewayBusyError, GatewayError } from '../../lib/AppError.js';
+import { GatewayBusyError, GatewayError, GatewayPausedError } from '../../lib/AppError.js';
 import { prisma } from '../../lib/prisma.js';
 import { errorMessage } from '../../lib/safeError.js';
 import { SYSTEM } from '../invoices/invoices.issue.js';
@@ -30,7 +30,7 @@ export interface ReconcileRun {
   mismatched: number; // the daily re-check counts one again for as long as it looks at it
   released: number;
   unchanged: number;
-  noAnswer: number; // Razorpay didn't answer; the next run asks again (piece 38d)
+  noAnswer: number; // Razorpay didn't answer, or wasn't asked because it hasn't been answering (piece 81); the next run asks again (piece 38d)
   rateLimited: number; // not checked: Razorpay is rate-limiting us, so the run stopped (38d)
   errors: number; // anything else: a bug. Only these fail the job
 }
@@ -78,6 +78,15 @@ async function syncAll(
       });
       run[COUNT_KEY[outcome]] += 1;
     } catch (err) {
+      // First: a GatewayPausedError is a GatewayBusyError too. Every further call would be refused
+      // the same way, so the rest wait for the next run, when the breaker asks again by itself.
+      if (err instanceof GatewayPausedError) {
+        run.noAnswer += payments.length - index;
+        console.warn(
+          `${job}: Razorpay isn't answering, so ${payments.length - index} payment(s) weren't checked. The next run asks again.`,
+        );
+        break;
+      }
       // The payment id only: no names or amounts in logs.
       if (err instanceof GatewayBusyError) {
         run.rateLimited = payments.length - index; // this one and the ones not asked

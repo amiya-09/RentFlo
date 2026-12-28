@@ -141,6 +141,20 @@ export class GatewayBusyError extends GatewayError {
   }
 }
 
+// Razorpay (or Cloudinary) wasn't asked at all: it didn't answer the last few times, so our circuit
+// breaker is open for a moment (piece 81, lib/circuitBreaker.ts). For a caller it's a
+// GatewayBusyError, "wait, then try again", and nothing can have happened over there. But nobody
+// asked, so it must never be taken for an answer, or for Razorpay staying silent about a payment.
+export class GatewayPausedError extends GatewayBusyError {
+  constructor(
+    retryAfterSeconds: number,
+    message = "Razorpay isn't answering right now, so we didn't ask it. Nothing changed. Try again in a minute.",
+  ) {
+    super(retryAfterSeconds, message);
+    this.name = 'GatewayPausedError';
+  }
+}
+
 // Our own Postgres or Redis didn't answer (piece 79). Two answers, and the difference is the whole
 // point: only the first may invite another try. errorHandler decides which.
 //

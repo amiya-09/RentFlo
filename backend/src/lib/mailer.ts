@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { mailEnv, type MailEnv } from '../config/mailEnv.js';
+import { BreakerOpenError, createCircuitBreaker } from './circuitBreaker.js';
 import { parseJson } from './json.js';
 import { MailError } from './mailError.js';
 import { currentTraceId } from './requestContext.js';
@@ -94,6 +95,8 @@ export function createResendMailer({
   baseUrl = 'https://api.resend.com',
   timeoutMs = 10_000,
 }: ResendConfig): Mailer {
+  const breaker = createCircuitBreaker({ service: 'Resend', failures: 5, openMs: 60_000 });
+
   async function send({ to, subject, text, idempotencyKey }: EmailMessage) {
     // Shown next to the email in Resend's own list. Always the same for one email, also when it's
     // sent again: a changed text under the same idempotency key would be refused.
@@ -103,20 +106,27 @@ export function createResendMailer({
     let body: unknown;
     let retryAfter: string | null;
     try {
-      const res = await fetch(`${baseUrl}/emails`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-          'Idempotency-Key': idempotencyKey,
-        },
-        body: JSON.stringify({ from, to: [to], subject, text, tags }),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      status = res.status;
-      retryAfter = res.headers.get('retry-after');
-      body = parseJson(await res.text());
+      ({ status, retryAfter, body } = await breaker.run(async () => {
+        const res = await fetch(`${baseUrl}/emails`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+            'Idempotency-Key': idempotencyKey,
+          },
+          body: JSON.stringify({ from, to: [to], subject, text, tags }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        return {
+          status: res.status,
+          retryAfter: res.headers.get('retry-after'),
+          body: parseJson(await res.text()),
+        };
+      }));
     } catch (err) {
+      if (err instanceof BreakerOpenError) {
+        throw new MailError('PAUSED', err.message, err.retryAfterSeconds);
+      }
       const why = err instanceof Error ? err.name : 'unknown error';
       throw new MailError('UNCLEAR', `Resend didn't answer (${why})`);
     }

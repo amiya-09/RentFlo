@@ -5,6 +5,7 @@ import {
   AppError,
   atField,
   GatewayError,
+  GatewayPausedError,
   notFound,
   PaymentRefusedError,
   validationFailed,
@@ -16,6 +17,7 @@ import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { formatRupees } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
 import { razorpay } from '../../lib/razorpay.js';
+import { razorpayBreaker } from '../../lib/razorpayBreaker.js';
 import { lockTenantsForShare } from '../../lib/tenantLocks.js';
 import type { Actor } from '../invoices/invoices.issue.js';
 import { availableToPay, isOver, pendingOfOthers } from '../invoices/invoices.rules.js';
@@ -167,6 +169,19 @@ async function checkPayable(
   };
 }
 
+// Razorpay hasn't been answering, so it isn't asked (piece 81). Two texts, because "you haven't been
+// charged" can only be said when there's no earlier payment of theirs that may have gone through.
+const notCharged = (seconds: number) =>
+  new GatewayPausedError(
+    seconds,
+    "Razorpay isn't answering right now. You haven't been charged. Try again in a minute.",
+  );
+const earlierPaymentUnknown = (seconds: number, amount: string) =>
+  new GatewayPausedError(
+    seconds,
+    `Razorpay isn't answering right now, so we can't tell whether your earlier payment of ${amount} went through. Try again in a minute.`,
+  );
+
 // Step 3. I opened a payment here before and didn't finish it, or I did and we haven't heard.
 // Razorpay knows, so it's asked before anything else starts. Returns true when that order can be
 // used again, false when it's out of the way, and throws when nothing new should start.
@@ -184,6 +199,9 @@ async function settleMyOrder(
     await syncOrder(order.id, { now, releaseAfterMinutes: reuse ? 'never' : 0, actor });
   } catch (err) {
     // Not "you haven't been charged": this is about a payment that may well have gone through.
+    if (err instanceof GatewayPausedError) {
+      throw earlierPaymentUnknown(err.retryAfterSeconds, amount);
+    }
     if (err instanceof GatewayError) {
       throw new GatewayError(
         `Razorpay couldn't tell us whether your earlier payment of ${amount} went through. Try again in a minute.`,
@@ -229,6 +247,9 @@ async function createOrder(invoiceNumber: string, amountPaise: number): Promise<
   try {
     return (await razorpay.createOrder({ amountPaise, receipt })).orderId;
   } catch (err) {
+    if (err instanceof GatewayPausedError) {
+      throw notCharged(err.retryAfterSeconds);
+    }
     if (err instanceof GatewayError) {
       throw new GatewayError("Razorpay didn't answer. You haven't been charged. Try again.");
     }
@@ -321,6 +342,13 @@ export async function startCheckout(
 ): Promise<Checkout> {
   // First, so that a typo in the amount never costs the tenant their earlier order.
   const { invoice, myOrder } = await checkPayable(prisma, tenantId, invoiceId, body);
+  // Before the limit: a try that can't get anywhere must not count as one of theirs.
+  const pausedFor = razorpayBreaker.pausedForSeconds();
+  if (pausedFor !== null) {
+    throw myOrder === null
+      ? notCharged(pausedFor)
+      : earlierPaymentUnknown(pausedFor, formatRupees(myOrder.amountPaise));
+  }
   await checkCheckoutLimit(tenantId);
 
   if (myOrder !== null) {

@@ -1,3 +1,4 @@
+import { GatewayPausedError } from '../../lib/AppError.js';
 import { prisma } from '../../lib/prisma.js';
 import { razorpay, type GatewayPayment } from '../../lib/razorpay.js';
 import type { Actor } from '../invoices/invoices.issue.js';
@@ -144,7 +145,10 @@ export async function syncOrder(
     attempts = await razorpay.fetchOrderPayments(razorpayOrderId);
   } catch (err) {
     const giveUp = releaseAfterMinutes !== 'never' && ageMinutes >= GIVE_UP_AFTER_MINUTES;
-    if (status !== 'PENDING' || !giveUp) {
+    // Paused: nobody asked Razorpay, so this isn't "no answer in 60 minutes", and giving up now
+    // would be our doing, not theirs. Every pause ends with one real question, so an outage still
+    // releases these payments, only more slowly (piece 81).
+    if (status !== 'PENDING' || !giveUp || err instanceof GatewayPausedError) {
       throw err;
     }
     console.error('Payment released without an answer from Razorpay', {

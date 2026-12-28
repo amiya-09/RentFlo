@@ -29,7 +29,7 @@ export interface SendRun {
   skipped: number;
   retrying: number;
   failed: number;
-  stopped: 'QUOTA' | 'RATE_LIMIT' | 'NOT_ALLOWED' | null; // the rest waits
+  stopped: 'QUOTA' | 'RATE_LIMIT' | 'PAUSED' | 'NOT_ALLOWED' | null; // the rest waits
 }
 
 // The next due email, now ours for ten minutes, or null when none is due.
@@ -112,7 +112,7 @@ async function sendOne(row: NotificationLog, now: Date, run: SendRun): Promise<v
     // Ids only: no addresses or names in the log.
     console.error("Couldn't send an email", { id: row.id, type: row.type, kind, error });
 
-    if (kind === 'QUOTA' || kind === 'RATE_LIMIT') {
+    if (kind === 'QUOTA' || kind === 'RATE_LIMIT' || kind === 'PAUSED') {
       // Not this email's fault, so the try doesn't count, and the others wait as well.
       const wait = err instanceof MailError ? (err.retryAfterSeconds ?? 60) * 1000 : MINUTE;
       const until = kind === 'QUOTA' ? tomorrowUtc(now) : new Date(now.getTime() + wait);
