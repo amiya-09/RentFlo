@@ -2,6 +2,7 @@ import { readBillingSettings } from '../../lib/billingSettings.js';
 import { firstDayOfMonth, toMonthString, todayIn } from '../../lib/dates.js';
 import { isLiveStatus } from '../../lib/occupancy.js';
 import { prisma } from '../../lib/prisma.js';
+import { errorMessage } from '../../lib/safeError.js';
 import { SYSTEM } from '../invoices/invoices.issue.js';
 import { ensureRentInvoice, type EnsureRentResult } from '../invoices/invoices.rent.js';
 import { lockLeaseForUpdate } from '../leases/leases.locks.js';
@@ -113,7 +114,7 @@ export async function runMonthlyBilling(now: Date): Promise<BillingRun> {
       // The lease id only: no names, emails or amounts in logs.
       console.error('Monthly billing: lease failed', {
         leaseId: id,
-        error: err instanceof Error ? err.message : String(err),
+        error: errorMessage(err),
       });
     }
   }

@@ -10,6 +10,7 @@ import {
 import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { mailer } from '../../lib/mailer.js';
 import { prisma } from '../../lib/prisma.js';
+import { errorMessage } from '../../lib/safeError.js';
 import { lockTenantById } from '../../lib/tenantLocks.js';
 
 // The one path that invites an existing tenant (ARCHITECTURE §5 "Tenants and invites"):
@@ -49,10 +50,9 @@ export async function deliverInvite(
     });
     return true;
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
     console.error('Invite email failed', {
       tenantId: tenant.id,
-      error: message.replaceAll(invite.rawToken, '[redacted]'),
+      error: errorMessage(err).replaceAll(invite.rawToken, '[redacted]'),
     });
     return false;
   }

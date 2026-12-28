@@ -7,6 +7,7 @@ import { coreEnv } from '../config/coreEnv.js';
 //     down instead of hanging;
 //   - BullMQ's Worker waits on Redis with blocking commands and requires
 //     maxRetriesPerRequest: null (bullmq 6 throws if handed a client with any other value).
+//     For the same reason it gets none of redis.ts's time limits: waiting is its job.
 // A new client per call: the worker makes one for its Queue and one for its Worker.
 export function createJobRedis(name: string): Redis {
   const client = new Redis(coreEnv.REDIS_URL, { maxRetriesPerRequest: null });

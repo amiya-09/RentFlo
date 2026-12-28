@@ -1,4 +1,5 @@
 import type { Prisma } from '../../generated/prisma/client.js';
+import { errorMessage } from './safeError.js';
 
 // Undoes part of a transaction and keeps the rest (piece 31b). SAVEPOINT marks a place;
 // ROLLBACK TO SAVEPOINT undoes everything written since, and lets go of the row locks taken
@@ -39,7 +40,7 @@ export async function attempt(
   } catch (err) {
     await tx.$executeRaw`ROLLBACK TO SAVEPOINT attempt`;
     await tx.$executeRaw`RELEASE SAVEPOINT attempt`;
-    console.error(`Couldn't ${what}`, { error: err instanceof Error ? err.message : String(err) });
+    console.error(`Couldn't ${what}`, { error: errorMessage(err) });
     return false;
   }
   await tx.$executeRaw`RELEASE SAVEPOINT attempt`;

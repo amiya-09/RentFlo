@@ -1,4 +1,5 @@
 import { prisma } from '../../lib/prisma.js';
+import { errorMessage } from '../../lib/safeError.js';
 import { AUTO_CLOSE_DAYS, closesAt } from './maintenance.rules.js';
 import { lockRequest, moveRequest } from './maintenance.write.js';
 
@@ -41,7 +42,7 @@ export async function closeResolvedRequests(now: Date): Promise<AutoCloseRun> {
     } catch (err) {
       // One that fails doesn't stop the others; it's still due tomorrow.
       run.failed += 1;
-      console.error("Couldn't close a resolved request", { id, err });
+      console.error("Couldn't close a resolved request", { id, error: errorMessage(err) });
     }
   }
   if (run.closed + run.failed > 0) {

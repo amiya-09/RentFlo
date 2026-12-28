@@ -12,6 +12,11 @@ import { redis } from './redis.js';
 //
 // The version is random, not a counter: if Redis loses it (restarted, or out of memory), a
 // counter would start again at 1 and could meet old answers still stored under 1.
+//
+// What if clearing fails, or Redis doesn't answer in time? The write is saved and answers success,
+// and old figures can still be shown, but for 5 minutes at most, counted from the write: an answer
+// is dropped 5 minutes after the moment its reading BEGAN. Figures that miss a write began before
+// it, so they're gone 5 minutes after it at the latest, however slow the reading or Redis was.
 
 const VERSION_KEY = 'analytics:version';
 export const CACHE_SECONDS = 300;
@@ -60,6 +65,7 @@ export async function cached<T>(
     return read();
   }
   const fullKey = `analytics:${version}:${key}`;
+  let beganMs: number;
   try {
     const stored = await redis.get(fullKey);
     if (stored !== null) {
@@ -67,13 +73,18 @@ export async function cached<T>(
       // holds because this function is the only writer, and answers are plain JSON (no Dates).
       return JSON.parse(stored) as T;
     }
+    // Redis's clock and not ours, because Redis is the one that drops the answer by it.
+    const [seconds, microseconds] = await redis.time();
+    beganMs = Number(seconds) * 1000 + Math.floor(Number(microseconds) / 1000);
   } catch (err) {
     console.error('Analytics without the cache:', problem(err));
     return read();
   }
   const fresh = await read();
   try {
-    await redis.set(fullKey, JSON.stringify(fresh), 'EX', CACHE_SECONDS);
+    // PXAT: until a moment, not for a while. Redis may get round to this command late.
+    const until = beganMs + CACHE_SECONDS * 1000;
+    await redis.set(fullKey, JSON.stringify(fresh), 'PXAT', until);
   } catch (err) {
     console.error("Couldn't cache analytics:", problem(err));
   }

@@ -4,6 +4,7 @@ import { recordAudit } from '../../lib/audit.js';
 import { signAccessToken, type AccessTokenClaims } from '../../lib/jwt.js';
 import { hashPassword, verifyPassword } from '../../lib/password.js';
 import { prisma } from '../../lib/prisma.js';
+import { noteMayHaveSaved } from '../../lib/requestContext.js';
 import { newRandomToken } from '../../lib/tokens.js';
 import type { LoginBody } from './auth.schemas.js';
 import { checkLoginEmailLimit, resetLoginEmailLimit } from './loginRateLimit.js';
@@ -173,16 +174,22 @@ export async function refresh(rawToken: string | undefined): Promise<RefreshResu
     case 'REUSE': // replayed old token: the script has already revoked the family
       return { status: 'EXPIRED' };
     case 'OK': {
-      // Redis says which user; Postgres says whether they may still log in, and their role.
-      const user = await findActiveUser(rotated.userId);
-      if (!user) {
-        // Missing or disabled: end this session now. The new token belongs to the same
-        // family, so revoking it removes the whole family.
-        await sessionStore.revokeSession(rotated.token);
-        return { status: 'EXPIRED' };
+      try {
+        // Redis says which user; Postgres says whether they may still log in, and their role.
+        const user = await findActiveUser(rotated.userId);
+        if (!user) {
+          // Missing or disabled: end this session now. The new token belongs to the same
+          // family, so revoking it removes the whole family.
+          await sessionStore.revokeSession(rotated.token);
+          return { status: 'EXPIRED' };
+        }
+        const accessToken = await signAccessToken({ userId: user.id, role: user.role });
+        return { status: 'OK', accessToken, refreshToken: rotated.token, user };
+      } catch (err) {
+        // The browser gets an error and no new cookie, so its old one must go on working.
+        sessionStore.undoRotation(rawToken, rotated.token);
+        throw err;
       }
-      const accessToken = await signAccessToken({ userId: user.id, role: user.role });
-      return { status: 'OK', accessToken, refreshToken: rotated.token, user };
     }
     default: {
       // Exhaustiveness check: every case above returns, so `rotated` has type `never`
@@ -198,6 +205,8 @@ export async function refresh(rawToken: string | undefined): Promise<RefreshResu
 // (no live session for this cookie) is already met.
 export async function logout(rawToken: string | undefined): Promise<void> {
   if (rawToken) {
+    // Redis may end the session and not get to say so. Pressing "Log out" again is harmless.
+    noteMayHaveSaved();
     await sessionStore.revokeSession(rawToken);
   }
 }

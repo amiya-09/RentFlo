@@ -2,6 +2,7 @@ import type { NotificationLog } from '../../../generated/prisma/client.js';
 import { MailError } from '../../lib/mailError.js';
 import { mailer } from '../../lib/mailer.js';
 import { prisma } from '../../lib/prisma.js';
+import { errorMessage } from '../../lib/safeError.js';
 import { writeEmail } from './notifications.write.js';
 
 // Sends the emails that are due (ARCHITECTURE §4.3). A plain function; the worker calls it every
@@ -60,8 +61,9 @@ function tomorrowUtc(now: Date): Date {
 
 // Our log and our table never hold a one-time token, even if an error message repeats the link.
 function safeMessage(err: unknown): string {
-  const message = err instanceof Error ? err.message : String(err);
-  return message.replace(/[A-Za-z0-9_-]{40,}/g, '[redacted]').slice(0, 500);
+  return errorMessage(err)
+    .replace(/[A-Za-z0-9_-]{40,}/g, '[redacted]')
+    .slice(0, 500);
 }
 
 export async function sendWaitingEmails(now: Date): Promise<SendRun> {

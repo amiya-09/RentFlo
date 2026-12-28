@@ -5,6 +5,7 @@ import { Queue, Worker } from 'bullmq';
 import { mailEnv } from './config/mailEnv.js';
 import { createJobRedis } from './lib/jobRedis.js';
 import { prisma } from './lib/prisma.js';
+import { errorMessage, safeError } from './lib/safeError.js';
 import { runMonthlyBilling, type BillingRun } from './modules/billing/monthlyBilling.js';
 import {
   closeResolvedRequests,
@@ -215,10 +216,10 @@ for (const [name, worker] of [
 ] as const) {
   // Named after the job, not the queue: the payments queue runs the refund poll too.
   worker.on('failed', (job, err) => {
-    console.error(`${job?.name ?? `${name} job`} failed:`, err.message);
+    console.error(`${job?.name ?? `${name} job`} failed:`, errorMessage(err));
   });
   worker.on('error', (err) => {
-    console.error(`${name} worker error:`, err.message);
+    console.error(`${name} worker error:`, errorMessage(err));
   });
   worker.on('completed', noteAlive);
 }
@@ -249,7 +250,7 @@ async function shutdown(signal: string): Promise<void> {
     await Promise.all([...Object.values(connections).map((c) => c.quit()), prisma.$disconnect()]);
     process.exit(0);
   } catch (err) {
-    console.error('Error during worker shutdown:', err);
+    console.error('Error during worker shutdown:', safeError(err));
     process.exit(1);
   }
 }

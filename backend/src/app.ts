@@ -1,6 +1,7 @@
 import cors from 'cors';
 import express, { Router } from 'express';
 import { env } from './config/env.js';
+import { requestContext } from './lib/requestContext.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { analyticsRouter } from './modules/analytics/analytics.routes.js';
 import { announcementsRouter } from './modules/announcements/announcements.routes.js';
@@ -30,6 +31,9 @@ export const app = express();
 
 // Which X-Forwarded-For entry counts as the client's IP (req.ip). See TRUST_PROXY in env.ts.
 app.set('trust proxy', env.TRUST_PROXY);
+
+// First, so that everything after it, errors included, belongs to a request.
+app.use(requestContext);
 
 // credentials: true lets a frontend on another origin (in production) send and receive
 // the refresh cookie. In dev the Vite proxy makes everything same-origin anyway.

@@ -5,9 +5,14 @@ import {
   AppError,
   EmailTakenError,
   GatewayBusyError,
+  OutcomeUnknownError,
   RateLimitedError,
+  ServerBusyError,
   type ErrorDetail,
 } from '../lib/AppError.js';
+import { isNoAnswer } from '../lib/noAnswer.js';
+import { mayHaveSaved } from '../lib/requestContext.js';
+import { errorMessage, safeError } from '../lib/safeError.js';
 
 // express.json() (body-parser) rejects client mistakes, like malformed JSON or a body
 // over the size limit, with an error carrying a 4xx `status` and `expose: true`
@@ -40,12 +45,29 @@ export const notFoundHandler: RequestHandler = (req, res) => {
   res.status(404).json({ error: { message: `Route not found: ${req.method} ${req.path}` } });
 };
 
+// Our Postgres or Redis didn't answer (piece 79). If this request had already sent anything that
+// may have been saved, nobody knows, and the answer must say so. Only otherwise may it say "try
+// again".
+function ourTrouble(err: unknown): unknown {
+  if (!isNoAnswer(err)) {
+    return err;
+  }
+  const answer = mayHaveSaved() ? new OutcomeUnknownError() : new ServerBusyError();
+  console.error(`No answer from Postgres or Redis, answered ${answer.code}: ${errorMessage(err)}`);
+  return answer;
+}
+
 // Express recognises an error handler by its 4 parameters, so `_next` must stay
 // even though we don't use it.
-export const errorHandler: ErrorRequestHandler = (err: unknown, _req, res, _next) => {
-  // `err` is `unknown`: anything can be thrown in JS, so we narrow it with instanceof.
+export const errorHandler: ErrorRequestHandler = (thrown: unknown, _req, res, _next) => {
+  // `unknown`: anything can be thrown in JS, so we narrow it with instanceof.
+  const err = ourTrouble(thrown);
   if (err instanceof AppError) {
-    if (err instanceof RateLimitedError || err instanceof GatewayBusyError) {
+    if (
+      err instanceof RateLimitedError ||
+      err instanceof GatewayBusyError ||
+      err instanceof ServerBusyError
+    ) {
       // Tell the client when to retry, and keep proxies from caching the refusal.
       res.set({ 'Retry-After': String(err.retryAfterSeconds), 'Cache-Control': 'no-store' });
     }
@@ -73,7 +95,7 @@ export const errorHandler: ErrorRequestHandler = (err: unknown, _req, res, _next
     return;
   }
 
-  console.error(err);
+  console.error(safeError(err));
   res.status(500).json({
     error: {
       message:

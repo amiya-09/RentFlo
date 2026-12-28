@@ -1,5 +1,6 @@
 import { GatewayBusyError, GatewayError } from '../../lib/AppError.js';
 import { prisma } from '../../lib/prisma.js';
+import { errorMessage } from '../../lib/safeError.js';
 import { SYSTEM } from '../invoices/invoices.issue.js';
 import type { FinishOutcome } from './razorpayRefund.finish.js';
 import { RESEND_AFTER_MINUTES, syncRazorpayRefund } from './razorpayRefund.sync.js';
@@ -170,7 +171,7 @@ export async function reconcileRazorpayRefunds(
       run.errors += 1;
       console.error('Refund poll: unexpected error while checking a refund', {
         refundId: id,
-        error: err instanceof Error ? err.message : String(err),
+        error: errorMessage(err),
       });
     }
   }

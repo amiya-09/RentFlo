@@ -6,6 +6,7 @@ import { addDays, firstDayOfMonth, monthLabel, toDateOnly, todayIn } from '../..
 import type { AccessTokenClaims } from '../../lib/jwt.js';
 import { liveLeaseWhere } from '../../lib/occupancy.js';
 import { prisma } from '../../lib/prisma.js';
+import { errorMessage } from '../../lib/safeError.js';
 import { uniqueViolationIndex } from '../../lib/prismaErrors.js';
 import { lockTenantsForShare } from '../../lib/tenantLocks.js';
 import type { Warning } from '../../lib/warnings.js';
@@ -156,7 +157,7 @@ async function inviteMember(
   } catch (err) {
     console.error('Activation invite failed', {
       tenantId,
-      error: err instanceof Error ? err.message : String(err),
+      error: errorMessage(err),
     });
     return 'NOT_SENT';
   }

@@ -59,6 +59,8 @@ jobs:
       - run: npm run lint
       - run: npm run format:check
       - run: npm test
+      # A Postgres and a Redis that stop answering: containers of its own, not the ones above.
+      - run: npm run test:frozen
       # The tests have applied every migration to the empty database. If the schema then asks for
       # more, a migration is missing.
       - name: The migrations and the schema agree

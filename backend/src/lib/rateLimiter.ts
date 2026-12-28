@@ -16,9 +16,14 @@ export type HitResult =
 export interface FixedWindowLimiter {
   // Counts one attempt and says whether it is within the limit.
   hit(key: string): Promise<HitResult>;
-  // Forgets the key's attempts (e.g. after a successful login).
+  // Forgets the key's attempts (e.g. after a successful login). Never fails: what earned it (the
+  // login, the changed password) has already happened, and must not be answered with an error.
   reset(key: string): Promise<void>;
 }
+
+// A Redis that doesn't answer in time (piece 79): hit() throws, so what it guards is refused, never
+// let through. The attempt may still be counted, once, and like any other it's forgotten when its
+// window ends: counting and setting the expiry are one MULTI, so one can't happen alone.
 
 // Takes the Redis client instead of importing it, like createSessionStore, so tests and
 // future limiters (password reset, invites) can each build their own.
@@ -65,7 +70,14 @@ export function createFixedWindowLimiter(
     },
 
     async reset(key) {
-      await client.del(redisKey(key));
+      try {
+        await client.del(redisKey(key));
+      } catch (err) {
+        console.error(
+          "Couldn't forget the attempts of a limit; they run out by themselves:",
+          err instanceof Error ? err.message : String(err),
+        );
+      }
     },
   };
 }

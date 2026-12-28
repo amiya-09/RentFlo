@@ -1,6 +1,7 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { GatewayBusyError, GatewayError } from '../../lib/AppError.js';
 import { prisma } from '../../lib/prisma.js';
+import { errorMessage } from '../../lib/safeError.js';
 import { SYSTEM } from '../invoices/invoices.issue.js';
 import { CHECKOUT_MINUTES } from './payments.rules.js';
 import { syncOrder, type SyncOutcome } from './payments.sync.js';
@@ -102,7 +103,7 @@ async function syncAll(
       run.errors += 1;
       console.error(`${job}: unexpected error while checking a payment`, {
         paymentId: id,
-        error: err instanceof Error ? err.message : String(err),
+        error: errorMessage(err),
       });
     }
   }

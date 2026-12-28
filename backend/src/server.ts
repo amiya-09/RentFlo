@@ -5,6 +5,7 @@ import { cloudinaryEnv } from './config/cloudinaryEnv.js';
 import { app } from './app.js';
 import { prisma } from './lib/prisma.js';
 import { redis } from './lib/redis.js';
+import { safeError } from './lib/safeError.js';
 
 const server = app.listen(env.PORT, () => {
   console.log(`API listening on http://localhost:${env.PORT} (${env.NODE_ENV})`);
@@ -33,7 +34,7 @@ async function shutdown(signal: string): Promise<void> {
     await redis.quit();
     process.exit(0);
   } catch (err) {
-    console.error('Error during shutdown:', err);
+    console.error('Error during shutdown:', safeError(err));
     process.exit(1);
   }
 }

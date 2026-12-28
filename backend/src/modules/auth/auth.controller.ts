@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { AppError } from '../../lib/AppError.js';
 import { clientIp } from '../../lib/clientIp.js';
 import { ACCESS_TOKEN_TTL_SECONDS } from '../../lib/jwt.js';
+import { errorMessage } from '../../lib/safeError.js';
 import { getAuth } from '../../middleware/requireAuth.js';
 import { confirmEmailChange } from '../tenants/tenantEmail.service.js';
 import {
@@ -128,7 +129,7 @@ export async function forgotPasswordHandler(req: Request, res: Response): Promis
     await requestPasswordReset(email);
   } catch (err) {
     console.error('Password reset request failed', {
-      error: err instanceof Error ? err.message : String(err),
+      error: errorMessage(err),
     });
   }
 }

@@ -15,6 +15,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:frozen": "vitest run -c vitest.frozen.config.ts",
     "smoke:e": "tsx src/smoke/groupE.ts",
     "smoke:f": "tsx src/smoke/groupF.ts",
     "smoke:g": "tsx src/smoke/groupG.ts",

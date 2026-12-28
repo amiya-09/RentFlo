@@ -17,6 +17,8 @@ export type ErrorCode =
   | 'INVITE_NOT_ALLOWED' // tenant archived, login disabled, or already set a password (see message)
   | 'GATEWAY_ERROR' // Razorpay (or the file storage) didn't answer, or is having trouble → try again
   | 'GATEWAY_BUSY' // Razorpay (or the file storage) is rate-limiting us; nothing changed → wait Retry-After seconds, then try again (piece 38d)
+  | 'SERVER_BUSY' // our own database or Redis didn't answer, and nothing was saved → wait Retry-After seconds, then try again
+  | 'OUTCOME_UNKNOWN' // it didn't answer after something may have been saved → look first; never send it again blindly
   | 'FILES_NOT_SET_UP' // no Cloudinary account in the API's settings yet, so files can't be uploaded or opened
   | 'UPLOAD_REFUSED' // the uploaded file isn't there, is the wrong type, too big, or was uploaded for something else → upload it again
   | 'ALREADY_REGISTERED' // this upload was saved before → reload
@@ -136,6 +138,37 @@ export class GatewayBusyError extends GatewayError {
   ) {
     super(message, 503, 'GATEWAY_BUSY');
     this.name = 'GatewayBusyError';
+  }
+}
+
+// Our own Postgres or Redis didn't answer (piece 79). Two answers, and the difference is the whole
+// point: only the first may invite another try. errorHandler decides which.
+//
+// This one is for when it's certain nothing was saved: no connection, or no write was ever sent.
+export class ServerBusyError extends AppError {
+  readonly retryAfterSeconds = 5;
+
+  constructor() {
+    super(
+      503,
+      'The server is busy right now. Nothing was changed. Try again in a few seconds.',
+      'SERVER_BUSY',
+    );
+    this.name = 'ServerBusyError';
+  }
+}
+
+// And this one for everything after a write was sent. A commit can succeed and its answer get lost
+// on the way, so neither "saved" nor "not saved" would be honest. A 500 without a Retry-After: a
+// client that sends again by itself after a 503 must not do it here.
+export class OutcomeUnknownError extends AppError {
+  constructor() {
+    super(
+      500,
+      "We can't tell whether that was saved. Look first: it may have gone through.",
+      'OUTCOME_UNKNOWN',
+    );
+    this.name = 'OutcomeUnknownError';
   }
 }
 
