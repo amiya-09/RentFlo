@@ -6,7 +6,10 @@ import { useAuth } from '@/lib/auth';
 import { cn } from '@/lib/utils';
 
 // Each piece adds its screens' links here when they exist, as in AppShell.
-const NAV = [{ to: '/my', label: 'Home', end: true }] as const;
+const NAV = [
+  { to: '/my', label: 'Home', end: true },
+  { to: '/my/invoices', label: 'Invoices', end: false },
+] as const;
 
 // The frame around every screen of the tenant portal. Made for a phone first: one column, links
 // high enough for a thumb, nothing wider than 360 px.

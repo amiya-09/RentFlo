@@ -190,6 +190,18 @@ export function formatDateTime(iso: string, timeZone: string): string {
   return `${day} ${monthName(month).slice(0, 3)} ${year}, ${hour12}:${String(minute).padStart(2, '0')} ${suffix}`;
 }
 
+// The same for the tenant portal, on the reader's own clock: the Owner's time zone is a setting of
+// the Owner's, and a tenant remembers when they pressed "Pay" by the clock they were looking at.
+// (Calendar days, such as a due date, are strings from the API and never need a zone.)
+export function formatLocalDateTime(iso: string): string {
+  return formatDateTime(iso, Intl.DateTimeFormat().resolvedOptions().timeZone);
+}
+
+// "23 Dec 2026": the day of a timestamp, on the reader's own clock.
+export function formatLocalDate(iso: string): string {
+  return formatLocalDateTime(iso).replace(/,.*$/, '');
+}
+
 // Today in `timeZone` as "YYYY-MM-DD": the default for a "paid on" field. The Owner's zone,
 // not the browser's, because the server decides "today" the same way (its todayIn).
 // `now` is a parameter so tests can pass any instant.

@@ -40,6 +40,9 @@ import NewLeasePage from '@/pages/leases/NewLeasePage';
 import PaymentsPage from '@/pages/payments/PaymentsPage';
 import RecordPaymentPage from '@/pages/payments/RecordPaymentPage';
 import MyHomePage from '@/pages/portal/MyHomePage';
+import MyInvoicePage from '@/pages/portal/MyInvoicePage';
+import MyInvoicesPage from '@/pages/portal/MyInvoicesPage';
+import MyLeasePage from '@/pages/portal/MyLeasePage';
 import RefundsPage from '@/pages/refunds/RefundsPage';
 import ResetPasswordPage from '@/pages/ResetPasswordPage';
 import SettingsPage from '@/pages/SettingsPage';
@@ -65,6 +68,9 @@ export default function App() {
       <Route element={<RequireRole role="TENANT" />}>
         <Route path="my" element={<TenantShell />}>
           <Route index element={<MyHomePage />} />
+          <Route path="leases/:id" element={<MyLeasePage />} />
+          <Route path="invoices" element={<MyInvoicesPage />} />
+          <Route path="invoices/:id" element={<MyInvoicePage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Route>
