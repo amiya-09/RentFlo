@@ -197,6 +197,8 @@ describe('isUnsure: may a write have happened although it did not say so?', () =
     [new ApiError(502, 'A proxy page'), true, false],
     [new ApiError(502, 'No answer', 'GATEWAY_ERROR'), false, true], // ours: nothing changed
     [new ApiError(503, 'Busy', 'GATEWAY_BUSY'), false, true],
+    [new ApiError(503, 'Nothing was changed', 'SERVER_BUSY'), false, false], // certain
+    [new ApiError(503, "Can't tell", 'OUTCOME_UNKNOWN'), true, false],
     [new ApiError(409, 'No', 'INVALID_STATUS'), false, false],
     [null, false, false],
   ])('%s', (error, unsure, gateway) => {

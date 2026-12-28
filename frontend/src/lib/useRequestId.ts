@@ -15,11 +15,17 @@ import { getSessionUserId } from './session';
 // `release()`, once it's recorded: after a success, or a 400 at `requestId`, which proves an
 // earlier success. The next form opened for the key gets a new id. The open one keeps its own,
 // so nothing sent from it can be a second payment.
+// `renew()` gives the open form itself a new id: only for "I've looked, it isn't there"
+// (useSentOnce).
 // crypto.randomUUID needs a secure context: https, or localhost in development.
-export function useRequestId(key: string): [id: string, release: () => void] {
-  const [id] = useState(() => idFor(key));
+export function useRequestId(key: string): [id: string, release: () => void, renew: () => void] {
+  const [id, setId] = useState(() => idFor(key));
   const release = useCallback(() => sessionStorage.removeItem(storageKey(key)), [key]);
-  return [id, release];
+  const renew = useCallback(() => {
+    release();
+    setId(idFor(key));
+  }, [key, release]);
+  return [id, release, renew];
 }
 
 const storageKey = (key: string) => `rentflo:request-id:${getSessionUserId() ?? ''}:${key}`;

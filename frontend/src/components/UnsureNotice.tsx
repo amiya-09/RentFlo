@@ -3,18 +3,20 @@ import { ButtonLink } from '@/components/ButtonLink';
 import { FormErrorBanner } from '@/components/FormErrorBanner';
 import { Button } from '@/components/ui/button';
 
-// After no answer to a write that has no requestId (a charge, a credit note): sending it again
-// could make a second one, so the form's button stays off until the Owner has looked. The link
-// opens a new tab, which keeps what was typed here.
+// After an unknown answer to a write that is sent once (useSentOnce): the details are locked, and
+// there are two ways on. Send the same again, which is safe, or look, and say that it isn't there.
+// The link opens a new tab, which keeps what was typed here.
 export function UnsureNotice({
   look,
   lookLabel,
   onNotThere,
+  busy,
   children,
 }: {
   look: string;
   lookLabel: string;
   onNotThere: () => void;
+  busy: boolean; // it's being sent again right now
   children: ReactNode;
 }) {
   return (
@@ -24,8 +26,8 @@ export function UnsureNotice({
         <ButtonLink to={look} target="_blank" variant="outline" size="sm">
           {lookLabel}
         </ButtonLink>
-        <Button type="button" variant="outline" size="sm" onClick={onNotThere}>
-          It isn't there: let me send it again
+        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onNotThere}>
+          It isn't there: let me change it
         </Button>
       </div>
     </FormErrorBanner>

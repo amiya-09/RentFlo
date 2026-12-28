@@ -159,12 +159,14 @@ export interface NewChargeLine {
   amountPaise: number;
 }
 
+// `requestId`: sent again with the same lines, it answers with the charge already raised
+// (useSentOnce).
 export function useRaiseCharge(leaseId: string) {
   return useMoneyWrite(
-    (lines: NewChargeLine[]) =>
+    (charge: { lines: NewChargeLine[]; requestId: string }) =>
       apiFetch<{ invoice: InvoiceDetail }>('/invoices', {
         method: 'POST',
-        body: { leaseId, lines },
+        body: { leaseId, ...charge },
       }),
     theInvoice,
   );
@@ -173,12 +175,14 @@ export function useRaiseCharge(leaseId: string) {
 export interface IssuedCreditNote {
   creditNote: { id: string; number: string; amountPaise: number };
   invoice: InvoiceDetail;
-  credit: AppliedCredit;
+  // null when this is the answer to the same request sent again: where the credit went was only
+  // known the first time.
+  credit: AppliedCredit | null;
 }
 
 export function useIssueCreditNote(invoiceId: string) {
   return useMoneyWrite(
-    (body: { amountPaise: number; reason: string }) =>
+    (body: { amountPaise: number; reason: string; requestId: string }) =>
       apiFetch<IssuedCreditNote>(`/invoices/${invoiceId}/credit-notes`, { method: 'POST', body }),
     theInvoice,
   );

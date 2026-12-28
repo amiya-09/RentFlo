@@ -57,8 +57,14 @@ export function errorText(err: unknown): string {
 export function isUnsure(err: unknown): boolean {
   return (
     err instanceof NetworkError ||
-    (err instanceof ApiError && err.status >= 500 && !isGatewayTrouble(err))
+    (err instanceof ApiError && err.status >= 500 && !isGatewayTrouble(err) && !isServerBusy(err))
   );
+}
+
+// Our server was too busy to begin, and says for certain that nothing was saved. A 5xx, but not an
+// unclear one: trying again in a few seconds will do. (When it can't tell, it says OUTCOME_UNKNOWN.)
+export function isServerBusy(err: unknown): boolean {
+  return err instanceof ApiError && err.code === 'SERVER_BUSY';
 }
 
 // Our server answered: Razorpay is rate-limiting us (GATEWAY_BUSY) or didn't answer it

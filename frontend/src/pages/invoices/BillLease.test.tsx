@@ -10,8 +10,9 @@ import {
   INVOICE_ID,
   LEASE_ID,
 } from '@/test/fixtures';
-import { mockApi } from '@/test/mockApi';
+import { mockApi, type Reply } from '@/test/mockApi';
 import { renderWithApp } from '@/test/renderWithApp';
+import { refusal } from '@/test/replies';
 
 type Routes = Parameters<typeof mockApi>[0];
 const LEASE = `/api/v1/leases/${LEASE_ID}`;
@@ -137,6 +138,7 @@ describe('Raise a charge', () => {
           { kind: 'OTHER', description: 'Broken window', amountPaise: 200_050 },
           { kind: 'UTILITY', description: 'Power, March', amountPaise: 50_000 },
         ],
+        requestId: expect.any(String),
       },
     ]);
   });
@@ -152,20 +154,111 @@ describe('Raise a charge', () => {
     expect(total()).toBe('Total: ₹7');
   });
 
-  it('after no answer it stays off until the Owner has looked', async () => {
-    const { posts, user } = await open('charge', {
-      'POST /api/v1/invoices': [{ status: 500, body: { error: { message: 'Oops' } } }],
+  describe('after an unknown answer', () => {
+    const CHARGE = 'POST /api/v1/invoices';
+    const LOST = { networkError: true } as const;
+    const raised = { status: 201, body: { invoice: anInvoiceDetail({ type: 'CHARGE' }) } };
+    const amount = () => screen.getByLabelText('Amount');
+    const again = () => screen.getByRole('button', { name: 'Send it again' });
+
+    async function lose(replies: Reply[]) {
+      const view = await open('charge', { [CHARGE]: replies });
+      await view.user.type(screen.getByLabelText('What it is for'), 'Paint');
+      await view.user.type(amount(), '100');
+      await view.user.click(screen.getByRole('button', { name: 'Raise the charge' }));
+      await screen.findByText("We couldn't tell if that was saved.");
+      const bodies = () => view.posts().map((r) => r.body as { requestId: string });
+      return { ...view, bodies };
+    }
+
+    it('the details are locked, and sending again sends the very same request', async () => {
+      const { user, bodies } = await lose([LOST, refusal(500, 'INTERNAL'), raised]);
+      expect(amount()).toBeDisabled();
+      expect(screen.getByLabelText('What it is for')).toBeDisabled();
+      expect(screen.getByLabelText('Kind')).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Add a line' })).toBeDisabled();
+      expect(screen.getByRole('link', { name: "Look at the lease's invoices" })).toHaveAttribute(
+        'href',
+        `/invoices?leaseId=${LEASE_ID}`,
+      );
+
+      await user.click(again());
+      await waitFor(() => expect(bodies()).toHaveLength(2));
+      await waitFor(() => expect(again()).toBeEnabled()); // unknown once more: still locked
+      expect(amount()).toBeDisabled();
+
+      await user.click(again());
+      expect(await screen.findByText(/^Raised a charge/)).toBeVisible();
+      const [first, second, third] = bodies();
+      expect(first?.requestId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(second).toEqual(first);
+      expect(third).toEqual(first);
     });
-    await user.type(screen.getByLabelText('What it is for'), 'Paint');
-    await user.type(screen.getByLabelText('Amount'), '100');
-    await user.click(screen.getByRole('button', { name: 'Raise the charge' }));
-    expect(await screen.findByText(/sending it again could bill it twice/)).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Raise the charge' })).toBeDisabled();
-    expect(screen.getByRole('link', { name: "Look at the lease's invoices" })).toHaveAttribute(
-      'href',
-      `/invoices?leaseId=${LEASE_ID}`,
-    );
-    expect(posts()).toHaveLength(1);
+
+    it("the Owner says it isn't there: unlocked, and a new request", async () => {
+      const { user, bodies } = await lose([LOST, raised]);
+      await user.click(screen.getByRole('button', { name: "It isn't there: let me change it" }));
+      expect(amount()).toBeEnabled();
+      expect(amount()).toHaveValue('100');
+      expect(screen.queryByText("We couldn't tell if that was saved.")).toBeNull();
+
+      await user.type(amount(), '5');
+      await user.click(screen.getByRole('button', { name: 'Raise the charge' }));
+      await screen.findByText(/^Raised a charge/);
+      const [first, second] = bodies();
+      expect(second).toMatchObject({ lines: [{ amountPaise: 100_500 }] });
+      expect(second?.requestId).not.toBe(first?.requestId);
+    });
+
+    it.each([
+      ['busy', { ...refusal(503, 'SERVER_BUSY'), headers: { 'Retry-After': '1' } }],
+      ['too many tries', { ...refusal(429, 'RATE_LIMITED'), headers: { 'Retry-After': '1' } }],
+    ])('%s says nothing about the first try: still locked', async (_, reply) => {
+      const { user, bodies } = await lose([LOST, reply]);
+      await user.click(again());
+      await waitFor(() => expect(bodies()).toHaveLength(2));
+      expect(await screen.findByRole('button', { name: 'Try again in 1 s' })).toBeDisabled();
+      expect(amount()).toBeDisabled();
+      expect(screen.getByText("We couldn't tell if that was saved.")).toBeVisible();
+    });
+
+    it('a clear refusal unlocks, and the corrected charge keeps the id', async () => {
+      const { user, bodies } = await lose([
+        LOST,
+        refusal(409, 'INVALID_STATUS', 'This lease has ended.'),
+        raised,
+      ]);
+      await user.click(again());
+      expect(await screen.findByText('This lease has ended.')).toBeVisible();
+      expect(amount()).toBeEnabled();
+      await user.click(screen.getByRole('button', { name: 'Raise the charge' }));
+      await waitFor(() => expect(bodies()).toHaveLength(3));
+      expect(bodies()[2]?.requestId).toBe(bodies()[0]?.requestId);
+    });
+
+    it('left and opened again: an earlier try that was saved is said, not billed twice', async () => {
+      const first = await lose([LOST]);
+      const [lost] = first.bodies();
+      first.unmount();
+
+      const second = await open('charge', {
+        [CHARGE]: {
+          status: 400,
+          body: {
+            error: {
+              message: 'Bad',
+              details: [{ path: ['requestId'], message: 'Used for another charge.' }],
+            },
+          },
+        },
+      });
+      await second.user.type(screen.getByLabelText('What it is for'), 'Something else');
+      await second.user.type(amount(), '7');
+      await second.user.click(screen.getByRole('button', { name: 'Raise the charge' }));
+      expect(await screen.findByText(/An earlier try was saved after all/)).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Raise the charge' })).toBeDisabled();
+      expect(second.posts()[0]?.body).toMatchObject({ requestId: lost?.requestId });
+    });
   });
 
   it('puts messages about a line under it, and about them all below', async () => {

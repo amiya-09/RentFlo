@@ -90,6 +90,6 @@ function paidByCredit({ paidPaise }: InvoiceDetail): string {
 export function creditNotedText({ creditNote, invoice, credit }: IssuedCreditNote): string {
   return [
     `Issued credit note ${creditNote.number} of ${formatPaise(creditNote.amountPaise)} on ${invoice.number}.`,
-    ...creditText(credit),
+    ...(credit === null ? [] : creditText(credit)),
   ].join(' ');
 }

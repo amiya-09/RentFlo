@@ -99,6 +99,12 @@ describe('WriteRefusal', () => {
     },
   );
 
+  it('our own server was busy: certain that nothing was saved, so "try again later" too', () => {
+    show(new ApiError(503, 'Nothing was changed.', 'SERVER_BUSY'));
+    expect(screen.getByRole('status')).toHaveTextContent('Try again laterNothing was changed.');
+    expect(screen.queryByText("Couldn't tell")).not.toBeInTheDocument();
+  });
+
   it('a refusal in its own words, and nothing without an error', () => {
     show(new ApiError(409, 'x', 'INVALID_STATUS'));
     expect(screen.getByRole('alert')).toHaveTextContent("The server's words");

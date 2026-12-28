@@ -202,7 +202,7 @@ describe('Credit note', () => {
       await screen.findByText(/^Issued credit note CN-2026-000001 of ₹1,500.50/),
     ).toBeVisible();
     expect(posts().map((r) => r.body)).toEqual([
-      { amountPaise: 150_050, reason: 'No water for a day' },
+      { amountPaise: 150_050, reason: 'No water for a day', requestId: expect.any(String) },
     ]);
     expect(detail('Still owed')).toHaveTextContent('₹13,499.50');
   });
@@ -218,7 +218,35 @@ describe('Credit note', () => {
     expect(posts()).toEqual([]);
   });
 
-  it('after no answer it stays off until the Owner has looked: it has no request id', async () => {
+  it('after no answer the details are locked, and the same note is sent again', async () => {
+    const { posts, user } = await open(
+      [reply(), reply(), { body: { invoice: issued.invoice } }],
+      {
+        [`POST ${PATH}/credit-notes`]: [
+          { networkError: true },
+          { status: 200, body: { ...issued, credit: null } }, // it had been saved
+        ],
+      },
+      '/credit-note',
+    );
+    await user.type(screen.getByLabelText('Amount to take off'), '1500.50');
+    await user.type(screen.getByLabelText('Reason'), 'x');
+    await user.click(send());
+    expect(await screen.findByText("We couldn't tell if that was saved.")).toBeVisible();
+    expect(screen.getByLabelText('Amount to take off')).toBeDisabled();
+    expect(screen.getByLabelText('Reason')).toBeDisabled();
+    expect(screen.getByRole('link', { name: 'Look at the invoice' })).toHaveAttribute(
+      'href',
+      `/invoices/${INVOICE_ID}`,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Send it again' }));
+    await screen.findByText(/^Issued credit note CN-2026-000001/);
+    const [first, second] = posts().map((r) => r.body);
+    expect(second).toEqual(first);
+  });
+
+  it("the Owner says it isn't there: a new note, with a new id", async () => {
     const { posts, user } = await open(
       reply(),
       { [`POST ${PATH}/credit-notes`]: [{ networkError: true }, { status: 201, body: issued }] },
@@ -227,19 +255,12 @@ describe('Credit note', () => {
     await user.type(screen.getByLabelText('Amount to take off'), '1500.50');
     await user.type(screen.getByLabelText('Reason'), 'x');
     await user.click(send());
-    expect(await screen.findByText("We couldn't tell if that was saved.")).toBeVisible();
-    expect(send()).toBeDisabled();
-    await user.keyboard('{Enter}');
-    expect(posts()).toHaveLength(1);
-    expect(screen.getByRole('link', { name: 'Look at the invoice' })).toHaveAttribute(
-      'href',
-      `/invoices/${INVOICE_ID}`,
-    );
-
-    await user.click(screen.getByRole('button', { name: /^It isn't there/ }));
+    await user.click(await screen.findByRole('button', { name: /^It isn't there/ }));
+    expect(screen.getByLabelText('Reason')).toBeEnabled();
     await user.click(send());
     await screen.findByText(/^Issued credit note/);
-    expect(posts()).toHaveLength(2);
+    const [first, second] = posts().map((r) => r.body as { requestId: string });
+    expect(second?.requestId).not.toBe(first?.requestId);
   });
 
   it('a wrong amount lands under its field', async () => {

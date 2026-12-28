@@ -9,6 +9,7 @@ import { DateInput } from '@/components/DateInput';
 import { DetailList } from '@/components/DetailList';
 import { LoadError } from '@/components/LoadError';
 import { MoneyInput } from '@/components/MoneyInput';
+import { SavedAfterAll } from '@/components/SavedAfterAll';
 import { SubmitButton } from '@/components/SubmitButton';
 import { WriteRefusal } from '@/components/WriteRefusal';
 import { Button } from '@/components/ui/button';
@@ -191,12 +192,10 @@ function RecordPaymentForm({ invoice, today }: { invoice: InvoiceDetail; today: 
           message={banner}
           unsure="We couldn't tell if that was saved. Press the button again: the same payment can't be recorded twice."
         />
-        {refusedRequestId(error) && (
-          <p className="text-sm">
-            An earlier try was saved after all, with something different in it. Look at the payments
-            on the invoice before recording another.
-          </p>
-        )}
+        <SavedAfterAll
+          error={error}
+          look="Look at the payments on the invoice before recording another."
+        />
         <div className="flex flex-wrap items-center gap-3">
           <SubmitButton
             pending={isSubmitting}
