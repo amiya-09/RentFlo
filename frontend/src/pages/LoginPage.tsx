@@ -1,7 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { Link, Navigate, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { z } from 'zod';
 import { FormErrorBanner } from '@/components/FormErrorBanner';
 import { FullPageMessage } from '@/components/FullPageMessage';
@@ -27,6 +27,7 @@ type LoginForm = z.infer<typeof loginSchema>;
 export default function LoginPage() {
   const { state, login } = useAuth();
   const [params] = useSearchParams();
+  const location = useLocation();
   const [submitError, setSubmitError] = useState<unknown>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const waitSeconds = useRetryAfter(submitError);
@@ -36,6 +37,9 @@ export default function LoginPage() {
     defaultValues: { email: '', password: '' },
   });
   const { errors, isSubmitting } = form.formState;
+  const ended =
+    (state.status === 'signedOut' && state.why === 'sessionEnded') ||
+    saysSessionEnded(location.state);
 
   if (state.status === 'checking') {
     return <FullPageMessage title="Checking your session…" />;
@@ -68,7 +72,7 @@ export default function LoginPage() {
         <CardContent>
           <form onSubmit={(e) => void onSubmit(e)} noValidate>
             <FieldGroup>
-              {state.status === 'signedOut' && state.why === 'sessionEnded' && banner === null && (
+              {ended && banner === null && (
                 <Alert>
                   <AlertDescription>Your session has ended. Please log in again.</AlertDescription>
                 </Alert>
@@ -114,4 +118,9 @@ export default function LoginPage() {
       </Card>
     </main>
   );
+}
+
+// From RequireRole. `unknown`, so it's checked (lib/routeNotice.ts says why).
+function saysSessionEnded(state: unknown): boolean {
+  return typeof state === 'object' && state !== null && 'sessionEnded' in state;
 }

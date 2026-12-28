@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { formatDate } from '@/lib/dates';
 import { formatPaise } from '@/lib/money';
 import { invoiceFor } from '@/pages/invoices/invoiceText';
+import { PayLink } from './PayLink';
 import { invoiceNote, placeText } from './portalText';
 
 // Invoices as a list of cards rather than a table: a table of five columns doesn't fit a phone.
@@ -46,6 +47,9 @@ export function InvoiceCards({
               <StatusBadge kind="invoice" status={invoice.status} />
               {invoice.overdue && <Badge variant="destructive">Overdue</Badge>}
               {note !== null && <span className="text-muted-foreground">{note}</span>}
+              <div className="ml-auto empty:hidden">
+                <PayLink invoice={invoice} />
+              </div>
             </div>
           </li>
         );

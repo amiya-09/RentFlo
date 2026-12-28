@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { formatDate } from '@/lib/dates';
 import { formatPaise } from '@/lib/money';
 import { invoiceFor } from '@/pages/invoices/invoiceText';
+import { PayLink } from './PayLink';
 import { PaymentCards } from './PaymentCards';
 import { ReceiptButton } from './ReceiptButton';
 import { daysText, invoiceNote, placeText } from './portalText';
@@ -31,6 +32,9 @@ function InvoiceView({ invoice }: { invoice: MyInvoiceDetail }) {
   const { id, number, lines, creditNotes, payments, lease } = invoice;
   const note = invoiceNote(invoice);
   const days = daysText(invoice);
+  const started = payments.some(
+    ({ status, payer }) => status === 'PENDING' && payer?.isMe === true,
+  );
 
   return (
     <>
@@ -47,9 +51,12 @@ function InvoiceView({ invoice }: { invoice: MyInvoiceDetail }) {
           </p>
         )}
         {note !== null && <p>{note}</p>}
-        <DownloadButton fetchFile={() => fetchMyInvoicePdf(id)} name={`${number}.pdf`}>
-          Download the invoice
-        </DownloadButton>
+        <div className="flex flex-wrap gap-2">
+          <PayLink invoice={invoice} carryOn={started} />
+          <DownloadButton fetchFile={() => fetchMyInvoicePdf(id)} name={`${number}.pdf`}>
+            Download the invoice
+          </DownloadButton>
+        </div>
       </div>
 
       <section className="space-y-3">

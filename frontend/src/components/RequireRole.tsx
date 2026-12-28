@@ -29,7 +29,14 @@ export function RequireRole({ role }: { role: Role }) {
       // log in here may be somebody else. `replace`: the Back button shouldn't return here.
       const here = `${location.pathname}${location.search}`;
       const plain = state.why === 'loggedOut' || here === '/' || here === '/my';
-      return <Navigate to={plain ? '/login' : `/login?from=${encodeURIComponent(here)}`} replace />;
+      return (
+        <Navigate
+          to={plain ? '/login' : `/login?from=${encodeURIComponent(here)}`}
+          // With the address, so the login page can still say it after a full page load.
+          state={state.why === 'sessionEnded' ? { sessionEnded: true } : null}
+          replace
+        />
+      );
     }
     case 'signedIn':
       // The other side's address, typed or from an old link: to their own home.

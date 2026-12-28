@@ -1,5 +1,6 @@
 import { Route, Routes } from 'react-router-dom';
 import { AppShell } from '@/components/AppShell';
+import { PaymentConfirmationProvider } from '@/components/PaymentConfirmation';
 import { RequireRole } from '@/components/RequireRole';
 import { TenantShell } from '@/components/TenantShell';
 import BuildingPage from '@/pages/buildings/BuildingPage';
@@ -46,6 +47,7 @@ import MyInvoicePage from '@/pages/portal/MyInvoicePage';
 import MyInvoicesPage from '@/pages/portal/MyInvoicesPage';
 import MyLeasePage from '@/pages/portal/MyLeasePage';
 import MyPaymentsPage from '@/pages/portal/MyPaymentsPage';
+import PayInvoicePage from '@/pages/portal/PayInvoicePage';
 import RefundsPage from '@/pages/refunds/RefundsPage';
 import ResetPasswordPage from '@/pages/ResetPasswordPage';
 import SettingsPage from '@/pages/SettingsPage';
@@ -62,68 +64,71 @@ import TenantsPage from '@/pages/tenants/TenantsPage';
 // portal under /my, and everything else, which is the Owner's.
 export default function App() {
   return (
-    <Routes>
-      <Route path="/login" element={<LoginPage />} />
-      <Route path="/accept-invite" element={<AcceptInvitePage />} />
-      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-      <Route path="/reset-password" element={<ResetPasswordPage />} />
-      <Route path="/confirm-email" element={<ConfirmEmailPage />} />
-      <Route element={<RequireRole role="TENANT" />}>
-        <Route path="my" element={<TenantShell />}>
-          <Route index element={<MyHomePage />} />
-          <Route path="leases/:id" element={<MyLeasePage />} />
-          <Route path="leases/:id/deposit" element={<MyDepositPage />} />
-          <Route path="leases/:id/credit" element={<MyCreditPage />} />
-          <Route path="invoices" element={<MyInvoicesPage />} />
-          <Route path="invoices/:id" element={<MyInvoicePage />} />
-          <Route path="payments" element={<MyPaymentsPage />} />
-          <Route path="*" element={<NotFoundPage />} />
+    <PaymentConfirmationProvider>
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/accept-invite" element={<AcceptInvitePage />} />
+        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route path="/confirm-email" element={<ConfirmEmailPage />} />
+        <Route element={<RequireRole role="TENANT" />}>
+          <Route path="my" element={<TenantShell />}>
+            <Route index element={<MyHomePage />} />
+            <Route path="leases/:id" element={<MyLeasePage />} />
+            <Route path="leases/:id/deposit" element={<MyDepositPage />} />
+            <Route path="leases/:id/credit" element={<MyCreditPage />} />
+            <Route path="invoices" element={<MyInvoicesPage />} />
+            <Route path="invoices/:id" element={<MyInvoicePage />} />
+            <Route path="invoices/:id/pay" element={<PayInvoicePage />} />
+            <Route path="payments" element={<MyPaymentsPage />} />
+            <Route path="*" element={<NotFoundPage />} />
+          </Route>
         </Route>
-      </Route>
-      <Route element={<RequireRole role="OWNER" />}>
-        <Route element={<AppShell />}>
-          <Route index element={<HomePage />} />
-          {/* "new" is matched before ":id": React Router ranks a fixed segment first. */}
-          <Route path="buildings" element={<BuildingsPage />} />
-          <Route path="buildings/new" element={<NewBuildingPage />} />
-          <Route path="buildings/:id" element={<BuildingPage />} />
-          <Route path="buildings/:id/edit" element={<EditBuildingPage />} />
-          <Route path="flats" element={<FlatsPage />} />
-          <Route path="flats/new" element={<NewFlatPage />} />
-          <Route path="flats/:id" element={<FlatPage />} />
-          <Route path="flats/:id/edit" element={<EditFlatPage />} />
-          <Route path="tenants" element={<TenantsPage />} />
-          <Route path="tenants/new" element={<NewTenantPage />} />
-          <Route path="tenants/:id" element={<TenantPage />} />
-          <Route path="tenants/:id/edit" element={<EditTenantPage />} />
-          <Route path="leases" element={<LeasesPage />} />
-          <Route path="leases/new" element={<NewLeasePage />} />
-          <Route path="leases/:id" element={<LeasePage />} />
-          <Route path="leases/:id/edit" element={<EditLeasePage />} />
-          <Route path="leases/:id/tenants" element={<LeaseTenantsPage />} />
-          <Route path="leases/:id/activate" element={<ActivateLeasePage />} />
-          <Route path="leases/:id/notice" element={<LeaseNoticePage />} />
-          <Route path="leases/:id/end" element={<EndLeasePage />} />
-          <Route path="leases/:id/back-out" element={<BackOutLeasePage />} />
-          <Route path="leases/:id/deposit" element={<ChangeDepositPage />} />
-          <Route path="leases/:id/rent" element={<GenerateRentPage />} />
-          <Route path="leases/:id/charge" element={<RaiseChargePage />} />
-          <Route path="invoices" element={<InvoicesPage />} />
-          <Route path="invoices/:id" element={<InvoicePage />} />
-          <Route path="invoices/:id/credit-note" element={<CreditNotePage />} />
-          <Route path="invoices/:id/payment" element={<RecordPaymentPage />} />
-          <Route path="payments" element={<PaymentsPage />} />
-          <Route path="leases/:id/credit" element={<LeaseCreditPage />} />
-          <Route path="leases/:id/credit/refund" element={<RefundCreditPage />} />
-          <Route path="deposits" element={<DepositsPage />} />
-          <Route path="deposits/:id" element={<DepositPage />} />
-          <Route path="deposits/:id/refund" element={<RefundDepositPage />} />
-          <Route path="refunds" element={<RefundsPage />} />
-          <Route path="settings" element={<SettingsPage />} />
-          <Route path="status" element={<HealthPage />} />
-          <Route path="*" element={<NotFoundPage />} />
+        <Route element={<RequireRole role="OWNER" />}>
+          <Route element={<AppShell />}>
+            <Route index element={<HomePage />} />
+            {/* "new" is matched before ":id": React Router ranks a fixed segment first. */}
+            <Route path="buildings" element={<BuildingsPage />} />
+            <Route path="buildings/new" element={<NewBuildingPage />} />
+            <Route path="buildings/:id" element={<BuildingPage />} />
+            <Route path="buildings/:id/edit" element={<EditBuildingPage />} />
+            <Route path="flats" element={<FlatsPage />} />
+            <Route path="flats/new" element={<NewFlatPage />} />
+            <Route path="flats/:id" element={<FlatPage />} />
+            <Route path="flats/:id/edit" element={<EditFlatPage />} />
+            <Route path="tenants" element={<TenantsPage />} />
+            <Route path="tenants/new" element={<NewTenantPage />} />
+            <Route path="tenants/:id" element={<TenantPage />} />
+            <Route path="tenants/:id/edit" element={<EditTenantPage />} />
+            <Route path="leases" element={<LeasesPage />} />
+            <Route path="leases/new" element={<NewLeasePage />} />
+            <Route path="leases/:id" element={<LeasePage />} />
+            <Route path="leases/:id/edit" element={<EditLeasePage />} />
+            <Route path="leases/:id/tenants" element={<LeaseTenantsPage />} />
+            <Route path="leases/:id/activate" element={<ActivateLeasePage />} />
+            <Route path="leases/:id/notice" element={<LeaseNoticePage />} />
+            <Route path="leases/:id/end" element={<EndLeasePage />} />
+            <Route path="leases/:id/back-out" element={<BackOutLeasePage />} />
+            <Route path="leases/:id/deposit" element={<ChangeDepositPage />} />
+            <Route path="leases/:id/rent" element={<GenerateRentPage />} />
+            <Route path="leases/:id/charge" element={<RaiseChargePage />} />
+            <Route path="invoices" element={<InvoicesPage />} />
+            <Route path="invoices/:id" element={<InvoicePage />} />
+            <Route path="invoices/:id/credit-note" element={<CreditNotePage />} />
+            <Route path="invoices/:id/payment" element={<RecordPaymentPage />} />
+            <Route path="payments" element={<PaymentsPage />} />
+            <Route path="leases/:id/credit" element={<LeaseCreditPage />} />
+            <Route path="leases/:id/credit/refund" element={<RefundCreditPage />} />
+            <Route path="deposits" element={<DepositsPage />} />
+            <Route path="deposits/:id" element={<DepositPage />} />
+            <Route path="deposits/:id/refund" element={<RefundDepositPage />} />
+            <Route path="refunds" element={<RefundsPage />} />
+            <Route path="settings" element={<SettingsPage />} />
+            <Route path="status" element={<HealthPage />} />
+            <Route path="*" element={<NotFoundPage />} />
+          </Route>
         </Route>
-      </Route>
-    </Routes>
+      </Routes>
+    </PaymentConfirmationProvider>
   );
 }

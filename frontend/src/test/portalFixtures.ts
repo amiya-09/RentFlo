@@ -1,6 +1,6 @@
 import type { MyInvoice, MyInvoiceDetail } from '@/api/myInvoices';
 import type { MyLease, MyLeaseDetail } from '@/api/myLeases';
-import type { MyPayment } from '@/api/myPayments';
+import type { MyPayment, MyPaymentListItem } from '@/api/myPayments';
 
 // What the API answers in the tenant portal, as typed functions like fixtures.ts: a change of a
 // type breaks every test that uses it. Priya and Rohan share flat 101.
@@ -104,6 +104,16 @@ export function myPayment(overrides: Partial<MyPayment> = {}): MyPayment {
     failureReason: null,
     reversedAt: null,
     createdAt: '2026-12-04T10:00:00.000Z',
+    ...overrides,
+  };
+}
+
+export function myPaymentListItem(overrides: Partial<MyPaymentListItem> = {}): MyPaymentListItem {
+  return {
+    ...myPayment(),
+    ...place,
+    lease: { id: MY_LEASE_ID, status: 'ACTIVE' },
+    invoice: { id: MY_INVOICE_ID, number: 'INV-2026-000012', type: 'RENT', status: 'PAID' },
     ...overrides,
   };
 }

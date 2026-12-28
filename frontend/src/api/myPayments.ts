@@ -1,6 +1,7 @@
-import { apiFile } from '@/lib/api';
+import { apiFetch, apiFile } from '@/lib/api';
 import { usePagedList } from './common';
 import type { InvoiceType } from './invoices';
+import type { MyInvoiceDetail } from './myInvoices';
 import type { MyLeaseRef } from './myLeases';
 import type { PaymentMethod } from './payments';
 import type { InvoiceStatus, PaymentStatus } from './statuses';
@@ -42,4 +43,59 @@ export function useMyPayments(filters: { mine?: true; leaseId?: string; limit?: 
 
 export function fetchMyReceipt(paymentId: string): Promise<Blob> {
   return apiFile(`/me/payments/${paymentId}/receipt`);
+}
+
+// ── Paying online (ARCHITECTURE §5 "Checkout") ──
+
+// What Razorpay's window needs. The key id is public; the secret never leaves our server.
+export interface Checkout {
+  created: boolean; // false: the order they already had for this amount
+  paymentId: string;
+  orderId: string;
+  keyId: string;
+  amountPaise: number;
+  currency: 'INR';
+  businessName: string;
+  invoiceNumber: string;
+  payer: { name: string; email: string; phone: string | null };
+  timeoutSeconds: number; // how long the window may stay open
+}
+
+// Starts paying, or carries on: the same amount again gives back the same order, never a second
+// one. `confirmNeedsCheck`: they were told an earlier payment waits for the Owner, and pay anyway.
+export function startCheckout(
+  invoiceId: string,
+  body: { amountPaise: number; confirmNeedsCheck?: true },
+): Promise<Checkout> {
+  return apiFetch<Checkout>(`/me/invoices/${invoiceId}/pay`, { method: 'POST', body });
+}
+
+// What Razorpay's window hands the page after a payment. The signature is what our server checks:
+// nothing the browser says counts as paid.
+export interface CheckoutProof {
+  razorpayPaymentId: string;
+  razorpaySignature: string;
+}
+
+export interface VerifiedCheckout {
+  outcome: 'PAID' | 'CONFIRMING' | 'NEEDS_CHECK';
+  payment: MyPaymentListItem;
+  invoice: MyInvoiceDetail;
+}
+
+// Safe to send again: it only asks our server to look.
+export function verifyCheckout(
+  paymentId: string,
+  proof: CheckoutProof,
+  signal: AbortSignal,
+): Promise<VerifiedCheckout> {
+  return apiFetch<VerifiedCheckout>(`/me/payments/${paymentId}/verify`, {
+    method: 'POST',
+    body: proof,
+    signal,
+  });
+}
+
+export async function fetchMyPayment(id: string, signal: AbortSignal): Promise<MyPaymentListItem> {
+  return (await apiFetch<{ payment: MyPaymentListItem }>(`/me/payments/${id}`, { signal })).payment;
 }

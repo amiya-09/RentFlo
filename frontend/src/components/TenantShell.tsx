@@ -1,8 +1,11 @@
 import { useState } from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { LogOutButtons } from '@/components/LogOutButtons';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useAuth } from '@/lib/auth';
+import { formatPaise } from '@/lib/money';
+import { payPath, usePaymentConfirmation } from '@/lib/paymentConfirmation';
+import { noticeFrom } from '@/lib/routeNotice';
 import { cn } from '@/lib/utils';
 
 // Each piece adds its screens' links here when they exist, as in AppShell.
@@ -67,8 +70,39 @@ export function TenantShell() {
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         )}
+        <Announcements />
         <Outlet />
       </main>
+    </div>
+  );
+}
+
+// What happened just before this page, and a payment our server isn't certain about yet. The payment
+// screen itself says the second one in full.
+function Announcements() {
+  const { confirmation } = usePaymentConfirmation();
+  const { pathname, state } = useLocation();
+  const asking =
+    confirmation?.phase === 'asking' && pathname !== payPath(confirmation.paid.invoiceId)
+      ? confirmation.paid
+      : null;
+  const notice = noticeFrom(state);
+  return (
+    // role="status" on a box that's always there: its text is announced when it changes.
+    <div role="status" className="space-y-4 not-empty:mb-4">
+      {asking !== null && (
+        <Alert role="none" className="border-amber-300 bg-amber-50 dark:bg-amber-950/30">
+          <AlertDescription>
+            We're confirming your payment of {formatPaise(asking.amountPaise)} on{' '}
+            {asking.invoiceNumber}. Don't pay again.
+          </AlertDescription>
+        </Alert>
+      )}
+      {notice !== null && (
+        <Alert role="none">
+          <AlertDescription>{notice}</AlertDescription>
+        </Alert>
+      )}
     </div>
   );
 }

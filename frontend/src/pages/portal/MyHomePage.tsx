@@ -1,16 +1,14 @@
-import { Link, useLocation } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { allItems } from '@/api/common';
 import { useMyInvoices } from '@/api/myInvoices';
 import { currentLease, useMyLeases, type MyLease } from '@/api/myLeases';
 import { useMyPayments } from '@/api/myPayments';
 import { ButtonLink } from '@/components/ButtonLink';
-import { DoneNotice } from '@/components/DoneNotice';
 import { LoadError } from '@/components/LoadError';
 import { PageHeading } from '@/components/PageHeading';
 import { StatusBadge } from '@/components/StatusBadge';
 import { useAuth } from '@/lib/auth';
 import { formatPaise } from '@/lib/money';
-import { noticeFrom } from '@/lib/routeNotice';
 import { InvoiceCards } from './InvoiceCards';
 import { PaymentCards } from './PaymentCards';
 import { PaidInvoice } from './PaidInvoice';
@@ -19,13 +17,11 @@ import { leaseDatesText, placeText } from './portalText';
 // A tenant's first screen: what's due, and the flat they live in.
 export default function MyHomePage() {
   const { state } = useAuth();
-  const location = useLocation();
   const name = state.status === 'signedIn' ? state.user.name : '';
 
   return (
     <section className="space-y-6">
       <PageHeading>{`Welcome, ${name}`}</PageHeading>
-      <DoneNotice message={noticeFrom(location.state)} />
       <ToPay />
       <MyLeases />
       <LastPayments />
