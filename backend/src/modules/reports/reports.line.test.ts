@@ -74,6 +74,23 @@ it('whoever waits has not touched the database', async () => {
   expect(service.buildReport).toHaveBeenCalledTimes(2);
 });
 
+it('while a report is drawn, no connection is taken and no lock is held', async () => {
+  const letGo = holdNext();
+  const first = report();
+  await drawing();
+  // Asked over the one connection this very question needs.
+  const [inUse] = await prisma.$queryRaw<{ others: number; locks: number }[]>`
+    SELECT
+      (SELECT count(*)::int FROM pg_stat_activity
+        WHERE datname = current_database() AND pid <> pg_backend_pid() AND state <> 'idle') AS others,
+      (SELECT count(*)::int FROM pg_locks
+        WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+          AND pid <> pg_backend_pid()) AS locks`;
+  expect(inUse).toEqual({ others: 0, locks: 0 });
+  letGo();
+  expect((await first).status).toBe(200);
+});
+
 it('one too many is told so at once', async () => {
   const letGo = holdNext();
   const made = [report(), report(), report()].map(track);

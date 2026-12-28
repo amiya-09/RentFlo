@@ -3051,16 +3051,24 @@ In ms, the worse of the two runs after group R:
 
 One report alone takes as long as before. The refused ones used to end early, which made the old times look better.
 
-**What one yearly report does to somebody else's click** (60 clicks each, spread evenly over the time it takes, in ms):
+### Drawing a report with pauses (piece 84b)
+A yearly PDF used to be drawn in one go of about 465 ms, and nothing else ran meanwhile. `src/lib/breather.ts` now lets the other requests in between two rows, once 2 ms have passed since the last time.
+
+**What one yearly report does to somebody else's click** (60 clicks each, spread evenly over the time it takes, in ms; before → after for the PDF):
 
 | Click | Meanwhile | p50 | p95 | Longest | Lock held, p95 |
 |---|---|---|---|---|---|
-| Home | nothing | 7.9 | 11 | 30 | – |
-| Home | a yearly PDF | 210 | 509 | 538 | – |
-| Home | a yearly Excel file | 21 | 98 | 115 | – |
-| Record a payment | nothing | 11 | 15 | 61 | 8 |
-| Record a payment | a yearly PDF | 254 | 560 | 1,305 | 25 |
-| Record a payment | a yearly Excel file | 36 | 114 | 128 | 98 |
+| Home | nothing | 8 | 17 | 19 | – |
+| Home | a yearly PDF | 210 → **45** | 509 → **75** | 538 → **88** | – |
+| Home | a yearly Excel file | 22 | 103 | 109 | – |
+| Record a payment | nothing | 11 | 13 | 46 | 7 |
+| Record a payment | a yearly PDF | 254 → **87** | 560 → **118** | 1,305 → **161** | 25 → 75 |
+| Record a payment | a yearly Excel file | 37 | 124 | 130 | 101 |
 
-- **Why:** the PDF is drawn in one go of about 465 ms, and nothing else runs meanwhile. Reading its data never blocks for more than 33 ms, and finishing the file takes 26. Nobody gets an error; they wait.
-- **What to do about it is open** (HANDOFF §9).
+- **The longest the PDF report keeps the thread for itself: about 465 → 44 ms.** What's left is reading its data and finishing the file. The bench measures it (`npm run bench -- A beside`, last column). The report takes as long as before, 0.67 s.
+- **Why every 2 ms and not every 15:** one click is ten or more short questions to Postgres, one after another, and the answer to each waits for the next pause. At 15 ms the longest block was already down to 54 ms, and Home still took 200 ms.
+- **What it costs:** a payment's lock is held a little longer beside a PDF (75 ms), because the payment's own questions now go in between. Before, the whole payment waited in front of the lock instead. Only another write on the same lease notices.
+- **`setImmediate`, not a resolved promise:** a promise goes on before Node looks at the network at all.
+- **The file is the same, byte for byte,** with a pause at every row and with none (`reports.pdf.test.ts`; also compared once with the code from before).
+- **No connection and no lock while it's drawn:** the snapshot's transaction is over by then. A test asks Postgres.
+- **Excel is unchanged:** its library writes the file in one go, up to 85 to 125 ms.

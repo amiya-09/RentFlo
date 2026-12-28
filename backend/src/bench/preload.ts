@@ -3,8 +3,9 @@ import http from 'node:http';
 import pg from 'pg';
 
 // Loaded into the API before its own code, only by the speed script (piece 78): counts each
-// request's queries and times how long its transactions hold a lock, and says so in three headers.
-// It wraps the `pg` library, so the app is measured as it is, with no change of its own.
+// request's queries, times how long its transactions hold a lock and how long it kept the thread
+// for itself, and says so in a header. It wraps the `pg` library, so the app is measured as it is,
+// with no change of its own.
 //
 // A lock is timed from the moment its statement is sent until COMMIT (or ROLLBACK) is answered.
 // That's a little longer than it's really held, so the numbers are never too kind.
@@ -13,9 +14,15 @@ export interface Counted {
   queries: number;
   slowestQueryMs: number;
   longestLockMs: number;
+  longestBlockMs: number;
 }
 
-const nothing = (): Counted => ({ queries: 0, slowestQueryMs: 0, longestLockMs: 0 });
+const nothing = (): Counted => ({
+  queries: 0,
+  slowestQueryMs: 0,
+  longestLockMs: 0,
+  longestBlockMs: 0,
+});
 const requests = new AsyncLocalStorage<Counted>();
 const outsideRequests = nothing();
 
@@ -63,6 +70,17 @@ prototype.query = function (...args) {
   return result;
 };
 
+// The longest time in a row that this process did nothing for anybody else, while a request was
+// being answered. A timer should run every millisecond; one that comes 200 ms late was blocked.
+const answering = new Set<Counted>();
+let lastTick = performance.now();
+function tick(): void {
+  const now = performance.now();
+  for (const one of answering) one.longestBlockMs = Math.max(one.longestBlockMs, now - lastTick);
+  lastTick = now;
+}
+setInterval(tick, 1).unref();
+
 const realEmit = http.Server.prototype.emit;
 http.Server.prototype.emit = function (event: string, ...args: unknown[]) {
   if (event !== 'request') {
@@ -70,8 +88,11 @@ http.Server.prototype.emit = function (event: string, ...args: unknown[]) {
   }
   const res = args[1] as http.ServerResponse;
   const counted = nothing();
+  answering.add(counted);
+  res.once('close', () => answering.delete(counted));
   const realWriteHead = res.writeHead;
   res.writeHead = function (this: http.ServerResponse, ...head: unknown[]) {
+    tick(); // what came right before the answer counts too
     res.setHeader('x-bench', JSON.stringify(counted));
     return (realWriteHead as (...head: unknown[]) => http.ServerResponse).apply(this, head);
   } as typeof res.writeHead;

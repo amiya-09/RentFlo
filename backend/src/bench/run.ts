@@ -53,6 +53,8 @@ interface Result {
 const percentile = (times: number[], share: number) =>
   [...times].sort((a, b) => a - b)[Math.ceil(times.length * share) - 1]!;
 
+const countedOf = (answer: Answer) => JSON.parse(answer.headers.get('x-bench') ?? '{}') as Counted;
+
 async function measure(route: Route): Promise<Result> {
   const alone: number[] = [];
   const together: number[] = [];
@@ -69,7 +71,7 @@ async function measure(route: Route): Promise<Result> {
       failed += 1;
       if (failed === 1) console.error(`${route.name}, ${AT_ONCE} at once, answered ${refusal}`);
     }
-    return JSON.parse(answer.headers.get('x-bench') ?? '{}') as Counted;
+    return countedOf(answer);
   };
 
   await route.before?.(0);
@@ -128,11 +130,13 @@ const CLICKS = 60;
 
 async function clickBeside(click: Route, report: Route | null): Promise<string> {
   const reportMs: number[] = [];
+  const blocks: number[] = [];
   const one = async () => {
     const started = performance.now();
     const answer = await report!.call(0);
     if (answer.status !== 200) throw new Error(`${report!.name} answered ${answer.status}`);
     reportMs.push(performance.now() - started);
+    blocks.push(countedOf(answer).longestBlockMs);
   };
   for (let i = 0; report !== null && i < 5; i += 1) {
     await report.before?.(0);
@@ -152,7 +156,7 @@ async function clickBeside(click: Route, report: Route | null): Promise<string> 
     if (answer.status !== (click.status ?? 200)) {
       throw new Error(`${click.name} answered ${answer.status}`);
     }
-    locks.push((JSON.parse(answer.headers.get('x-bench') ?? '{}') as Counted).longestLockMs);
+    locks.push(countedOf(answer).longestLockMs);
     await making;
   }
   const lock = percentile(locks, 0.95);
@@ -162,7 +166,8 @@ async function clickBeside(click: Route, report: Route | null): Promise<string> 
     percentile(times, 0.5).toFixed(1),
     percentile(times, 0.95).toFixed(1),
     Math.max(...times).toFixed(1),
-    `${lock === 0 ? '–' : lock.toFixed(1)} |`,
+    lock === 0 ? '–' : lock.toFixed(1),
+    `${report === null ? '–' : Math.max(...blocks).toFixed(1)} |`,
   ].join(' | ');
 }
 
@@ -548,8 +553,8 @@ ${results.map((r) => `| ${r.name} | ${r.cells.join(' | ')} | ${r.slow.join(', ')
 
 One click while a report is being made (${CLICKS} of each):
 
-| Click | Meanwhile | p50 | p95 | longest | lock p95 |
-|---|---|---|---|---|---|
+| Click | Meanwhile | p50 | p95 | longest | lock p95 | the report's longest block |
+|---|---|---|---|---|---|---|
 ${beside.join('\n')}
 
 Billing every live lease for ${toDateOnly(firstDayOfMonth(addDays(today, 31))).slice(0, 7)}: ${billing.stdout.trim().replace(/\s+/g, ' ')}`);

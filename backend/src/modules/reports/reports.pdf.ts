@@ -1,3 +1,4 @@
+import { createBreather } from '../../lib/breather.js';
 import { shortDayLabel } from '../../lib/dates.js';
 import { formatRupees } from '../../lib/money.js';
 import { renderPdf } from '../../lib/pdf.js';
@@ -15,6 +16,11 @@ const BOTTOM = 540;
 const GAP = 8; // between two columns
 const ROW = 24; // two lines of text; anything longer ends in "…"
 const GREY = '#555555';
+
+// A year with thousands of payments takes half a second to draw. Every 2 ms the other requests get
+// in. So often because one click is many short questions to Postgres, and the answer to each waits
+// for the next pause: at 15 ms Home still took 200 ms, and a payment held its lock for 300.
+const DRAW_FOR_MS = 2;
 
 const BODY: TextStyle = { font: 'regular', size: 8, color: 'black' };
 const BOLD: TextStyle = { ...BODY, font: 'bold' };
@@ -35,7 +41,12 @@ function textOf(cell: Cell): string {
   }
 }
 
-function drawTable(doc: PDFKit.PDFDocument, table: ReportTable, top: number): number {
+async function drawTable(
+  doc: PDFKit.PDFDocument,
+  table: ReportTable,
+  top: number,
+  breathe: () => Promise<void> | undefined,
+): Promise<number> {
   // Each column's share of the page, by its width among the others.
   const all = table.columns.reduce((sum, { width }) => sum + width, 0);
   let x = LEFT;
@@ -84,6 +95,7 @@ function drawTable(doc: PDFKit.PDFDocument, table: ReportTable, top: number): nu
     y = writeText(doc, 'Nothing in this period.', SMALL, { x: LEFT, y, width: WIDTH }) + 6;
   }
   for (const row of table.rows) {
+    await breathe();
     nextRow();
     drawRow(texts(row), BODY, y);
     y += ROW;
@@ -100,7 +112,8 @@ function drawTable(doc: PDFKit.PDFDocument, table: ReportTable, top: number): nu
 export function renderReportPdf(report: ReportDocument): Promise<Buffer> {
   return renderPdf(
     report.title,
-    (doc) => {
+    async (doc) => {
+      const breathe = createBreather(DRAW_FOR_MS);
       const full = { x: LEFT, width: WIDTH };
       let y = writeText(doc, report.title, { ...BOLD, size: 16 }, { ...full, y: TOP });
       y = writeText(doc, report.period, { ...BODY, size: 11 }, { ...full, y }) + 2;
@@ -110,7 +123,7 @@ export function renderReportPdf(report: ReportDocument): Promise<Buffer> {
       }
       y += 12;
       for (const table of report.tables) {
-        y = drawTable(doc, table, y);
+        y = await drawTable(doc, table, y, breathe);
       }
       // Now that the number of pages is known.
       const { start, count } = doc.bufferedPageRange();

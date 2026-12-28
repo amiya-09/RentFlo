@@ -272,7 +272,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | Refactor | One copy of the race tests' helpers | `refactor(test): share the race helpers` |
 | (test) | A race test that failed some runs | `d81dac6` |
 
-**Hardening, group R (tests: 1911, and 27 with a frozen Postgres or Redis):** ARCHITECTURE §10.
+**Hardening, group R (tests: 1918, and 27 with a frozen Postgres or Redis):** ARCHITECTURE §10.
 
 | Piece | What | Commit |
 |---|---|---|
@@ -283,6 +283,7 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 82 | Limits per person on PDFs, reports, checks and uploads | `feat(limits): per person, for pdfs, reports, checks and uploads` |
 | 83 | The smoke script, docs, the measurements | `test(smoke): freeze postgres and redis, and silence razorpay` |
 | 84 | One report at a time, the others wait their turn. Ten yearly PDFs at once no longer fail | `feat(reports): make one at a time, the others wait` |
+| 84b | A report's PDF is drawn with pauses, so Home and payments go on meanwhile (Home's p95 beside a yearly PDF: 509 → 75 ms) | `perf(reports): draw a pdf with pauses, so other requests go on` |
 
 **The measurements** are in ARCHITECTURE §10, "Speed". No other speed fix is justified by them.
 
@@ -701,7 +702,7 @@ Taken from this section and ARCHITECTURE §6, plus a comparison of the documente
 | SMS and WhatsApp (SPEC "Future") | Product question, not planned |
 | Our own Postgres, Redis or an outside service stops answering | **Done**, group R. The forms treat both new answers as "unsure" today, which is safe |
 | Ten yearly PDF reports at once | **Done**, 84 |
-| While a yearly PDF is drawn (half a second), every other click waits | **Yours to decide**, with the measurements (ARCHITECTURE §10) |
+| While a yearly PDF is drawn (half a second), every other click waits | **Done**, 84b (ARCHITECTURE §10) |
 | The known risks (§6, and "Smaller accepted risks" below) | Accepted, still true |
 
 **Screens still to be built (the backend is ready):**

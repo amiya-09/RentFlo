@@ -39,35 +39,41 @@ export type PdfFont = 'regular' | 'bold';
 // One A4 document, finished in memory. If anything goes wrong the caller gets an error and
 // nothing has been sent yet; streaming it would have answered 200 and then half a file.
 //
-// pdfkit hands the file over in pieces, through events. A Promise turns "wait for the 'end'
-// event" into something we can await; an error thrown by `draw` in here rejects it too.
-export function renderPdf(
+// `draw` may be async: a long drawing lets other requests in between (src/lib/breather.ts).
+export async function renderPdf(
   title: string,
-  draw: (doc: PDFKit.PDFDocument) => void,
+  draw: (doc: PDFKit.PDFDocument) => void | Promise<void>,
   { layout = 'portrait', margin = 50 }: { layout?: 'portrait' | 'landscape'; margin?: number } = {},
 ): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({
-      size: 'A4',
-      layout,
-      margin,
-      font: '', // no built-in font: every text uses one of ours
-      info: { Title: title },
-      displayTitle: true, // the window shows the title, not the file name
-      lang: 'en-IN',
-      // Pages are kept until the end, so "page 2 of 4" can be added once their number is known.
-      bufferPages: true,
-    });
+  const doc = new PDFDocument({
+    size: 'A4',
+    layout,
+    margin,
+    font: '', // no built-in font: every text uses one of ours
+    info: { Title: title },
+    displayTitle: true, // the window shows the title, not the file name
+    lang: 'en-IN',
+    // Pages are kept until the end, so "page 2 of 4" can be added once their number is known.
+    bufferPages: true,
+  });
+  // pdfkit hands the file over in pieces, through events. A Promise turns "wait for the 'end'
+  // event" into something we can await.
+  const file = new Promise<Buffer>((resolve, reject) => {
     const pieces: Buffer[] = [];
     doc.on('data', (piece: Buffer) => pieces.push(piece));
     doc.on('end', () => resolve(Buffer.concat(pieces)));
     doc.on('error', reject);
+  });
+  const drawAll = async () => {
     doc.registerFont('regular' satisfies PdfFont, REGULAR);
     doc.registerFont('bold' satisfies PdfFont, BOLD);
     doc.registerFont('hindi-regular', HINDI_REGULAR);
     doc.registerFont('hindi-bold', HINDI_BOLD);
     doc.font('regular');
-    draw(doc);
+    await draw(doc);
     doc.end();
-  });
+  };
+  // Both together, so an error on either side reaches the caller, whichever comes first.
+  const [finished] = await Promise.all([file, drawAll()]);
+  return finished;
 }
