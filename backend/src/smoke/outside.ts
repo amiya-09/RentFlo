@@ -10,6 +10,7 @@ export interface SentEmail {
   to: string;
   subject: string;
   text: string;
+  traceId: string | null; // the tag the app put on it (piece 80)
 }
 
 // The only password our fake Have I Been Pwned knows.
@@ -20,11 +21,14 @@ const emailSchema = z.object({
   to: z.array(z.string()).length(1),
   subject: z.string(),
   text: z.string(),
+  tags: z.array(z.object({ name: z.string(), value: z.string() })).optional(),
 });
 
 export async function startOutside() {
   const emails: SentEmail[] = [];
   const keysSeen = new Set<string>();
+  // Hosts that accept a request and never answer it, as when they are down (group R).
+  const silent = new Set<string>();
   const unexpected: string[] = []; // requests nothing here answers: the run fails on any
   const cloudinary = fakeCloudinary();
 
@@ -37,6 +41,7 @@ export async function startOutside() {
       const answer = (status: number, text: string | Buffer) => res.writeHead(status).end(text);
       const [, host, ...rest] = (req.url ?? '').split('/');
       const path = `/${rest.join('/')}`;
+      if (silent.has(host ?? '')) return;
 
       if (host === 'api.resend.com' && req.method === 'POST' && path === '/emails') {
         const email = emailSchema.parse(JSON.parse(raw));
@@ -44,7 +49,8 @@ export async function startOutside() {
         // Like the real one: the same key again sends nothing.
         if (!keysSeen.has(key)) {
           keysSeen.add(key);
-          emails.push({ to: email.to[0]!, subject: email.subject, text: email.text });
+          const traceId = email.tags?.find((tag) => tag.name === 'trace_id')?.value ?? null;
+          emails.push({ to: email.to[0]!, subject: email.subject, text: email.text, traceId });
         }
         return answer(200, JSON.stringify({ id: `smoke-${key}` }));
       }
@@ -81,6 +87,7 @@ export async function startOutside() {
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     emails,
+    silent,
     unexpected,
     close() {
       server.close();

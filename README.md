@@ -102,8 +102,10 @@ Create that database once: `docker exec rentflo-postgres createdb -U rentflo ren
 - **The backend's tests run against a real PostgreSQL and Redis,** through the HTTP API wherever they can. What matters most here is locks, constraints and transactions, and a fake database has none.
 - **Razorpay, Resend, Cloudinary and the password-breach check are faked.** Tests never leave the machine and need no secret.
 - **Races are forced, not hoped for:** a test stops one request while it holds its lock and starts the other. For money and logins it's then run against code without the lock, where it has to fail.
-- **Smoke scripts** (`npm run smoke:e` to `smoke:i` in `backend/`, about a minute each) start the real API and worker on a new database and walk through the main flows. The last one builds the Docker images and tests start order, restarts, and restoring a backup.
-- **GitHub Actions** is set up to run the checks, all tests, the last smoke script and `npm audit` on every push, with no secrets.
+- **Smoke scripts** (`npm run smoke:e` to `smoke:i` in `backend/`, about a minute each) start the real API and worker on a new database and walk through the main flows. The last one builds the Docker images and tests start order, restarts, and restoring a backup. `npm run smoke:r` freezes the database and Redis while the app runs.
+- **`npm run test:frozen`** checks what the API answers when Postgres or Redis stops in the middle of a request, in containers of its own.
+- **`npm run bench`** fills a new database with five years of made-up data and measures the main routes. The results are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), section 10.
+- **GitHub Actions** is set up to run the checks, all tests, the smoke script for the Docker images and `npm audit` on every push, with no secrets.
 
 ## Production
 [deploy/README.md](deploy/README.md): one machine, Docker Compose, HTTPS, migrations before the start, automatic restarts, a daily backup and how to restore it.

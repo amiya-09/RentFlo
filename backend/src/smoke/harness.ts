@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createServer, type AddressInfo } from 'node:net';
-import { promisify } from 'node:util';
+import { inspect, promisify } from 'node:util';
 import pg from 'pg';
 import { CLOUDINARY } from './cloudinary.js';
 import { startOutside, type SentEmail } from './outside.js';
@@ -94,6 +94,12 @@ export interface Smoke {
   waitForEmail: (to: string, subject: RegExp) => Promise<SentEmail>;
   sql: (text: string, values?: unknown[]) => Promise<Record<string, unknown>[]>;
   restartWorker: () => Promise<void>;
+  // What the two processes have written so far.
+  logs: () => { server: string; worker: string };
+  // From now on this company accepts requests and never answers, or answers again.
+  silence: (host: string, silent: boolean) => void;
+  // Freezes this run's own Redis where it is, as if its machine hung, or lets it go on.
+  freezeRedis: (frozen: boolean) => Promise<unknown>;
   today: string; // in `timezone`
   timezone: string; // one where it's between 09:00 and 23:00 now, so the daily emails run
 }
@@ -184,7 +190,6 @@ export async function smoke(group: string, script: (s: Smoke) => Promise<void>):
     const redisPort = stdout.trim().split(':').at(-1);
 
     // Written out in full: nothing comes from this shell except PATH and HOME, or from .env.
-    const port = await freePort();
     const core = {
       PATH: process.env['PATH'],
       HOME: process.env['HOME'],
@@ -202,7 +207,6 @@ export async function smoke(group: string, script: (s: Smoke) => Promise<void>):
       RAZORPAY_KEY_SECRET: 'smoke-not-a-secret',
     };
     const apiOnly = {
-      PORT: String(port),
       TRUST_PROXY: '1',
       CORS_ORIGIN: APP_URL,
       JWT_ACCESS_SECRET: randomBytes(32).toString('hex'),
@@ -243,7 +247,10 @@ export async function smoke(group: string, script: (s: Smoke) => Promise<void>):
       });
       return stop;
     };
-    const stopServer = await start('server', { ...core, ...apiOnly }, 'API listening');
+    // Only now: a port picked earlier could be taken by another smoke's Redis in the meantime.
+    const port = await freePort();
+    const apiEnv = { ...core, ...apiOnly, PORT: String(port) };
+    const stopServer = await start('server', apiEnv, 'API listening');
     let stopWorker = await start('worker', core, 'Worker started');
 
     const db = new pg.Client({ connectionString: databaseUrl.href });
@@ -270,6 +277,12 @@ export async function smoke(group: string, script: (s: Smoke) => Promise<void>):
         check('the worker stops cleanly', (await stopWorker()) === 0);
         stopWorker = await start('worker', core, 'Worker started');
       },
+      logs: () => ({ server: logs['server'] ?? '', worker: logs['worker'] ?? '' }),
+      silence: (host, silent) => {
+        if (silent) outside.silent.add(host);
+        else outside.silent.delete(host);
+      },
+      freezeRedis: (frozen) => run('docker', [frozen ? 'pause' : 'unpause', name]),
       timezone,
       today: new Intl.DateTimeFormat('en-CA', { timeZone: timezone }).format(),
     });
@@ -280,7 +293,7 @@ export async function smoke(group: string, script: (s: Smoke) => Promise<void>):
     check('the worker stops cleanly', (await stopWorker()) === 0);
     check('the API stops cleanly', (await stopServer()) === 0);
   } catch (err) {
-    check('the script reached its end', false, err instanceof Error ? err.message : err);
+    check('the script reached its end', false, inspect(err));
   } finally {
     await cleanUp();
   }

@@ -270,8 +270,24 @@ I'm Amiya Singh. RentFlo is my **resume project**: a property-management app for
 | 77 | GitHub Actions | `ci: run every check on github without a secret` |
 | (docs) | README, and what's left in one list | `docs: write the readme, and list what is left` |
 | Refactor | One copy of the race tests' helpers | `refactor(test): share the race helpers` |
+| (test) | A race test that failed some runs | `d81dac6` |
 
-**Smoke scripts** (`backend/src/smoke/`): `npm run smoke:e`, `smoke:f`, `smoke:g` and `smoke:h` each start the real API and worker on a new database, its own Redis container and a fake Resend, Have I Been Pwned, Razorpay and Cloudinary, walk the group's main flows over HTTP and print pass or fail (about a minute). They need Docker with `docker compose up`, read no `.env`, and clean up after themselves. `harness.ts` is shared by them. **`npm run smoke:i`** is different: it builds the real images and starts `deploy/compose.yml` under a name of its own, then checks what's in the images, the start order, users, restarts, and a restore (about a minute; the first build takes longer).
+**Hardening, group R (tests: 1894, and 27 with a frozen Postgres or Redis):** ARCHITECTURE §10.
+
+| Piece | What | Commit |
+|---|---|---|
+| 78 | `npm run bench`: five years of made-up data, every main route measured | `test(bench): measure the api with five years of made-up data` |
+| 79 | Time limits for Postgres and Redis. "Try again" only when nothing was saved, "we can't tell" otherwise. `npm run test:frozen` | `feat(reliability): time limits for postgres and redis, and honest answers` |
+| 80 | One id from the request to the email it caused. Migration `20261228120000_email_trace_id` | `feat(logs): one id from the request to the email it caused` |
+| 81 | Circuit breakers for Razorpay, Cloudinary, Resend and the breached-password check | `feat(reliability): stop asking an outside service that doesn't answer` |
+| 82 | Limits per person on PDFs, reports, checks and uploads | `feat(limits): per person, for pdfs, reports, checks and uploads` |
+| 83 | The smoke script, docs, the measurements | `test(smoke): freeze postgres and redis, and silence razorpay` |
+
+**Speed fixes (84 and later) wait for a decision:** the measurements are in ARCHITECTURE §10, "Speed".
+
+**Smoke scripts** (`backend/src/smoke/`): `npm run smoke:e`, `smoke:f`, `smoke:g` and `smoke:h` each start the real API and worker on a new database, its own Redis container and a fake Resend, Have I Been Pwned, Razorpay and Cloudinary, walk the group's main flows over HTTP and print pass or fail (about a minute). They need Docker with `docker compose up`, read no `.env`, and clean up after themselves. `harness.ts` is shared by them. **`npm run smoke:i`** is different: it builds the real images and starts `deploy/compose.yml` under a name of its own, then checks what's in the images, the start order, users, restarts, and a restore (about a minute; the first build takes longer). **`npm run smoke:r`** freezes its own Postgres and Redis and silences the fake Razorpay while the real API and worker run (a minute and a half).
+
+**Two more scripts, both with containers of their own:** `npm run test:frozen` (half a minute, also on GitHub) and `npm run bench` (minutes; run it with nothing else running, or the numbers mean nothing).
 
 **Demo script (the Owner's path):** log in → add a building, a floor and a flat → add a tenant with an invite → new lease for the flat → activate (deposit and first rent are billed) → open the rent invoice, record a payment, download the receipt → raise a charge → end the lease → settle the deposit: deduct the charge, refund the rest by hand, settle.
 
@@ -297,6 +313,7 @@ Details and reasons are in ARCHITECTURE §5 (Auth, Tenants) and §6.
   - maintenance requests raised: 10 per tenant per hour (group F);
   - photo uploads signed: 20 per tenant per hour (group G);
   - checkout: 10 per tenant per 15 minutes, counted only when it reaches Razorpay (piece 35a);
+  - per person (group R): 30 PDFs a minute, 10 reports a minute, 30 checks with Razorpay in 5 minutes, saving uploads 20 an hour for a tenant and 100 for the Owner. These let a request through when Redis is down; all the others refuse;
   - `/refresh` is not limited (recorded in ARCHITECTURE).
 - **Refresh / logout / logout-all:** refresh rotates and returns `user`; logout is 204 whatever the cookie; logout-all revokes every family and writes an audit row. Logging in again on the same browser revokes that browser's previous session.
 - **CSRF:** router-level `requireTrustedOrigin` on the auth router: rejects `null` and foreign Origins with 403 `UNTRUSTED_ORIGIN`.
@@ -681,6 +698,8 @@ Taken from this section and ARCHITECTURE §6, plus a comparison of the documente
 | A race test that failed some runs (`maintenance.races.test.ts`) | **Done**, group I. It expected the archive's answer before the refusal's; since group H clears the cache after the commit, either can come first. Now it checks that the request waits |
 | Excel import, GST, a departing roommate's deposit share, rent per person, utility billing (§6 items 1–5) | Product questions, not planned |
 | SMS and WhatsApp (SPEC "Future") | Product question, not planned |
+| Our own Postgres, Redis or an outside service stops answering | **Done**, group R. The forms treat both new answers as "unsure" today, which is safe |
+| Ten yearly PDF reports at once | **Yours to decide**, with the measurements (ARCHITECTURE §10) |
 | The known risks (§6, and "Smaller accepted risks" below) | Accepted, still true |
 
 **Screens still to be built (the backend is ready):**
@@ -816,7 +835,8 @@ Both done in group H (67): a reason when cancelling a draft, and the move-out da
   - flats can't move floors;
   - archive-guard messages list at most 10 of each blocker;
   - a cascade archive of a large building writes one audit row per entity;
-  - after a process dies between a commit and clearing the cache, the analytics can be up to 5 minutes old;
+  - when clearing the cache fails, or the process dies before it, the analytics can be up to 5 minutes old, counted from the write;
+  - a refresh token's swap that must be taken back is kept in the API's memory: if the API restarts before Redis answers again, that browser logs in once more;
   - after the time zone is changed, an old reversal made close to midnight can count on the day beside it;
   - a flat's `leaseHistory` is not paginated (bounded in practice; the paged list is `GET /leases?flatId=`);
   - `requireActiveTenant` costs one indexed lookup per `/me` request;

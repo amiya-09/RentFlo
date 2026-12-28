@@ -1,6 +1,6 @@
 # RentFlo — Architecture
 
-Status (2026-12-27): **the backend is complete; the Owner's core screens are built; the tenant portal's and the newer screens are not** ([HANDOFF](HANDOFF.md) §3 and §11). Not deployed. Schema: [backend/prisma/schema.prisma](../backend/prisma/schema.prisma).
+Status (2026-12-28): **the backend is complete; the Owner's core screens are built; the tenant portal's and the newer screens are not** ([HANDOFF](HANDOFF.md) §3 and §11). Not deployed. Schema: [backend/prisma/schema.prisma](../backend/prisma/schema.prisma).
 Business rules referenced here as "Rule N" are recorded in [SPEC.md](SPEC.md#business-rules--decided-phase-0).
 
 Contents
@@ -13,6 +13,7 @@ Contents
 7. Interview questions this design invites
 8. Frontend
 9. Production, CI and demo data
+10. When something doesn't answer: time limits, circuit breakers, limits per person, one id, speed
 
 ---
 
@@ -844,6 +845,8 @@ totalPaise  = prorated
 - **An email never stops the money.** Rows inside money transactions are written in `attempt` (`src/lib/savepoint.ts`): a failure undoes the email alone and is logged. In Postgres a caught error isn't enough, because the failed statement has already spoiled the transaction; the savepoint is what makes it usable again.
 - **Locks:** the recipients' User rows, `FOR KEY SHARE`, before any Counter (§1).
 - **Never twice, never lost, as far as possible.** Claiming a row moves its `nextAttemptAt` 10 minutes on, in one update that also checks `attempts`, so of several workers one gets it and no lock is held while Resend answers. A worker that dies in between leaves the row to come up again, and Resend recognises the key and sends nothing. Emails with a one-time link get a new link on each try, so in that rare case two arrive, and both links work until one is used.
+- **Which request caused it** (piece 80): the row's `traceId`, §10.
+- **When Resend doesn't answer several times in a row** it isn't asked for a minute (piece 81, §10). The rest of the run waits, and no email loses a try.
 - **Retries:** after 1, 5, 30, 120, 360 and 720 minutes, then `FAILED`. An address Resend refuses fails at once. A rate limit or a used-up daily allowance (100 a day on the free plan) isn't the email's fault: the try doesn't count and everything waits, until the time Resend gives or the next UTC day. A wrong key stops the run.
 - **`Mailer`** (`src/lib/mailer.ts`, Strategy): the console, or Resend by plain `fetch`. **Development always prints to the console, even with a key set,** unless `SEND_REAL_EMAILS=true`: a dev database has made-up addresses that may be somebody's. Production always sends, and needs `RESEND_API_KEY`, `EMAIL_FROM` and an https `APP_URL` to start. Tests never send. Both processes check this at startup (`config/mailEnv.ts`).
 - **Plain text only,** so nothing a tenant typed has to be made safe for HTML.
@@ -972,6 +975,7 @@ totalPaise  = prorated
   - **Since piece 38d the count says why:** `noAnswer` (Razorpay didn't answer: a warning, the next run asks again), `rateLimited` (Razorpay's HTTP 429: the run **stops there**, because every further call spends the limit tenants' checkouts need; the payment that got it and the ones not asked are counted) and `errors` (anything else: a bug).
   - **Only `errors` fail the job in BullMQ** (`paymentPollProblem`). Razorpay's trouble is expected now and then, and the next run is the retry.
   - **No pause across runs here,** unlike the refund poll: a payment is released 45 to 75 minutes after its order, and a roommate would wait longer to pay. The 15-minute schedule is the backoff.
+  - **Since piece 81 a run also stops when Razorpay isn't being asked** (its breaker is open, §10). Those payments count as `noAnswer`, and none is released for it: nobody asked.
   - A 429 on a payment old enough to release is still released and logged (the table above): it's "no usable answer". Such a run doesn't stop there, since nothing was thrown.
 - **A second queue, `payments`,** with its own Worker and connections: a slow Razorpay can hold up these two jobs, never billing.
 - **Race R-check2,** the poll and the Owner's check find the same capture at once: one receipt, one audit row, both answer normally. 10/10. As in R-cap2 each guard alone is enough: the Lease lock removed, 0/10 fail; the status condition removed, 0/10 fail; both removed, 10/10 fail with two receipt numbers for one payment.
@@ -988,6 +992,7 @@ totalPaise  = prorated
   - The worker's writes go the same way, so the monthly bills show at once too.
 - **Today is in the key,** because "overdue" and "days let" change at midnight although nothing is written. The time zone isn't: changing it is a write.
 - **Redis down:** reads come from Postgres, and a write still succeeds (it's committed by then) and logs that old figures may show for up to 5 minutes. If the process dies between the commit and the clearing, the same 5 minutes are the limit.
+  - **Why it's 5 minutes from the write, and not more** (piece 79): an answer is dropped 5 minutes after its reading *began*, at a moment given to Redis (`PXAT`, by Redis's own clock). Figures that miss a write began before it, so they're gone 5 minutes after it, however slow the reading or Redis was. With an ordinary expiry the 5 minutes would start when the answer is stored.
 - **Not cached:** reports, the dashboard and the logs.
 - **Races** (`analytics.cache.test.ts`; 10/10 on the real code, each mutant fails 10/10): **R-cache**, a payment commits while a slow read holds its old figures (mutant: the version read after the figures). **R-cache2**, figures read during a payment, before its commit (mutant: cleared before instead of after).
 
@@ -1041,8 +1046,10 @@ Base path `/api/v1` (health stays at `/health`). **O** = Owner only. **T** = Ten
 | `PHOTO_LIMIT` | 409 | The household already has 5 photos on this request |
 | `ALREADY_REMINDED` | 409 | A reminder for this invoice was already sent today. Not a 429: it's a rule (SPEC rule 3), and waiting a minute won't help |
 | `INVITE_NOT_ALLOWED` | 409 | Show the message: tenant archived, login disabled, or already set a password |
-| `GATEWAY_BUSY` | 503 | Razorpay is rate-limiting us (its HTTP 429, piece 38d), or Cloudinary is (its 420). Nothing changed. Sent with `Retry-After` (Razorpay's own, in seconds, when it sends one; else 60), so a button can wait that long. Whole form, no `details`. Checkout and verify keep their own wording (502 `GATEWAY_ERROR`, "you haven't been charged"), which is still true |
+| `GATEWAY_BUSY` | 503 | Razorpay is rate-limiting us (its HTTP 429, piece 38d), or Cloudinary is (its 420). Nothing changed. Sent with `Retry-After` (Razorpay's own, in seconds, when it sends one; else 60), so a button can wait that long. Whole form, no `details`. Checkout and verify keep their own wording (502 `GATEWAY_ERROR`, "you haven't been charged"), which is still true. **Also when Razorpay or Cloudinary hasn't been answering, so it isn't asked** (piece 81, §10): the message then says that it isn't answering |
 | `GATEWAY_ERROR` | 502 | Razorpay didn't answer, or is having trouble (piece 32a); offer "try again". It belongs to the whole form, so it has no `details`. A caller may say more, e.g. that nobody was charged |
+| `SERVER_BUSY` | 503 | Our own database or Redis didn't answer, and **it's certain that nothing was saved** (piece 79, §10). With `Retry-After: 5`; trying again is safe |
+| `OUTCOME_UNKNOWN` | 500 | It didn't answer, and **the change may have been saved** (piece 79, §10): "We can't tell whether that was saved. Look first: it may have gone through." No `Retry-After`, and never an automatic retry. A form with a `requestId` may offer to send the same one again |
 | `EMAIL_SEND_FAILED` | 502 | The change was saved but the email failed; offer "try again" |
 | `INVALID_INVITE` | 400 | From `/auth/invite/accept`: the link is unknown, expired, used or replaced (deliberately not saying which). Show "ask the owner for a new invite" |
 | `ARCHIVED` | 409 | The record, or the parent it's being added to, is archived, so it's read-only. Offer "unarchive" |
@@ -1109,7 +1116,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 | 10 maintenance requests raised per tenant (group F) | `maintenance:rl:raise:<tenantId>` | 1 hour fixed | Never early. Each one emails the Owner. A form sent again (same `requestId`) isn't counted |
 | 10 invite accepts per IP | `auth:rl:invite:ip:<ip>` | 15 min fixed | Never early. Counted before Zod, so invalid bodies count too |
 | 5 invite re-sends per tenant | `tenants:rl:invite:<tenantId>` | 1 hour fixed | Never early |
-| 10 checkouts per tenant (piece 35a) | `payments:rl:checkout:<tenantId>` | 15 min fixed | Never early. Counted right before the first call to Razorpay, so a refused amount or the "pay anyway?" question is free |
+| 10 checkouts per tenant (piece 35a) | `payments:rl:checkout:<tenantId>` | 15 min fixed | Never early. Counted right before the first call to Razorpay, so a refused amount or the "pay anyway?" question is free. So is a try while Razorpay isn't being asked (piece 81) |
 
 - **Why limit invite accepts** when the token can't be guessed: a request with a *live* token makes the server run scrypt (~100 ms of CPU, 32 MiB), so someone holding a link could fire many in parallel; all but one lose the claim, but each has already paid for scrypt. Junk tokens never reach scrypt (pre-check). A real tenant accepts once and maybe retries a couple of times; 10 leaves room for a family on one Wi-Fi. Per IP, not per token: nobody can guess tokens, so a per-token count protects nothing.
 
@@ -1117,7 +1124,8 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - The 11th attempt on an email from one address is refused **even with the right password**; otherwise the limit would stop nothing.
 - **The pair is counted first,** and an address it refuses adds nothing to the email's total. So one computer can use up 10 of the 100 at most, and locking somebody out takes 10 addresses. The total stays as the cap for guesses spread over many machines.
 - Client IP is `req.ip`, governed by `TRUST_PROXY` (an integer number of reverse-proxy hops, default 0, passed to `app.set('trust proxy', n)`). Never `true`: that trusts the leftmost `X-Forwarded-For` entry, which the client writes, so each request could claim a new IP.
-- Redis down → `hit()` throws → 500 (fail closed; login needs Redis anyway).
+- Redis down → `hit()` throws → 503 `SERVER_BUSY` (fail closed; login needs Redis anyway). A failed `reset()` is only logged: the login is finished by then, and the count stays, which is the safe side (piece 79).
+- **For what costs a lot** there are limits per person, which let a request through when Redis is down (piece 82, §10).
 - **`/auth/refresh` is not rate-limited (decision).** Rate limits protect what is guessable or expensive, and refresh is neither: a refresh token is 256 random bits (guessing is hopeless) and a refresh costs one Lua call, one Postgres read and one JWT signature, no scrypt. A stolen token is handled by reuse detection, not by counting. A per-IP limit would also hit tenants behind a shared NAT, since every page load calls `/refresh`. Revisit together with a general API rate limit; `createFixedWindowLimiter` makes adding one a few lines.
 
 **Passwords (group E)** (`password.service.ts`, `lib/accountTokens.ts`, `lib/breachedPassword.ts`)
@@ -1885,7 +1893,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 - **Finished in memory, then sent.** If drawing fails the answer is an ordinary JSON 500; a stream would already have answered 200 and then sent half a file. Headers: `application/pdf`, `attachment; filename="RCPT-….pdf"`, `no-store`. The PDF's own title is the receipt number.
 - **Fonts:** Noto Sans Regular and Bold (unhinted, 430 KB each, SIL Open Font License, `OFL.txt` beside them), because PDF's built-in fonts have no ₹. Read once at startup, so a missing file stops the app then. `lib/pdf.ts` looks for the nearest `assets/fonts` at or above its own folder, which works from `src/` under tsx and from `dist/src/` after a build. tsc doesn't copy them: a deployment must ship `backend/assets`.
 - **One page, always.** The longest texts the API accepts are cut with "…" before they can push anything off the page; the payer's name and the reference never are. Line breaks inside a text become commas.
-- **No rate limit:** about 35 ms per receipt through the whole API (at most 51 ms in 200), against a limit of 100 ms agreed for adding one. Drawing takes about 26 ms of that and holds up other requests meanwhile, so ten at once take about 0.3 s.
+- **Rate limit:** 30 PDFs a minute per person, invoices, receipts and agreements together (piece 82, §10). Until then there was none: about 35 ms per receipt through the whole API (at most 51 ms in 200), against a limit of 100 ms agreed for adding one. Drawing takes about 26 ms of that and holds up other requests meanwhile, so ten at once take about 0.3 s.
 - **Hindi (group G):** `writeText` (`lib/pdfText.ts`), below under Documents.
 - **Limits:** other Indian scripts (Tamil, Bengali…) have no font here, so a name written in one prints as empty boxes. Business, tenant and flat names are today's, also on old receipts. It's not a tax document: the Owner's PAN isn't stored.
 - **Testing a PDF without comparing bytes:** the rules are tested on `receiptData`; for the file, a helper watches what is drawn, counts pages and looks for glyph 0, the box a font draws for a character it lacks. How it looks needs eyes.
@@ -1901,6 +1909,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 |---|---|---|
 | No full answer within 10 seconds (the body included), a network error, 5xx | `GatewayError` (an `AppError`), logged by the client because `errorHandler` doesn't log those | 502 `GATEWAY_ERROR` |
 | A 429 (piece 38d): Razorpay is there and asks us to slow down | `GatewayBusyError`, a subclass of `GatewayError` with `retryAfterSeconds` (the `Retry-After` header in seconds; Razorpay's docs promise none, so 60 without it). Logged as a warning | 503 `GATEWAY_BUSY` with `Retry-After` |
+| It hasn't been answering, so it isn't asked (piece 81, §10) | `GatewayPausedError`, a subclass of `GatewayBusyError` | 503 `GATEWAY_BUSY` with `Retry-After` |
 | A 400 on **creating an order** (piece 35a), e.g. above our account's maximum, which its docs don't state | `PaymentRefusedError` (an `AppError`), with Razorpay's own description logged | 400 `PAYMENT_REFUSED`, at `amountPaise` |
 | A 400 on **a refund** (piece 38a): too little in our Razorpay balance, too old, a dispute | Nothing thrown: `{ outcome: 'REFUSED', reason }` with Razorpay's own description, also logged. Our books already hold the refund, so the caller undoes it | (38c) 201 with a warning |
 | A 409 on **a refund**: a request with this key is still being handled (or, measured 2026-12-23, a *different* body with a used key, which our sends can't be) | `GatewayError`: no clear answer, so the poll asks again with the same key | 502 `GATEWAY_ERROR` |
@@ -1958,7 +1967,7 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
   - **Then it pauses, longer each time:** after the 1st rate-limited run in a row the next scheduled run goes ahead (15 minutes), after the 2nd one run is skipped (30), from the 3rd an hour (60). Razorpay's `Retry-After` wins if it's longer; never above an hour. Razorpay's docs ask for exponential or stepped backoff. A run that asks and meets no 429 resets it; so does a run with nothing due, so a 429 days later isn't called an outage.
   - **One minute of slack:** the schedule starts each run a little late, by different amounts. A run due as the pause ends goes ahead.
   - **In the worker's memory** (`RefundPollState`), not Redis or the database: a restart forgets it, which costs one call at most. No migration.
-  - **A person isn't paused:** the Owner's check and a new refund's own send make one call each, with someone waiting. That's what finished RFD-2026-000005.
+  - **A person isn't paused by a 429:** the Owner's check and a new refund's own send make one call each, with someone waiting. That's what finished RFD-2026-000005.
   - **Loud when it lasts,** since those runs no longer fail the job. From the 4th rate-limited run in a row (an hour and more), one error line a run: "Refund poll has been rate-limited by Razorpay for over an hour; N refund(s) waiting". A refund Razorpay hasn't answered about for an hour (counted from the first run that got no answer, in memory too): "Refund poll: Razorpay hasn't answered about N refund(s) for over an hour" with their ids. Everything shorter is a warning.
   - **A new refund met by a 429:** 201 with warning **`RAZORPAY_BUSY`** "RFD-… is recorded, but Razorpay is getting too many requests right now, so it isn't sent yet. The app sends it within the hour; you can also check it." Razorpay turned the request away before making anything, and the poll sends it with the same key.
   - **Mutants:** 20 of 20 caught, with a control lane passing: 429 thrown as a plain `GatewayError`; `Retry-After` ignored by the client, by the pause, or not sent to our client; either poll not stopping at a 429; the pause ignored, uncapped, without slack, or not reset by a clean run or by an empty one; no-answer counted as an error; either job failing on Razorpay's trouble; each loud line missing, the rate-limit one from the 3rd run, the silence clock restarted each run or not cleared on an answer; the send warning as no answer.
@@ -2650,6 +2659,18 @@ Client mistakes caught by `express.json()` (malformed JSON, body too large) keep
 222. When is a backup a backup? What does the test compare, and what isn't in it?
 223. You restore yesterday's copy. Which payments are missing, and how do you get them back?
 224. Why pin a GitHub Action to a commit instead of a version, and what can a job with read-only permissions still do?
+225. The database stops answering during a COMMIT. Was the payment saved? What do you tell the person, and what makes a second try safe?
+226. When may a server answer "try again"? Why is a timeout on a read different from one on a write?
+227. Redis did what it was told, but its answer got lost. Why does that look like a stolen refresh token, and how do you tell the two apart?
+228. A client library sends unanswered commands again by itself. When does that help, and what did it break here?
+229. What does a circuit breaker do that a timeout doesn't? Which errors must not open it?
+230. The API and the worker each have their own breaker. What does that cost, and what would sharing the state cost?
+231. Razorpay is down for two hours. What happens to a payment that has been pending for an hour?
+232. The login limit refuses when Redis is down and the PDF limit lets you through. Why not the same?
+233. You're given a request id by the caller. Why throw it away?
+234. How does an email sent an hour later still know which request caused it?
+235. What do p50 and p95 tell you, and why does "ten at once" say something else than "one at a time"?
+236. Every single request is fast, and ten reports at once fail. What's the bottleneck, and why doesn't an index help?
 
 ## 8. Frontend (the Owner UI track, from piece 39a)
 
@@ -2891,7 +2912,7 @@ Group I. How to do things is in [deploy/README.md](../deploy/README.md); this is
 - **The limits:** same disk until somebody copies them away; up to a day of changes lost; Redis (logins) and the files at Cloudinary aren't in it.
 
 ### GitHub Actions
-`.github/workflows/ci.yml`, on every push to main, every pull request and once a week: the backend's checks and tests on a real Postgres and Redis, whether the migrations and the schema agree, the frontend's checks, tests and build, smoke I, and `npm audit` on its own.
+`.github/workflows/ci.yml`, on every push to main, every pull request and once a week: the backend's checks and tests on a real Postgres and Redis, whether the migrations and the schema agree, the tests with a frozen Postgres and Redis (§10), the frontend's checks, tests and build, smoke I, and `npm audit` on its own.
 - **No secret at all.** The tests set made-up keys themselves. So nothing can leak, and a stranger's pull request can run everything.
 - **`permissions: contents: read`,** and the checkout doesn't keep its token. The actions are pinned to a commit: a tag can be moved to other code.
 
@@ -2901,3 +2922,113 @@ Group I. How to do things is in [deploy/README.md](../deploy/README.md); this is
 - **Nothing leaves the machine:** Razorpay is the tests' fake, no mail is sent, and any other address is refused.
 - **It refuses** unless `NODE_ENV` says `development` or `test`, and unless every table is empty. The tables are read from Postgres, so a new one can't be forgotten.
 - **Its test** writes it at five awkward moments (a month's end, a leap day, near midnight…) and checks that cash and income agree in every month.
+
+---
+
+## 10. When something doesn't answer (group R)
+Postgres, Redis or an outside service can refuse a connection, which is easy, or take it and then say nothing, which isn't: without a limit a request waits for ever. Pieces 78 to 83 give every wait an end, and an honest answer afterwards. No new library.
+
+### Time limits (`src/lib/timeLimits.ts`, piece 79)
+| Waiting for | At most | What happens then |
+|---|---|---|
+| A connection to Postgres, from the pool or a new one | 5 s | Nothing was sent, so nothing was saved |
+| One running query, COMMIT included | 10 s | The connection is thrown away. Postgres undoes an open transaction when it notices; a COMMIT may have worked |
+| One Redis command | 2 s | It may have run all the same |
+| Any sign of life from Redis while commands wait | 5 s | A new connection |
+
+- **They mean "broken", not "slow".** The slowest query measured with five years of data took 45 ms, the highest of five runs (below).
+- **Work that takes long keeps its time, because the limit is for one query.** The monthly bills are one short transaction per lease. A report is up to 95 short queries, and its transaction keeps the 5 seconds it always had. Migrations, backups and restores run in programs of their own with connections of their own, and have no limit. Nor have the queues' connections to Redis: a worker that waits for work is waiting, not broken.
+- **In our process, not in Postgres** (`statement_timeout`): a frozen Postgres can't keep time either.
+- **Redis is never sent the same command twice** (`autoResendUnfulfilledCommands: false`). ioredis sends unanswered commands again after it reconnects. For a counter or a used-up token that's a second time, not a retry.
+
+### What the caller is told
+**"Try again" only when it's certain that nothing was saved.** `requestContext.ts` remembers for each request whether anything that may be saved was sent; `noAnswer.ts` recognises an error that means "no answer"; `errorHandler` puts the two together.
+
+| What happened | Answer |
+|---|---|
+| No connection; the transaction never started; a request that only reads | 503 `SERVER_BUSY`, `Retry-After: 5` |
+| A write was sent, or a transaction that may write had started, and then no answer came | 500 `OUTCOME_UNKNOWN`: look first |
+
+- **On the careful side:** a transaction that broke off before its COMMIT was certainly undone, but gets "we can't tell" too. Telling the two apart would mean trusting that no COMMIT was on its way.
+- **Safe to send again after `OUTCOME_UNKNOWN`:** whatever has a `requestId` (payments, charges, credit notes, deductions, refunds, expenses, repairs). The same id gives one record, however often it's sent. Tested with a COMMIT that worked while its answer was lost, for a payment and a charge.
+- **The logs show Postgres's own sentence and no values** (`safeError.ts`): Prisma's message quotes what was sent.
+
+### When Redis did it and the answer was lost
+| Command | Without care | Now |
+|---|---|---|
+| Swapping a refresh token | The browser comes back with the used token. After 10 seconds that's "a stolen token", and the session ends | The swap is taken back, at once or as soon as Redis answers. A mark on the new token stops a swap that arrives even later. A token that really is used twice still ends the session |
+| Logging out | It can't be told whether the session is gone | 500 `OUTCOME_UNKNOWN`; pressing again works in both cases |
+| Counting a login attempt | Counted, but nobody knows the count | Nobody gets in, and it counts once |
+| Forgetting the attempts after a login | The login would fail although it's finished | Logged in; the count runs out by itself |
+| Clearing the analytics | Old figures | The write answers success. Old figures end 5 minutes after the write at the latest (§4.7) |
+
+**Known limit:** a swap still to be taken back is kept in the API's memory. If the API restarts before Redis answers again, that browser has to log in once more.
+
+### Circuit breakers (`src/lib/circuitBreaker.ts`, piece 81)
+After several calls in a row without an answer the service isn't asked for a while. Then one call goes through, and decides.
+
+| Service | Opens after | For | Meanwhile |
+|---|---|---|---|
+| Razorpay | 5 | 30 s | 503 `GATEWAY_BUSY`. Payments and refunds stay as they are |
+| Cloudinary | 5 | 30 s | 503 `GATEWAY_BUSY`. The upload can be saved later |
+| Resend | 5 | 60 s | Emails wait in the queue, and no try is used up |
+| Breached passwords | 3 | 60 s | Passwords are accepted without this check, as before when it didn't answer |
+
+- **A failure is** a timeout, a network error or a 5xx. A refusal is an answer, and so is a 429: it shows that the service works.
+- **The state is in memory, one breaker per service in each process.** The API and the worker find out for themselves, which costs a few calls per outage. Shared in Redis, every payment would need another Redis call, and Redis could take the breaker down with it. A restart asks again.
+- **An open breaker never fails a payment or a refund,** and never releases a pending payment: that needs a real question that got no answer. Each pause ends with one, so in a long outage payments older than 60 minutes are still released, only more slowly.
+- **The polls recover by themselves:** they stop for this run, and the next one is the next question.
+- **An answer that comes in after the breaker changed doesn't count:** it says how things were. A breaker that only counts would be closed by one slow answer from before the outage.
+- **Mutants:** 6 of 6 caught 10/10: every call goes through while one is testing, a late answer counts, a late failure counts, an `await` before the test call is marked, payments released while paused, the poll treating a pause as a 429.
+
+### Limits per person (`src/middleware/limitPerUser.ts`, piece 82)
+| What | At most | Key |
+|---|---|---|
+| Invoice, receipt and agreement PDFs, together | 30 a minute | `user:rl:pdf:<userId>` |
+| Reports, in any format | 10 a minute | `user:rl:report:<userId>` |
+| "Check with Razorpay", payments and refunds together | 30 in 5 minutes | `user:rl:gateway-check:<userId>` |
+| Saving an uploaded file (Cloudinary is asked about each) | a tenant 20 an hour, the Owner 100 | `user:rl:upload:<userId>` |
+
+429 `RATE_LIMITED` with `Retry-After`. **When Redis is down they let the request through,** with a line in the log. They protect speed. The login and checkout limits protect passwords and money, and refuse.
+
+### One id from the request to its email (piece 80)
+- **We always make it** (a UUID). One sent by the caller is neither used nor logged: it could be anything, a phone number or a line that looks like a log entry. Returned as `X-Request-Id`, so a person can quote it. Only `POST /auth/password/forgot` has none: its answers must be the same whether the email is known or not, to the last header.
+- **In every log line** as `[<id>]` (`requestContext.ts`, `AsyncLocalStorage`; `tagLogs.ts` adds it to `console`), and one line per request: method, the route's *pattern*, status, milliseconds and role. No address, search text, IP or user id.
+- **Into the worker through the database:** the email's row keeps the id (`NotificationLog.traceId`), and the email is sent and logged under it. Resend gets it as a tag. A scheduled job has an id of its own, and its emails carry that one.
+
+### Tests with a frozen service (`npm run test:frozen`)
+A Postgres and a Redis in containers of their own, stopped with `docker pause`, and a proxy that swallows an answer after the command has run. In files of their own (`src/frozen/`), because `npm test` shares one database and one Redis. GitHub runs them too. They use shorter limits, except for one test that waits the real 10 and 2 seconds.
+
+### Speed (`npm run bench`, piece 78)
+Measured on 2026-12-28, four full runs: before group R, after, after, before. **Group R costs nothing that can be measured:** over all 53 measured calls, "after" divided by "before" is 1.00 for p50 and 1.01 for p95.
+- **Machine:** a MacBook Air (Apple M4, 10 cores, 16 GB), macOS 26.5.1. Node 24.22.0, the API as **one process**. Docker 29.9.2 with 10 CPUs and 8.3 GB.
+- **Settings:** PostgreSQL 17.12 as the image comes (`shared_buffers` 128 MB, `work_mem` 4 MB, 100 connections, `fsync` and `synchronous_commit` on), Redis 7 as it comes, 10 connections per process.
+- **Data:** five years, made up: 200 flats, 1,070 leases, 967 users, 14,444 invoices, 16,114 payments, 38,345 audit rows, 70,084 emails.
+- **How:** up to 100 calls of each, one after another; then as many with 10 at once. The times are the caller's, over HTTP on the same machine, so **no network is in them**, and Razorpay and Cloudinary are fakes that answer at once.
+- **What counted as slow** was fixed before measuring: a p95 over 150 ms (300 for the home page, analytics and PDFs, 2,000 for reports), or a lock held over 50 ms.
+
+In ms, the worse of the two runs after group R:
+
+| What | p50 | p95 | p95, 10 at once | Queries | Lock held, p95 |
+|---|---|---|---|---|---|
+| The Owner's home page | 9.8 | 16 | 38 | 17 | – |
+| Analytics of a month, not cached | 44 | 59 | 279 | 70 | – |
+| The same, cached | 1.1 | 1.3 | 3.7 | 1 | – |
+| Twelve months of collections, not cached | 124 | 131 | 1,256 | 62 | – |
+| Invoices, first page | 3.3 | 6.3 | 22 | 9 | – |
+| Tenants, search | 3.6 | 5.4 | 17 | 8 | – |
+| One lease, with everything on it | 4.6 | 7.5 | 34 | 33 | – |
+| Record a payment | 12 | 18 | 104 | 52 | 8.9 |
+| Start an online payment | 9.8 | 12 | 68 | 20 | 3.9 |
+| Razorpay's message: paid | 8.8 | 12 | 170 | 26 | 9.9 |
+| Raise a charge | 10 | 14 | 110 | 39 | 9.0 |
+| Log in | 130 | 166 | 738 | 2 | – |
+| An invoice as a PDF | 32 | 37 | 517 | 14 | – |
+| Collections of a year, Excel | 269 | 313 | 2,635 | 95 | – |
+| Collections of a year, PDF | 715 | 768 | 7,039 | 95 | – |
+
+- **Everything else** (38 more lists, details, reports) is faster than the limits too. The lists take 1 to 8 ms at p95.
+- **Logging in** is the only one near its limit. In one of the four runs its p95 was over it (166 ms; 131 to 137 in the others). It's scrypt, which has to be slow: that's what makes guessing expensive.
+- **The monthly bills:** 188 leases in 1.2 to 1.3 seconds, 3,011 queries, the longest lock 35 ms.
+- **The number of queries doesn't grow with the data:** the same with a fifth of it. (The audit log asks once per *kind* of record on the page, so there it depends on the page.) The most is 95, for a report of twelve months.
+- **The one thing that fails: ten yearly PDF reports at once.** With 10 at once, 8 and 10 of 40 collections reports and 6 and 9 of 40 income reports were refused; before group R 6 and 10, and 4 and 7. Then it was a 500, now it's 503 `SERVER_BUSY`. One such PDF keeps the only thread busy for most of its 0.7 seconds. While others are drawn, a report's transaction can't go on, and its 5 seconds run out. No query is slow, so an index wouldn't help. Whether to fix it is open (HANDOFF §9).

@@ -21,6 +21,7 @@
     "smoke:g": "tsx src/smoke/groupG.ts",
     "smoke:h": "tsx src/smoke/groupH.ts",
     "smoke:i": "tsx src/smoke/groupI.ts",
+    "smoke:r": "tsx src/smoke/groupR.ts",
     "bench": "tsx src/bench/run.ts",
     "lint": "eslint .",
     "format": "prettier --write .",
